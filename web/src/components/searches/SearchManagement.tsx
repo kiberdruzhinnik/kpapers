@@ -58,6 +58,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
   const [intervalSaving, setIntervalSaving] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<Search | null>(null)
   const [discoveringId, setDiscoveringId] = useState<string | null>(null)
+  const [manualUrlDrafts, setManualUrlDrafts] = useState<Record<number, string>>({})
 
   const load = useCallback(async () => {
     try {
@@ -90,7 +91,10 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
     setResultsLoading(true)
     setResultsError(null)
     api.searchResults(selectedId).then((loaded) => {
-      if (mounted) setResults(loaded)
+      if (mounted) {
+        setResults(loaded)
+        setManualUrlDrafts(Object.fromEntries(loaded.months.map(({ month, manual_thread_url }) => [month, manual_thread_url ?? ""])))
+      }
     }).catch((error) => {
       if (mounted) setResultsError(messageFrom(error, "Search results could not be loaded."))
     }).finally(() => {
@@ -99,13 +103,13 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
     return () => { mounted = false }
   }, [refreshToken, selectedId])
 
-  const assignedFeedIds = useMemo(
-    () => new Set(searches.filter((search) => search.id !== editing?.id).map((search) => search.feed_id)),
+  const occupiedFeedYears = useMemo(
+    () => new Set(searches.filter((search) => search.id !== editing?.id).map((search) => `${search.feed_id}:${search.year}`)),
     [editing?.id, searches],
   )
   const feedOptions = useMemo(
-    () => feeds.filter((feed) => !assignedFeedIds.has(feed.id) && (editing?.feed_id === feed.id || feed.active)),
-    [assignedFeedIds, editing?.feed_id, feeds],
+    () => feeds.filter((feed) => !occupiedFeedYears.has(`${feed.id}:${Number(year)}`) && (editing?.feed_id === feed.id || feed.active)),
+    [editing?.feed_id, feeds, occupiedFeedYears, year],
   )
   const selectedSearch = searches.find((search) => search.id === selectedId) ?? null
 
@@ -138,6 +142,10 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
     }
     if (!Number.isInteger(parsedYear) || parsedYear < 1 || parsedYear > 9999) {
       setFormError("Enter a year between 1 and 9999.")
+      return
+    }
+    if (searches.some((search) => search.id !== editing?.id && search.feed_id === feedId && search.year === parsedYear)) {
+      setFormError("This feed already has a search for that year.")
       return
     }
     setSaving(true)
@@ -221,7 +229,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
       <div>
         <h1>Searches</h1>
         <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-          Track forum threads that match one saved term and year for each feed. Discovered links stay separate from cloud-folder sources.
+          Track forum threads with one saved term per feed and year. Discovered links stay separate from cloud-folder sources.
         </p>
       </div>
 
@@ -229,7 +237,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
         <CardHeader>
           <CardTitle>{editing ? "Edit search" : "Create a search"}</CardTitle>
           <CardDescription>
-            Each feed can have one search with a required term and year.
+            Each feed can have one search per year with a required term.
             {editing && " Changing the term, year, or feed clears prior matches for this search."}
           </CardDescription>
         </CardHeader>
@@ -255,7 +263,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                     ))}
                   </select>
                   {feedOptions.length === 0 && (
-                    <FieldDescription>Every available feed already has a search.</FieldDescription>
+                    <FieldDescription>Every available feed already has a search for this year.</FieldDescription>
                   )}
                 </Field>
                 <Field data-invalid={Boolean(formError) && !term.trim()}>
@@ -336,7 +344,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
         <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div className="flex flex-col gap-2">
             <h2 className="text-sm font-medium text-muted-foreground">Tracked searches</h2>
-            {searches.map((search) => (
+            {[...searches].sort((a, b) => a.feed_name.localeCompare(b.feed_name) || a.year - b.year).map((search) => (
               <Card
                 className={search.id === selectedId ? "border-primary/50 bg-accent/40" : "cursor-pointer hover:bg-muted/40"}
                 key={search.id}
@@ -376,7 +384,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
             {selectedSearch && (
               <Card>
                 <CardHeader>
-                  <CardTitle className="flex items-center gap-2"><SearchIcon aria-hidden="true" className="size-4" />{selectedSearch.feed_name}</CardTitle>
+                  <CardTitle className="flex items-center gap-2"><SearchIcon aria-hidden="true" className="size-4" />{selectedSearch.feed_name} · {selectedSearch.year}</CardTitle>
                   <CardDescription>
                     Term “{selectedSearch.term}” · year {selectedSearch.year} · {statusLabel(selectedSearch)}
                   </CardDescription>
@@ -395,10 +403,13 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
             {resultsError && <p role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">{resultsError}</p>}
             {!resultsLoading && results && (
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {results.months.map(({ month, threads }) => (
+                {results.months.map(({ month, threads, source_linked, manual_thread_url }) => (
                   <Card className={threads.length === 0 ? "border-dashed" : undefined} key={month}>
                     <CardHeader className="gap-1">
-                      <CardTitle className="text-base">{MONTH_NAMES[month - 1]}</CardTitle>
+                      <CardTitle className="flex items-center justify-between gap-2 text-base">
+                        {MONTH_NAMES[month - 1]}
+                        {source_linked && <Badge aria-label="Cloud folder linked" variant="secondary">Cloud folder linked</Badge>}
+                      </CardTitle>
                       <CardDescription>
                         {threads.length === 0
                           ? "No matching threads"
@@ -406,9 +417,15 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                       </CardDescription>
                     </CardHeader>
                     <CardContent>
-                      {threads.length === 0
+                      {threads.length === 0 && !manual_thread_url
                         ? <p className="text-sm text-muted-foreground">No discovered thread for this month.</p>
                         : <ul className="flex flex-col gap-2">
+                          {manual_thread_url && <li>
+                            <a className="flex items-start gap-2 text-sm font-medium underline-offset-4 hover:underline" href={manual_thread_url} rel="noreferrer" target="_blank">
+                              <Link2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                              <span>Manual thread URL</span>
+                            </a>
+                          </li>}
                           {threads.map((thread) => (
                             <li key={thread.id}>
                               <a
@@ -423,6 +440,25 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                             </li>
                           ))}
                         </ul>}
+                      <form className="mt-4 flex flex-col gap-2" onSubmit={async (event) => {
+                        event.preventDefault()
+                        const url = (manualUrlDrafts[month] ?? manual_thread_url ?? "").trim()
+                        try {
+                          await api.setManualThreadUrl(results.search.id, month, url)
+                          toast.success("Manual thread URL saved")
+                          setRefreshToken((token) => token + 1)
+                        } catch (error) { toast.error(messageFrom(error, "Could not save manual thread URL.")) }
+                      }}>
+                        <label className="text-xs font-medium" htmlFor={`manual-thread-${month}`}>Manual thread URL</label>
+                        <Input id={`manual-thread-${month}`} required type="url" placeholder="https://hq017.skladchik.org/threads/..." value={manualUrlDrafts[month] ?? manual_thread_url ?? ""} onChange={(event) => setManualUrlDrafts((drafts) => ({ ...drafts, [month]: event.target.value }))} />
+                        <div className="flex gap-2">
+                          <Button size="sm" type="submit" variant="outline">{manual_thread_url ? "Update URL" : "Set URL"}</Button>
+                          {manual_thread_url && <Button size="sm" type="button" variant="ghost" onClick={async () => {
+                            try { await api.removeManualThreadUrl(results.search.id, month); toast.success("Manual thread URL removed"); setRefreshToken((token) => token + 1) }
+                            catch (error) { toast.error(messageFrom(error, "Could not remove manual thread URL.")) }
+                          }}>Remove URL</Button>}
+                        </div>
+                      </form>
                     </CardContent>
                   </Card>
                 ))}

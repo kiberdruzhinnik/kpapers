@@ -111,6 +111,10 @@ fn app(pool: sqlx::SqlitePool, auth: auth::AuthConfig) -> Router {
             get(forum_search::results),
         )
         .route(
+            "/api/management/searches/{id}/months/{month}/manual-url",
+            put(forum_search::set_manual_thread_url).delete(forum_search::remove_manual_thread_url),
+        )
+        .route(
             "/api/management/searches/{id}/discover",
             post(forum_search::discover),
         )
