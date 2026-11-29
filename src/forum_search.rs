@@ -515,12 +515,11 @@ async fn fetch_first_page(
 
 fn search_form_body(term: &str, year: i64) -> String {
     let query = format!("{} {}", term.trim(), year);
-    let body = url::form_urlencoded::Serializer::new(String::new())
+    url::form_urlencoded::Serializer::new(String::new())
         .append_pair("keywords", &query)
         .append_pair("order", "date")
         .append_pair("title_only", "1")
-        .finish();
-    body
+        .finish()
 }
 
 fn forum_fixture_path() -> Option<std::path::PathBuf> {
@@ -551,10 +550,10 @@ pub fn parse_search_page(html: &str, origin: &str, year: i64) -> Result<SearchPa
     let mut threads = Vec::new();
     let mut seen = HashSet::new();
     for row in thread_rows(list) {
-        if let Some(thread) = parse_thread_row(row, origin, year) {
-            if seen.insert(thread.canonical_url.clone()) {
-                threads.push(thread);
-            }
+        if let Some(thread) = parse_thread_row(row, origin, year)
+            && seen.insert(thread.canonical_url.clone())
+        {
+            threads.push(thread);
         }
     }
     Ok(SearchPage {
@@ -608,12 +607,11 @@ fn parse_thread_row(row: &str, origin: &str, year: i64) -> Option<ParsedThread> 
 }
 
 fn next_page_url(html: &str, origin: &str) -> Option<String> {
-    if let Some(start) = html.find("<link rel=\"next\"") {
-        if let Some(tag_end) = html[start..].find('>').map(|end| start + end) {
-            if let Some(href) = attribute(&html[start..=tag_end], "href") {
-                return page_url(origin, &href);
-            }
-        }
+    if let Some(start) = html.find("<link rel=\"next\"")
+        && let Some(tag_end) = html[start..].find('>').map(|end| start + end)
+        && let Some(href) = attribute(&html[start..=tag_end], "href")
+    {
+        return page_url(origin, &href);
     }
     let marker = html.find("pageNav-jump--next")?;
     let start = html[..marker].rfind('<')?;
