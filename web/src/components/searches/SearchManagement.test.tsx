@@ -211,7 +211,7 @@ describe("search management", () => {
     render(<SearchManagement feeds={feeds} />)
 
     expect(await screen.findByText(/Last checked .* · succeeded/)).toBeInTheDocument()
-    const table = screen.getByRole("table")
+    const table = await screen.findByRole("table")
     expect(within(table).getAllByRole("row")).toHaveLength(13)
     const decemberRow = within(table).getByRole("row", { name: /December/ })
     expect(within(decemberRow).getByText("2 matching threads")).toBeInTheDocument()
