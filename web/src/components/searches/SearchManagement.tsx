@@ -417,9 +417,8 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                       </CardDescription>
                     </CardHeader>
                     <CardContent>
-                      {threads.length === 0 && !manual_thread_url
-                        ? <p className="text-sm text-muted-foreground">No discovered thread for this month.</p>
-                        : <ul className="flex flex-col gap-2">
+                      {threads.length === 0 && <p className="text-sm text-muted-foreground">No discovered thread for this month.</p>}
+                      {(threads.length > 0 || manual_thread_url) && <ul className="flex flex-col gap-2">
                           {manual_thread_url && <li>
                             <a className="flex items-start gap-2 text-sm font-medium underline-offset-4 hover:underline" href={manual_thread_url} rel="noreferrer" target="_blank">
                               <Link2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />

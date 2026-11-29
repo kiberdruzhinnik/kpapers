@@ -258,11 +258,11 @@ describe("search management", () => {
     const user = userEvent.setup()
     render(<SearchManagement feeds={feeds} />)
     await screen.findByRole("heading", { name: "Searches" })
-    await user.selectOptions(screen.getByLabelText("Feed"), "feed-1")
-    await user.type(screen.getByLabelText("Search term"), "средство 2027")
     const year = screen.getByLabelText("Year")
     await user.clear(year)
     await user.type(year, "2027")
+    await user.selectOptions(screen.getByLabelText("Feed"), "feed-1")
+    await user.type(screen.getByLabelText("Search term"), "средство 2027")
     await user.click(screen.getByRole("button", { name: "Create search" }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/management/searches",
