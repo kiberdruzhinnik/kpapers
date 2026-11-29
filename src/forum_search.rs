@@ -1289,11 +1289,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO feed_months (id, feed_id, year, month, provider, source_url) VALUES ('other-year-month', 'feed-1', 2025, 3, 'yandex_disk', 'https://disk.yandex.ru/d/other')")
-            .execute(&pool)
-            .await
-            .unwrap();
-
         let state = || State(pool.clone());
         let input = |feed_id: &str, term: &str, year: i64| SearchInput {
             feed_id: feed_id.into(),
@@ -1420,6 +1415,14 @@ mod tests {
     async fn repeated_discovery_upserts_and_failed_checks_keep_history() {
         let (pool, path) = crate::test_support::database().await;
         insert_feed(&pool, "feed", "Feed", true).await;
+        sqlx::query("INSERT INTO feed_years (feed_id, year) VALUES ('feed', 2026)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO feed_months (id, feed_id, year, month, provider, source_url) VALUES ('linked-november', 'feed', 2026, 11, 'yandex_disk', 'https://disk.yandex.ru/d/november')")
+            .execute(&pool)
+            .await
+            .unwrap();
         insert_search(&pool, "search", "feed", "term", 2026).await;
 
         let first = vec![
