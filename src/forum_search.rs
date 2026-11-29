@@ -56,7 +56,14 @@ pub struct DiscoveredThread {
 #[derive(Serialize)]
 pub struct MonthThreads {
     pub month: i64,
+    pub source_linked: bool,
+    pub manual_thread_url: Option<String>,
     pub threads: Vec<DiscoveredThread>,
+}
+
+#[derive(Deserialize)]
+pub struct ManualThreadUrlInput {
+    pub url: String,
 }
 
 #[derive(Serialize)]
@@ -171,13 +178,15 @@ pub async fn update(
     if !feed_exists {
         return Err(StatusCode::NOT_FOUND);
     }
-    let conflicting: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM feed_searches WHERE feed_id=? AND id<>?)")
-            .bind(input.feed_id.trim())
-            .bind(&id)
-            .fetch_one(&pool)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let conflicting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM feed_searches WHERE feed_id=? AND year=? AND id<>?)",
+    )
+    .bind(input.feed_id.trim())
+    .bind(input.year)
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if conflicting {
         return Err(StatusCode::CONFLICT);
     }
@@ -261,15 +270,111 @@ pub async fn results(
     let mut months = (1..=12)
         .map(|month| MonthThreads {
             month,
+            source_linked: false,
+            manual_thread_url: None,
             threads: Vec::new(),
         })
         .collect::<Vec<_>>();
+    let linked_months =
+        sqlx::query_scalar::<_, i64>("SELECT month FROM feed_months WHERE feed_id=? AND year=?")
+            .bind(&search.feed_id)
+            .bind(search.year)
+            .fetch_all(&pool)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for month in linked_months {
+        if let Some(bucket) = months.get_mut((month - 1) as usize) {
+            bucket.source_linked = true;
+        }
+    }
+    let manual_urls = sqlx::query_as::<_, (i64, String)>(
+        "SELECT month, url FROM manual_search_month_urls WHERE search_id=?",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for (month, url) in manual_urls {
+        if let Some(bucket) = months.get_mut((month - 1) as usize) {
+            bucket.manual_thread_url = Some(url);
+        }
+    }
     for thread in threads {
         if let Some(bucket) = months.get_mut((thread.month - 1) as usize) {
             bucket.threads.push(thread);
         }
     }
     Ok(Json(SearchResults { search, months }))
+}
+
+pub async fn set_manual_thread_url(
+    Path((id, month)): Path<(String, i64)>,
+    State(pool): State<SqlitePool>,
+    Json(input): Json<ManualThreadUrlInput>,
+) -> Result<StatusCode, StatusCode> {
+    if !(1..=12).contains(&month) || !valid_manual_thread_url(&input.url) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let result = sqlx::query(
+        "INSERT INTO manual_search_month_urls (search_id, month, url) VALUES (?, ?, ?) \
+         ON CONFLICT(search_id, month) DO UPDATE SET url=excluded.url, updated_at=CURRENT_TIMESTAMP",
+    )
+    .bind(id)
+    .bind(month)
+    .bind(input.url.trim())
+    .execute(&pool)
+    .await
+    .map_err(|error| {
+        if matches!(error, sqlx::Error::Database(_)) {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    })?;
+    if result.rows_affected() == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+pub async fn remove_manual_thread_url(
+    Path((id, month)): Path<(String, i64)>,
+    State(pool): State<SqlitePool>,
+) -> Result<StatusCode, StatusCode> {
+    if !(1..=12).contains(&month) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let result = sqlx::query("DELETE FROM manual_search_month_urls WHERE search_id=? AND month=?")
+        .bind(id)
+        .bind(month)
+        .execute(&pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() > 0 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+fn valid_manual_thread_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let mut path_segments = url.path_segments().into_iter().flatten();
+    let is_thread_path = path_segments.next() == Some("threads")
+        && path_segments
+            .next()
+            .is_some_and(|segment| !segment.is_empty());
+    url.scheme() == "https"
+        && (host == "skladchik.org" || host.ends_with(".skladchik.org"))
+        && is_thread_path
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 pub async fn discover(
@@ -980,6 +1085,133 @@ mod tests {
     }
 
     #[test]
+    fn parses_all_twelve_title_only_coffee_banker_results() {
+        let html = include_str!("../tests/fixtures/forum-search/coffee-banker-2026.html");
+        let page = parse_search_page(html, FORUM_ORIGIN, 2026).unwrap();
+        assert_eq!(page.threads.len(), 12);
+        let mut months = page
+            .threads
+            .iter()
+            .map(|thread| thread.month)
+            .collect::<Vec<_>>();
+        months.sort_unstable();
+        assert_eq!(months, (1..=12).collect::<Vec<_>>());
+        assert!(page.threads.iter().any(|thread| thread.month == 2));
+        assert!(page.threads.iter().any(|thread| thread.month == 3));
+        assert!(page.threads.iter().any(|thread| thread.month == 4));
+        let request =
+            url::form_urlencoded::parse(search_form_body("кофе с банкиром", 2026).as_bytes())
+                .into_owned()
+                .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(request.get("title_only").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn validates_supported_manual_thread_urls() {
+        assert!(valid_manual_thread_url(
+            "https://hq017.skladchik.org/threads/topic.123/"
+        ));
+        assert!(valid_manual_thread_url(
+            "https://v32.skladchik.org/threads/topic.123/"
+        ));
+        assert!(!valid_manual_thread_url(
+            "http://hq017.skladchik.org/threads/topic.123/"
+        ));
+        assert!(!valid_manual_thread_url(
+            "https://example.org/threads/topic.123/"
+        ));
+        assert!(!valid_manual_thread_url(
+            "https://hq017.skladchik.org/search/123/"
+        ));
+        assert!(!valid_manual_thread_url(
+            "https://hq017.skladchik.org/threads/"
+        ));
+        assert!(!valid_manual_thread_url(
+            "https://hq017.skladchik.org/threads//"
+        ));
+        assert!(!valid_manual_thread_url(
+            "https://user@hq017.skladchik.org/threads/topic.123/"
+        ));
+    }
+
+    #[tokio::test]
+    async fn manual_thread_urls_are_month_scoped_and_survive_discovery_updates() {
+        let (pool, path) = crate::test_support::database().await;
+        insert_feed(&pool, "feed", "Feed", true).await;
+        insert_search(&pool, "search", "feed", "coffee", 2026).await;
+        insert_search(&pool, "other-search", "feed", "coffee", 2027).await;
+
+        assert_eq!(
+            set_manual_thread_url(
+                Path(("search".into(), 2)),
+                State(pool.clone()),
+                Json(ManualThreadUrlInput {
+                    url: "https://hq017.skladchik.org/threads/feb.2/".into()
+                }),
+            )
+            .await,
+            Ok(StatusCode::NO_CONTENT)
+        );
+        assert_eq!(
+            set_manual_thread_url(
+                Path(("search".into(), 2)),
+                State(pool.clone()),
+                Json(ManualThreadUrlInput {
+                    url: "https://hq017.skladchik.org/threads/feb-updated.2/".into()
+                }),
+            )
+            .await,
+            Ok(StatusCode::NO_CONTENT)
+        );
+        assert_eq!(
+            set_manual_thread_url(
+                Path(("search".into(), 2)),
+                State(pool.clone()),
+                Json(ManualThreadUrlInput {
+                    url: "https://example.org/threads/nope.2/".into()
+                }),
+            )
+            .await,
+            Err(StatusCode::BAD_REQUEST)
+        );
+
+        persist_discovery(
+            &pool,
+            "search",
+            &[ParsedThread {
+                title: "Coffee (март 2026)".into(),
+                canonical_url: "https://hq017.skladchik.org/threads/march.3/".into(),
+                month: 3,
+            }],
+        )
+        .await
+        .unwrap();
+        let Json(response) = results(Path("search".into()), State(pool.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.months[1].manual_thread_url.as_deref(),
+            Some("https://hq017.skladchik.org/threads/feb-updated.2/")
+        );
+        assert_eq!(response.months[2].threads.len(), 1);
+        assert!(response.months[2].manual_thread_url.is_none());
+        let Json(other) = results(Path("other-search".into()), State(pool.clone()))
+            .await
+            .unwrap();
+        assert!(other.months[1].manual_thread_url.is_none());
+
+        assert_eq!(
+            remove_manual_thread_url(Path(("search".into(), 2)), State(pool.clone())).await,
+            Ok(StatusCode::NO_CONTENT)
+        );
+        let Json(response) = results(Path("search".into()), State(pool.clone()))
+            .await
+            .unwrap();
+        assert!(response.months[1].manual_thread_url.is_none());
+        crate::test_support::cleanup(pool, path).await;
+    }
+
+    #[test]
     fn ignores_titles_without_a_matching_month_and_year() {
         let html = include_str!("../tests/fixtures/forum-search/results.html");
         let page = parse_search_page(html, "https://forum.example", 2025).unwrap();
@@ -1057,7 +1289,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-
         let state = || State(pool.clone());
         let input = |feed_id: &str, term: &str, year: i64| SearchInput {
             feed_id: feed_id.into(),
@@ -1101,6 +1332,10 @@ mod tests {
                 .err(),
             Some(StatusCode::CONFLICT)
         );
+        let (_, Json(feed_first_2027)) =
+            create(state(), Json(input("feed-1", "second year", 2027)))
+                .await
+                .unwrap();
         let (_, Json(second)) = create(state(), Json(input("feed-2", "second", 2027)))
             .await
             .unwrap();
@@ -1108,7 +1343,7 @@ mod tests {
             update(
                 Path(search.id.clone()),
                 state(),
-                Json(input("feed-2", "term", 2026)),
+                Json(input("feed-1", "term", 2027)),
             )
             .await
             .err(),
@@ -1147,9 +1382,11 @@ mod tests {
         assert_eq!(updated.last_result, None);
 
         let Json(listed) = list(state()).await.unwrap();
-        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.len(), 3);
         assert_eq!(listed[0].feed_id, "feed-1");
-        assert_eq!(listed[1].id, second.id);
+        assert_eq!(listed[0].id, search.id);
+        assert_eq!(listed[1].id, feed_first_2027.id);
+        assert_eq!(listed[2].id, second.id);
 
         assert_eq!(
             remove(Path(search.id), state()).await,
@@ -1178,6 +1415,14 @@ mod tests {
     async fn repeated_discovery_upserts_and_failed_checks_keep_history() {
         let (pool, path) = crate::test_support::database().await;
         insert_feed(&pool, "feed", "Feed", true).await;
+        sqlx::query("INSERT INTO feed_years (feed_id, year) VALUES ('feed', 2026)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO feed_months (id, feed_id, year, month, provider, source_url) VALUES ('linked-november', 'feed', 2026, 11, 'yandex_disk', 'https://disk.yandex.ru/d/november')")
+            .execute(&pool)
+            .await
+            .unwrap();
         insert_search(&pool, "search", "feed", "term", 2026).await;
 
         let first = vec![
@@ -1230,6 +1475,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(results.months.len(), 12);
+        assert!(results.months[10].source_linked);
+        assert!(!results.months[2].source_linked);
         assert_eq!(results.months[2].month, 3);
         assert_eq!(results.months[2].threads.len(), 1);
         assert_eq!(results.months[11].month, 12);

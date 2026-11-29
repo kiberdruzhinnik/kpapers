@@ -35,7 +35,12 @@ export type DiscoveredThread = {
   last_seen_at: string
 }
 
-export type MonthThreads = { month: number; threads: DiscoveredThread[] }
+export type MonthThreads = {
+  month: number
+  source_linked: boolean
+  manual_thread_url: string | null
+  threads: DiscoveredThread[]
+}
 export type SearchResults = { search: Search; months: MonthThreads[] }
 export type ForumDiscoverySettings = { interval_seconds: number }
 export type SearchDiscoverySummary = { discovered_threads: number; search: Search }
@@ -133,7 +138,7 @@ function errorMessage(status: number): string {
       : status === 404
         ? "This item could not be found. It may have been removed."
         : status === 409
-          ? "That feed already has a search. Choose a different feed."
+          ? "This feed already has a search for that year."
           : status >= 500
             ? "Kpapers could not complete that request. Try again shortly."
             : `Request failed (${status}).`
@@ -201,6 +206,10 @@ export const api = {
     request<void>(`/api/management/searches/${encodeURIComponent(id)}`, json("DELETE")),
   searchResults: (id: string) =>
     request<SearchResults>(`/api/management/searches/${encodeURIComponent(id)}/results`),
+  setManualThreadUrl: (id: string, month: number, url: string) =>
+    request<void>(`/api/management/searches/${encodeURIComponent(id)}/months/${month}/manual-url`, json("PUT", { url })),
+  removeManualThreadUrl: (id: string, month: number) =>
+    request<void>(`/api/management/searches/${encodeURIComponent(id)}/months/${month}/manual-url`, json("DELETE")),
   discoverSearch: (id: string) =>
     request<SearchDiscoverySummary>(
       `/api/management/searches/${encodeURIComponent(id)}/discover`, json("POST"),

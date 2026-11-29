@@ -29,7 +29,7 @@ function response(body: unknown, status = 200) {
 }
 
 function emptyMonths(): MonthThreads[] {
-  return Array.from({ length: 12 }, (_, index) => ({ month: index + 1, threads: [] }))
+  return Array.from({ length: 12 }, (_, index) => ({ month: index + 1, threads: [], source_linked: false, manual_thread_url: null }))
 }
 
 function sampleResults(): SearchResults {
@@ -42,6 +42,9 @@ function sampleResults(): SearchResults {
     first_seen_at: "2026-11-29T10:00:00Z",
     last_seen_at: "2026-11-29T10:00:00Z",
   }]
+  months[2].source_linked = true
+  months[2].manual_thread_url = "https://hq017.skladchik.org/threads/march-manual.30/"
+  months[0].manual_thread_url = "https://hq017.skladchik.org/threads/january.10/"
   months[11].threads = [{
     id: "thread-december-one",
     title: "Складчина «Зима» (декабрь 2026)",
@@ -88,6 +91,12 @@ function installApi() {
       return response(created, 201)
     }
     const searchMatch = path.match(/^\/api\/management\/searches\/([^/]+)(?:\/(results|discover))?$/)
+    const manualMatch = path.match(/^\/api\/management\/searches\/([^/]+)\/months\/(\d+)\/manual-url$/)
+    if (manualMatch) {
+      const [, id] = manualMatch
+      if (!searches.some((search) => search.id === id)) return response(null, 404)
+      return response(null, 204)
+    }
     if (searchMatch) {
       const [, id, action] = searchMatch
       const target = searches.find((search) => search.id === id)
@@ -151,7 +160,7 @@ describe("search management", () => {
 
     await user.type(screen.getByLabelText("Search term"), "taken")
     await user.click(screen.getByRole("button", { name: "Create search" }))
-    expect(await screen.findByText("That feed already has a search. Choose a different feed.")).toBeInTheDocument()
+    expect(await screen.findByText("This feed already has a search for that year.")).toBeInTheDocument()
 
     const createCalls = fetchMock.mock.calls.filter(([path, init]) =>
       String(path) === "/api/management/searches" && init?.method === "POST")
@@ -175,12 +184,30 @@ describe("search management", () => {
     const marchHeading = screen.getByText("March")
     const marchCard = marchHeading.closest("[data-slot=card]") as HTMLElement
     expect(within(marchCard).getByRole("link", { name: /Весна/ })).toBeInTheDocument()
+    expect(within(marchCard).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/march-manual.30/")
+    expect(within(marchCard).getByText("Cloud folder linked")).toBeInTheDocument()
 
     const januaryHeading = screen.getByText("January")
     const januaryCard = januaryHeading.closest("[data-slot=card]") as HTMLElement
     expect(within(januaryCard).getByText("No matching threads")).toBeInTheDocument()
     expect(within(januaryCard).getByText("No discovered thread for this month.")).toBeInTheDocument()
+    expect(within(januaryCard).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/january.10/")
     expect(screen.getAllByText("No matching threads")).toHaveLength(10)
+  })
+
+  it("allows setting a manual thread URL for a month without an automatic result", async () => {
+    const { fetchMock } = installApi()
+    const user = userEvent.setup()
+    render(<SearchManagement feeds={feeds} />)
+    const february = await screen.findByText("February")
+    const card = february.closest("[data-slot=card]") as HTMLElement
+    const input = within(card).getByLabelText("Manual thread URL")
+    await user.type(input, "https://hq017.skladchik.org/threads/february.22/")
+    await user.click(within(card).getByRole("button", { name: "Set URL" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/management/searches/search-1/months/2/manual-url",
+      expect.objectContaining({ method: "PUT", body: JSON.stringify({ url: "https://hq017.skladchik.org/threads/february.22/" }) }),
+    ))
   })
 
   it("saves the global interval and reports invalid and failed saves", async () => {
@@ -224,5 +251,23 @@ describe("search management", () => {
     ))
     expect(screen.getByRole("option", { name: "Grace Hopper" })).toBeInTheDocument()
     expect(screen.queryByRole("option", { name: "Ada Lovelace" })).not.toBeInTheDocument()
+  })
+
+  it("allows a feed to have distinct searches for different years", async () => {
+    const { fetchMock } = installApi()
+    const user = userEvent.setup()
+    render(<SearchManagement feeds={feeds} />)
+    await screen.findByRole("heading", { name: "Searches" })
+    const year = screen.getByLabelText("Year")
+    await user.clear(year)
+    await user.type(year, "2027")
+    await user.selectOptions(screen.getByLabelText("Feed"), "feed-1")
+    await user.type(screen.getByLabelText("Search term"), "средство 2027")
+    await user.click(screen.getByRole("button", { name: "Create search" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/management/searches",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ feed_id: "feed-1", term: "средство 2027", year: 2027 }) }),
+    ))
+    expect(await screen.findByText("Ada Lovelace · 2027")).toBeInTheDocument()
   })
 })
