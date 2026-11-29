@@ -43,6 +43,8 @@ function installApi(initiallySignedIn = false, overviewResponse: () => Promise<R
     }
     if (path === "/api/management/feeds") return signedIn ? response([sampleFeed, secondFeed]) : response(null, 401)
     if (path === "/api/management/overview") return signedIn ? overviewResponse() : response(null, 401)
+    if (path === "/api/management/searches") return signedIn ? response([]) : response(null, 401)
+    if (path === "/api/management/settings/forum-discovery") return signedIn ? response({ interval_seconds: 3600 }) : response(null, 401)
     if (path === "/api/management/settings/proxy" && (init?.method ?? "GET") === "GET") return signedIn ? response(globalProxy) : response(null, 401)
     if (path === "/api/management/settings/proxy" && init?.method === "PUT") {
       const payload = JSON.parse(String(init.body)) as { proxy_url: string }
@@ -176,6 +178,21 @@ describe("operator session and dashboard shell", () => {
 
     await user.click(screen.getByRole("button", { name: "Clear global proxy" }))
     expect(await screen.findByText("No global GUI proxy is configured.")).toBeInTheDocument()
+  })
+
+  it("opens the searches page directly and restores it on reload", async () => {
+    installApi(true)
+    window.history.replaceState({}, "", "/manage/searches")
+
+    const { unmount } = render(<App />)
+    expect(await screen.findByRole("heading", { name: "Searches" })).toBeInTheDocument()
+    expect(window.location.pathname).toBe("/manage/searches")
+    expect(await screen.findByText("No searches yet")).toBeInTheDocument()
+
+    unmount()
+    render(<App />)
+    expect(await screen.findByRole("heading", { name: "Searches" })).toBeInTheDocument()
+    expect(window.location.pathname).toBe("/manage/searches")
   })
 
   it("shows a request error when global proxy settings cannot be loaded", async () => {

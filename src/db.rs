@@ -41,6 +41,18 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query("INSERT INTO feed_years (feed_id, year) VALUES ('existing', 2026)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO feed_months (id, feed_id, year, month, provider, source_url) VALUES ('existing-month', 'existing', 2026, 11, 'yandex_disk', 'https://disk.yandex.ru/d/existing')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0006_forum_searches.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let feed = sqlx::query_as::<_, (String, String, String, String, Option<String>)>(
             "SELECT id, display_name, description, proxy_mode, proxy_url FROM feeds WHERE id='existing'",
@@ -65,5 +77,35 @@ mod tests {
         .await
         .unwrap();
         assert!(settings_table_exists);
+        let month: (String, String) = sqlx::query_as(
+            "SELECT provider, source_url FROM feed_months WHERE id='existing-month'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            month,
+            (
+                "yandex_disk".into(),
+                "https://disk.yandex.ru/d/existing".into()
+            )
+        );
+        for table in ["feed_searches", "discovered_threads"] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(exists, "missing {table}");
+        }
+        let interval: String = sqlx::query_scalar(
+            "SELECT value FROM application_settings WHERE key='forum_discovery_interval_seconds'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(interval, "3600");
     }
 }

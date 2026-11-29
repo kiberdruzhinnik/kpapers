@@ -15,6 +15,31 @@ export type FeedProxySettings = ProxySettings & {
   mode: "inherit" | "direct" | "custom"
 }
 
+export type Search = {
+  id: string
+  feed_id: string
+  feed_name: string
+  term: string
+  year: number
+  last_attempt_at: string | null
+  last_result: "success" | "failure" | null
+  last_error: string | null
+}
+
+export type DiscoveredThread = {
+  id: string
+  title: string
+  canonical_url: string
+  month: number
+  first_seen_at: string
+  last_seen_at: string
+}
+
+export type MonthThreads = { month: number; threads: DiscoveredThread[] }
+export type SearchResults = { search: Search; months: MonthThreads[] }
+export type ForumDiscoverySettings = { interval_seconds: number }
+export type SearchDiscoverySummary = { discovered_threads: number; search: Search }
+
 export type Year = {
   feed_id: string
   year: number
@@ -107,9 +132,11 @@ function errorMessage(status: number): string {
       ? "Please check the information and try again."
       : status === 404
         ? "This item could not be found. It may have been removed."
-        : status >= 500
-          ? "Kpapers could not complete that request. Try again shortly."
-          : `Request failed (${status}).`
+        : status === 409
+          ? "That feed already has a search. Choose a different feed."
+          : status >= 500
+            ? "Kpapers could not complete that request. Try again shortly."
+            : `Request failed (${status}).`
 }
 
 async function downloadRequest(path: string, filename: string): Promise<void> {
@@ -159,6 +186,25 @@ export const api = {
     "/api/management/settings/proxy", json("PUT", { proxy_url }),
   ),
   clearGlobalProxy: () => request<void>("/api/management/settings/proxy", json("DELETE")),
+  forumDiscoverySettings: () => request<ForumDiscoverySettings>(
+    "/api/management/settings/forum-discovery",
+  ),
+  saveForumDiscoverySettings: (interval_seconds: number) => request<ForumDiscoverySettings>(
+    "/api/management/settings/forum-discovery", json("PUT", { interval_seconds }),
+  ),
+  searches: () => request<Search[]>("/api/management/searches"),
+  createSearch: (payload: { feed_id: string; term: string; year: number }) =>
+    request<Search>("/api/management/searches", json("POST", payload)),
+  updateSearch: (id: string, payload: { feed_id: string; term: string; year: number }) =>
+    request<Search>(`/api/management/searches/${encodeURIComponent(id)}`, json("PUT", payload)),
+  deleteSearch: (id: string) =>
+    request<void>(`/api/management/searches/${encodeURIComponent(id)}`, json("DELETE")),
+  searchResults: (id: string) =>
+    request<SearchResults>(`/api/management/searches/${encodeURIComponent(id)}/results`),
+  discoverSearch: (id: string) =>
+    request<SearchDiscoverySummary>(
+      `/api/management/searches/${encodeURIComponent(id)}/discover`, json("POST"),
+    ),
   feedProxy: (feedId: string) => request<FeedProxySettings>(
     `/api/management/feeds/${encodeURIComponent(feedId)}/proxy`,
   ),

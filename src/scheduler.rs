@@ -54,6 +54,14 @@ async fn run_tick(pool: &SqlitePool) {
             }
         }
     }
+    if let Err(error) = crate::forum_search::run_due_discovery(pool).await {
+        tracing::error!(
+            event = "scheduler_forum_discovery_failed",
+            operation = "schedule_forum_discovery",
+            error = %error,
+            "forum discovery scheduling failed"
+        );
+    }
 }
 
 async fn schedule_due(pool: &SqlitePool) -> Result<(), sqlx::Error> {

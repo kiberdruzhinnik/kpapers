@@ -18,6 +18,12 @@ Use **Delete permanently** to remove a feed, year, or month and its descendants,
 
 Open `/manage/feeds` and select **Open feed** on an author row. The list separates **Active** and **Archived** feeds; source controls live on the dedicated detail screen. In **Source folders**, select **Add year** to open its focused form. Expand the year and select **Connect month** to open the month-linking form. Years start collapsed and remember their individual expanded or collapsed state in this browser for each feed. A year does not create twelve month records automatically. For each month that has a source folder, choose its calendar month and paste the public folder URL, then select **Link month**. Supported links are HTTPS public folders on `disk.yandex.ru` and `cloud.mail.ru`. Months without links stay absent and are not fetched.
 
+## Track forum threads
+
+Open **Searches** at `/manage/searches` to associate one search with one active feed. Enter the term and year to monitor; both are required. The tracker searches public Skladchik results by title, sorted by date, and groups matching thread links into the twelve months of that year. Use **Check now** to run discovery immediately. Otherwise, all saved searches are checked sequentially on the global discovery interval, which defaults to once an hour. Set a custom interval from 60 seconds to 604800 seconds (seven days) in **Discovery schedule**. Each search shows its last check outcome and result links; months without matches are marked empty. Changing a search's term, year, or feed clears that search's previous matches so they are not confused with the new criteria.
+
+Discovered forum links only help track when a monthly thread appears. After purchasing access, add the purchased cloud-folder URL separately under **Source folders** on the feed. Search discovery does not create feed years or months, add cloud-folder links, or fetch PDFs.
+
 ## Review discovered PDFs
 
 Open **Manage source**, then select **Fetch and parse** for a linked month to list its root PDFs and extract/cache native text. The app ignores subfolders. Select **Review PDFs** to open `/manage/pdf-review` with the selected feed/year/month in its URL and inspect discovered files. In PDF review, use **Needs review** for a global list across active feeds, years, and months, or **Archived** for documents needing attention in archived scopes. Overview links directly to **Needs review** when active documents require attention. Choose **Browse by source** to return to feed/year/month browsing.
