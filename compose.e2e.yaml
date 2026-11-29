@@ -8,6 +8,7 @@ services:
       COOKIE_SECURE: "false"
     volumes:
       - ${E2E_FIXTURE_HOST_DIR:?Set E2E_FIXTURE_HOST_DIR}/current-month:/fixtures/current-month
+      - ${E2E_FIXTURE_HOST_DIR:?Set E2E_FIXTURE_HOST_DIR}/forum-search.html:/fixtures/forum-search.html:ro
 
   web:
     image: kpapers-web:e2e

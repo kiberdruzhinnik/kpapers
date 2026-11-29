@@ -1,0 +1,451 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { Link2, Pencil, Plus, RefreshCw, Search as SearchIcon, Trash2 } from "lucide-react"
+import { toast } from "sonner"
+import { api, type Feed, type Search, type SearchResults } from "@/lib/api"
+import { formatLocalTimestamp } from "@/lib/datetime"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+]
+const MIN_INTERVAL_SECONDS = 60
+const MAX_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+
+function messageFrom(error: unknown, fallback: string) {
+  return error instanceof Error && error.message ? error.message : fallback
+}
+
+function statusLabel(search: Search) {
+  if (search.last_result === null) return "Not checked yet"
+  const checked = formatLocalTimestamp(search.last_attempt_at, "unknown time")
+  return search.last_result === "success"
+    ? `Last checked ${checked} · succeeded`
+    : `Last checked ${checked} · failed`
+}
+
+export function SearchManagement({ feeds }: { feeds: Feed[] }) {
+  const [searches, setSearches] = useState<Search[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [results, setResults] = useState<SearchResults | null>(null)
+  const [resultsLoading, setResultsLoading] = useState(false)
+  const [resultsError, setResultsError] = useState<string | null>(null)
+  const [refreshToken, setRefreshToken] = useState(0)
+  const [editing, setEditing] = useState<Search | null>(null)
+  const [feedId, setFeedId] = useState("")
+  const [term, setTerm] = useState("")
+  const [year, setYear] = useState(String(new Date().getFullYear()))
+  const [formError, setFormError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [intervalSeconds, setIntervalSeconds] = useState("3600")
+  const [intervalError, setIntervalError] = useState<string | null>(null)
+  const [intervalSaving, setIntervalSaving] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<Search | null>(null)
+  const [discoveringId, setDiscoveringId] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const [loadedSearches, settings] = await Promise.all([
+        api.searches(),
+        api.forumDiscoverySettings(),
+      ])
+      setSearches(loadedSearches)
+      setIntervalSeconds(String(settings.interval_seconds))
+      setLoadError(null)
+      setSelectedId((current) => {
+        if (current && loadedSearches.some((search) => search.id === current)) return current
+        return loadedSearches[0]?.id ?? null
+      })
+    } catch (error) {
+      setLoadError(messageFrom(error, "Search tracking could not be loaded."))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    if (!selectedId) {
+      setResults(null)
+      return
+    }
+    let mounted = true
+    setResultsLoading(true)
+    setResultsError(null)
+    api.searchResults(selectedId).then((loaded) => {
+      if (mounted) setResults(loaded)
+    }).catch((error) => {
+      if (mounted) setResultsError(messageFrom(error, "Search results could not be loaded."))
+    }).finally(() => {
+      if (mounted) setResultsLoading(false)
+    })
+    return () => { mounted = false }
+  }, [refreshToken, selectedId])
+
+  const assignedFeedIds = useMemo(
+    () => new Set(searches.filter((search) => search.id !== editing?.id).map((search) => search.feed_id)),
+    [editing?.id, searches],
+  )
+  const feedOptions = useMemo(
+    () => feeds.filter((feed) => !assignedFeedIds.has(feed.id) && (editing?.feed_id === feed.id || feed.active)),
+    [assignedFeedIds, editing?.feed_id, feeds],
+  )
+  const selectedSearch = searches.find((search) => search.id === selectedId) ?? null
+
+  function resetForm() {
+    setEditing(null)
+    setFeedId("")
+    setTerm("")
+    setYear(String(new Date().getFullYear()))
+    setFormError(null)
+  }
+
+  function beginEdit(search: Search) {
+    setEditing(search)
+    setFeedId(search.feed_id)
+    setTerm(search.term)
+    setYear(String(search.year))
+    setFormError(null)
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const parsedYear = Number(year)
+    if (!feedId) {
+      setFormError("Choose a feed for this search.")
+      return
+    }
+    if (!term.trim()) {
+      setFormError("Enter a search term.")
+      return
+    }
+    if (!Number.isInteger(parsedYear) || parsedYear < 1 || parsedYear > 9999) {
+      setFormError("Enter a year between 1 and 9999.")
+      return
+    }
+    setSaving(true)
+    setFormError(null)
+    try {
+      if (editing) {
+        await api.updateSearch(editing.id, { feed_id: feedId, term: term.trim(), year: parsedYear })
+        toast.success("Search updated")
+      } else {
+        const created = await api.createSearch({ feed_id: feedId, term: term.trim(), year: parsedYear })
+        setSelectedId(created.id)
+        toast.success("Search created")
+      }
+      resetForm()
+      await load()
+      setRefreshToken((token) => token + 1)
+    } catch (error) {
+      setFormError(messageFrom(error, "Could not save the search."))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function saveInterval(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const parsed = Number(intervalSeconds)
+    if (!Number.isInteger(parsed) || parsed < MIN_INTERVAL_SECONDS || parsed > MAX_INTERVAL_SECONDS) {
+      setIntervalError(`Enter an interval between ${MIN_INTERVAL_SECONDS} and ${MAX_INTERVAL_SECONDS} seconds.`)
+      return
+    }
+    setIntervalSaving(true)
+    setIntervalError(null)
+    try {
+      const saved = await api.saveForumDiscoverySettings(parsed)
+      setIntervalSeconds(String(saved.interval_seconds))
+      toast.success("Discovery schedule saved")
+    } catch (error) {
+      setIntervalError(messageFrom(error, "Could not save the discovery schedule."))
+    } finally {
+      setIntervalSaving(false)
+    }
+  }
+
+  async function runDiscovery(search: Search) {
+    setDiscoveringId(search.id)
+    try {
+      const summary = await api.discoverSearch(search.id)
+      toast.success(
+        summary.discovered_threads === 1
+          ? "Discovery found 1 matching thread"
+          : `Discovery found ${summary.discovered_threads} matching threads`,
+      )
+      await load()
+      setRefreshToken((token) => token + 1)
+    } catch (error) {
+      toast.error(messageFrom(error, "Discovery failed. Check the forum connection and try again."))
+      await load()
+      setRefreshToken((token) => token + 1)
+    } finally {
+      setDiscoveringId(null)
+    }
+  }
+
+  async function removeSearch() {
+    if (!pendingDelete) return
+    const target = pendingDelete
+    setPendingDelete(null)
+    try {
+      await api.deleteSearch(target.id)
+      if (selectedId === target.id) setSelectedId(null)
+      toast.success("Search removed")
+      await load()
+      setRefreshToken((token) => token + 1)
+    } catch (error) {
+      toast.error(messageFrom(error, "Could not remove the search."))
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <h1>Searches</h1>
+        <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+          Track forum threads that match one saved term and year for each feed. Discovered links stay separate from cloud-folder sources.
+        </p>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{editing ? "Edit search" : "Create a search"}</CardTitle>
+          <CardDescription>
+            Each feed can have one search with a required term and year.
+            {editing && " Changing the term, year, or feed clears prior matches for this search."}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit}>
+            <FieldGroup>
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_140px]">
+                <Field data-invalid={Boolean(formError) && !feedId}>
+                  <FieldLabel htmlFor="search-feed">Feed</FieldLabel>
+                  <select
+                    aria-label="Feed"
+                    className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30"
+                    disabled={feedOptions.length === 0}
+                    id="search-feed"
+                    onChange={(event) => setFeedId(event.target.value)}
+                    value={feedId}
+                  >
+                    <option value="">Choose a feed</option>
+                    {feedOptions.map((feed) => (
+                      <option key={feed.id} value={feed.id}>
+                        {feed.display_name}{feed.active ? "" : " (archived)"}
+                      </option>
+                    ))}
+                  </select>
+                  {feedOptions.length === 0 && (
+                    <FieldDescription>Every available feed already has a search.</FieldDescription>
+                  )}
+                </Field>
+                <Field data-invalid={Boolean(formError) && !term.trim()}>
+                  <FieldLabel htmlFor="search-term">Search term</FieldLabel>
+                  <Input
+                    id="search-term"
+                    onChange={(event) => setTerm(event.target.value)}
+                    placeholder="Например, средство немассовой информации"
+                    value={term}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="search-year">Year</FieldLabel>
+                  <Input
+                    id="search-year"
+                    max={9999}
+                    min={1}
+                    onChange={(event) => setYear(event.target.value)}
+                    type="number"
+                    value={year}
+                  />
+                </Field>
+              </div>
+              {formError && <FieldError>{formError}</FieldError>}
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={saving || (feedOptions.length === 0 && !editing)} type="submit">
+                  {editing ? <Pencil aria-hidden="true" data-icon="inline-start" /> : <Plus aria-hidden="true" data-icon="inline-start" />}
+                  {saving ? "Saving…" : editing ? "Save changes" : "Create search"}
+                </Button>
+                {editing && <Button onClick={resetForm} type="button" variant="ghost">Cancel edit</Button>}
+              </div>
+            </FieldGroup>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Discovery schedule</CardTitle>
+          <CardDescription>
+            All saved searches are checked sequentially on one global interval. The default is 3600 seconds (hourly).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form className="flex flex-wrap items-end gap-3" noValidate onSubmit={saveInterval}>
+            <Field className="max-w-48">
+              <FieldLabel htmlFor="discovery-interval">Interval (seconds)</FieldLabel>
+              <Input
+                id="discovery-interval"
+                max={MAX_INTERVAL_SECONDS}
+                min={MIN_INTERVAL_SECONDS}
+                onChange={(event) => setIntervalSeconds(event.target.value)}
+                type="number"
+                value={intervalSeconds}
+              />
+            </Field>
+            <Button disabled={intervalSaving} type="submit" variant="outline">
+              {intervalSaving ? "Saving…" : "Save schedule"}
+            </Button>
+            {intervalError && <FieldError className="basis-full">{intervalError}</FieldError>}
+          </form>
+        </CardContent>
+      </Card>
+
+      {loadError && <p role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">{loadError}</p>}
+      {loading && <p role="status" className="text-sm text-muted-foreground">Loading searches…</p>}
+
+      {!loading && searches.length === 0 && (
+        <Card className="border-dashed">
+          <CardHeader>
+            <CardTitle>No searches yet</CardTitle>
+            <CardDescription>Create a search above to start tracking matching forum threads.</CardDescription>
+          </CardHeader>
+        </Card>
+      )}
+
+      {searches.length > 0 && (
+        <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+          <div className="flex flex-col gap-2">
+            <h2 className="text-sm font-medium text-muted-foreground">Tracked searches</h2>
+            {searches.map((search) => (
+              <Card
+                className={search.id === selectedId ? "border-primary/50 bg-accent/40" : "cursor-pointer hover:bg-muted/40"}
+                key={search.id}
+                onClick={() => setSelectedId(search.id)}
+              >
+                <CardHeader className="gap-1">
+                  <CardTitle className="flex items-center justify-between gap-2 text-sm">
+                    <span className="truncate">{search.feed_name}</span>
+                    <Badge variant={search.last_result === "failure" ? "destructive" : "secondary"}>
+                      {search.last_result === "success" ? "OK" : search.last_result === "failure" ? "Failed" : "New"}
+                    </Badge>
+                  </CardTitle>
+                  <CardDescription className="truncate">{search.term} · {search.year}</CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-wrap gap-2">
+                  <Button
+                    disabled={discoveringId === search.id}
+                    onClick={(event) => { event.stopPropagation(); void runDiscovery(search) }}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <RefreshCw aria-hidden="true" data-icon="inline-start" />
+                    {discoveringId === search.id ? "Checking…" : "Check now"}
+                  </Button>
+                  <Button onClick={(event) => { event.stopPropagation(); beginEdit(search) }} size="sm" variant="ghost">
+                    <Pencil aria-hidden="true" data-icon="inline-start" />Edit
+                  </Button>
+                  <Button onClick={(event) => { event.stopPropagation(); setPendingDelete(search) }} size="sm" variant="ghost">
+                    <Trash2 aria-hidden="true" data-icon="inline-start" />Remove
+                  </Button>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-4">
+            {selectedSearch && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2"><SearchIcon aria-hidden="true" className="size-4" />{selectedSearch.feed_name}</CardTitle>
+                  <CardDescription>
+                    Term “{selectedSearch.term}” · year {selectedSearch.year} · {statusLabel(selectedSearch)}
+                  </CardDescription>
+                </CardHeader>
+                {selectedSearch.last_error && (
+                  <CardContent>
+                    <p role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                      {selectedSearch.last_error}
+                    </p>
+                  </CardContent>
+                )}
+              </Card>
+            )}
+
+            {resultsLoading && <p role="status" className="text-sm text-muted-foreground">Loading monthly results…</p>}
+            {resultsError && <p role="alert" className="rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">{resultsError}</p>}
+            {!resultsLoading && results && (
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                {results.months.map(({ month, threads }) => (
+                  <Card className={threads.length === 0 ? "border-dashed" : undefined} key={month}>
+                    <CardHeader className="gap-1">
+                      <CardTitle className="text-base">{MONTH_NAMES[month - 1]}</CardTitle>
+                      <CardDescription>
+                        {threads.length === 0
+                          ? "No matching threads"
+                          : `${threads.length} matching ${threads.length === 1 ? "thread" : "threads"}`}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                      {threads.length === 0
+                        ? <p className="text-sm text-muted-foreground">No discovered thread for this month.</p>
+                        : <ul className="flex flex-col gap-2">
+                          {threads.map((thread) => (
+                            <li key={thread.id}>
+                              <a
+                                className="flex items-start gap-2 text-sm font-medium underline-offset-4 hover:underline"
+                                href={thread.canonical_url}
+                                rel="noreferrer"
+                                target="_blank"
+                              >
+                                <Link2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                                <span>{thread.title}</span>
+                              </a>
+                            </li>
+                          ))}
+                        </ul>}
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => { if (!open) setPendingDelete(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove this search?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The saved term, year, and discovered thread links will be removed. The feed, its years, and its cloud-folder sources stay unchanged.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void removeSearch()}>Remove search</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}

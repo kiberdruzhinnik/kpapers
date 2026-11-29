@@ -43,6 +43,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 FIXTURE_ROOT="$fixture_dir" python3 "$ROOT/tests/e2e/generate_fixtures.py"
+cp "$ROOT/tests/fixtures/forum-search/e2e.html" "$fixture_dir/forum-search.html"
 if [[ -n "${E2E_REFERENCE_PDF:-}" ]]; then
   [[ -f "$E2E_REFERENCE_PDF" ]] || die "E2E_REFERENCE_PDF is not a regular file: $E2E_REFERENCE_PDF"
   reference_filename="${E2E_REFERENCE_FILENAME:-$(basename -- "$E2E_REFERENCE_PDF")}"

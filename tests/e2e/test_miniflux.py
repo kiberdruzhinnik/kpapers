@@ -105,6 +105,28 @@ def main():
     }, opener=app_client)
     month_id = month["id"]
 
+    _, search = request(APP + "/api/management/searches", method="POST", payload={
+        "feed_id": feed_id, "term": "test", "year": 2026,
+    }, opener=app_client)
+    request(APP + "/api/management/settings/forum-discovery", method="PUT", payload={
+        "interval_seconds": 120,
+    }, opener=app_client)
+    request(f"{APP}/api/management/searches/{search['id']}/discover", method="POST", opener=app_client)
+
+    def search_has_expected_results():
+        _, tracked = request(f"{APP}/api/management/searches/{search['id']}/results", opener=app_client)
+        by_month = {bucket["month"]: bucket["threads"] for bucket in tracked["months"]}
+        if len(by_month[3]) != 1 or len(by_month[12]) != 2 or by_month[1]:
+            return None
+        return tracked
+
+    tracked = wait_for(search_has_expected_results, "forum search discovery")
+    assert tracked["search"]["last_result"] == "success", tracked["search"]
+    assert all(thread["canonical_url"].startswith("https://hq017.skladchik.org/threads/") for threads in tracked["months"] for thread in threads["threads"])
+    _, linked_months = request(f"{APP}/api/management/feeds/{feed_id}/years/2099/months", opener=app_client)
+    assert len(linked_months) == 1 and linked_months[0]["id"] == month_id
+    assert linked_months[0]["source_url"] == os.environ["FIXTURE_SOURCE_URL"], "forum discovery must not modify the cloud-folder source"
+
     _, discovery = request(f"{APP}/api/management/months/{month_id}/discover", method="POST", opener=app_client)
     assert discovery["discovered_pdfs"] == 4, discovery
     _, documents = request(f"{APP}/api/management/months/{month_id}/documents", opener=app_client)

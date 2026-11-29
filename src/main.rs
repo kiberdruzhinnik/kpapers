@@ -2,7 +2,9 @@ use axum::{
     Extension, Json, Router, middleware,
     routing::{delete, get, post, put},
 };
-use kpapers_api::{auth, db, export, feed_api, logging, proxy, proxy_settings, rss, scheduler};
+use kpapers_api::{
+    auth, db, export, feed_api, forum_search, logging, proxy, proxy_settings, rss, scheduler,
+};
 use std::{net::SocketAddr, process::ExitCode};
 
 #[tokio::main]
@@ -96,6 +98,26 @@ fn app(pool: sqlx::SqlitePool, auth: auth::AuthConfig) -> Router {
             get(management_session).delete(auth::logout),
         )
         .route("/api/management/overview", get(feed_api::overview_summary))
+        .route(
+            "/api/management/searches",
+            get(forum_search::list).post(forum_search::create),
+        )
+        .route(
+            "/api/management/searches/{id}",
+            put(forum_search::update).delete(forum_search::remove),
+        )
+        .route(
+            "/api/management/searches/{id}/results",
+            get(forum_search::results),
+        )
+        .route(
+            "/api/management/searches/{id}/discover",
+            post(forum_search::discover),
+        )
+        .route(
+            "/api/management/settings/forum-discovery",
+            get(forum_search::get_settings).put(forum_search::set_settings),
+        )
         .route(
             "/api/management/settings/proxy",
             get(proxy_settings::get_global)
@@ -303,6 +325,18 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
+        for path in [
+            "/api/management/searches",
+            "/api/management/settings/forum-discovery",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+
         let response = app
             .clone()
             .oneshot(
@@ -419,6 +453,143 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CREATED);
         let feed = response_body(response).await;
         let feed_id = feed["id"].as_str().unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/api/management/settings/forum-discovery")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_body(response).await,
+            serde_json::json!({ "interval_seconds": 3600 })
+        );
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::put("/api/management/settings/forum-discovery")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"interval_seconds":0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::put("/api/management/settings/forum-discovery")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"interval_seconds":120}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/management/searches")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"feed_id":"{feed_id}","term":"  средство  ","year":2026}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let search = response_body(response).await;
+        let search_id = search["id"].as_str().unwrap();
+        assert_eq!(search["term"], "средство");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/management/searches")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"feed_id":"{feed_id}","term":"other","year":2026}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/api/management/searches")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_body(response).await.as_array().unwrap().len(), 1);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/management/searches/{search_id}/results"))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let results = response_body(response).await;
+        assert_eq!(results["months"].as_array().unwrap().len(), 12);
+        assert!(
+            results["months"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|month| month["threads"].as_array().unwrap().is_empty())
+        );
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::put(format!("/api/management/searches/{search_id}"))
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"feed_id":"{feed_id}","term":"средство","year":2027}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_body(response).await["year"], 2027);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete(format!("/api/management/searches/{search_id}"))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
         let response = app
             .clone()
