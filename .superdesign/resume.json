@@ -347,6 +347,46 @@
         "web/src/components/ui/alert.tsx": "f253568242c1c69b343f12474002fdbe229f603158171c59e21c491ab79f2e6e"
       },
       "updatedAt": "2026-11-17T19:59:03.006431+00:00"
+    },
+    "/manage/searches": {
+      "targetKind": "existing-ui",
+      "projectId": "cc9adea7-1949-4c43-b5dc-7f46adfd97a1",
+      "baselineDraftId": "a64463cf-ed9b-4c99-9261-c792675e5fb2",
+      "activeDraftId": "a64463cf-ed9b-4c99-9261-c792675e5fb2",
+      "designSystemPath": ".superdesign/design-system.md",
+      "referenceIds": [],
+      "contextFiles": [
+        ".superdesign/design-system.md",
+        "web/src/components/searches/SearchManagement.tsx:227:",
+        "web/src/index.css:8:91",
+        "web/src/components/ui/button.tsx",
+        "web/src/components/ui/card.tsx",
+        "web/src/components/ui/badge.tsx",
+        "web/src/components/ui/field.tsx",
+        "web/src/components/ui/input.tsx"
+      ],
+      "fingerprints": {
+        ".superdesign/design-system.md": "b01285b08d051cbadf96818b1450c38827148f9ff1f196e72651cd8f3cc61e10",
+        "web/src/components/searches/SearchManagement.tsx": "2da46f2a7a18cf4fd466f8c0ac8429cc7445a525e8dc101df76819b982e9d463",
+        "web/src/index.css": "f92c150fb4f7aa4a6d77c78d9a06424a387dd205f53da4dbcb33e85aa864c05f",
+        "web/src/components/ui/button.tsx": "67a48d41d8b00177aaf021bd874216879ea8d923fecb8a97d2e39b1ce4faec50",
+        "web/src/components/ui/card.tsx": "ec362cf1f8dbc5b419a56290dbfd42f80472e4d72883e9667c1540842d1bb12a",
+        "web/src/components/ui/badge.tsx": "fc846bd0a27f927d2f8c35e85fa3b5fbf79b5e9218153a20ebd760b29399f53a",
+        "web/src/components/ui/field.tsx": "8e54d2838051eeb741f6925863b690c98928b25bbb26f3cd26a5b75121d06acb",
+        "web/src/components/ui/input.tsx": "a3fb4740b12a705cc86250a9516da5b54425174d3b008980bc7a3c31c8394832"
+      },
+      "components": [],
+      "drafts": {
+        "a64463cf-ed9b-4c99-9261-c792675e5fb2": {
+          "title": "Searches Workspace - Kpapers",
+          "visualDirection": "Compact year-first search setup, discovery schedule, and visible monthly table",
+          "currentVersion": 6,
+          "parentDraftId": null,
+          "approvalStatus": "approved",
+          "approvalDate": "2026-11-29"
+        }
+      },
+      "updatedAt": "2026-11-29T19:36:03.201445+00:00"
     }
   }
 }
