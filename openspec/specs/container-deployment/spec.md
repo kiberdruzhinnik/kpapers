@@ -22,7 +22,7 @@ The web container SHALL require a valid `API_URL` environment variable identifyi
 - **THEN** startup reports a clear configuration error and Nginx does not start
 
 ### Requirement: Publish application container images
-The project SHALL publish publicly pullable API, web, and standalone PDF extractor container images to GitHub Container Registry from the repository's GitHub Actions workflow. All published images SHALL support `linux/amd64` only.
+The project SHALL publish publicly pullable API, web, and standalone PDF extractor container images to GitHub Container Registry from the repository's GitHub Actions workflow. All published images SHALL support `linux/amd64` only. The publishing workflow SHALL run for pushes to the default branch and version tags, and SHALL NOT run for pull requests. Pull request integration checks SHALL continue to build the API and web images through the CI workflow.
 
 #### Scenario: Build from the default branch
 - **WHEN** a commit is pushed to the default branch
@@ -43,6 +43,10 @@ The project SHALL publish publicly pullable API, web, and standalone PDF extract
 #### Scenario: Pull the extractor image on arm64
 - **WHEN** a host running `linux/arm64` pulls a published extractor image tag
 - **THEN** the container registry does not provide an image variant for that architecture
+
+#### Scenario: Pull request runs CI integration image builds
+- **WHEN** a pull request targets the default branch
+- **THEN** the publishing workflow does not run, while the PR-only CI workflow builds the API and web images for integration checks
 
 ### Requirement: Provide a pdf_oxide TrueNAS Compose deployment example
 The project SHALL provide a Compose example that deploys only the API and web images from GHCR and loads operator configuration from a colocated `.env` file. The web service SHALL join the stack's default network and an externally managed `npm` network. The API SHALL extract PDF text with `pdf_oxide` in-process, without a Marker worker or Pdfium native runtime.
