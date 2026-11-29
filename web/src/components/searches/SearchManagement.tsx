@@ -244,7 +244,7 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
         <CardContent>
           <form onSubmit={submit}>
             <FieldGroup>
-              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_140px]">
+              <div className="grid gap-4 sm:max-w-xl">
                 <Field data-invalid={Boolean(formError) && !feedId}>
                   <FieldLabel htmlFor="search-feed">Feed</FieldLabel>
                   <select
@@ -266,15 +266,6 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                     <FieldDescription>Every available feed already has a search for this year.</FieldDescription>
                   )}
                 </Field>
-                <Field data-invalid={Boolean(formError) && !term.trim()}>
-                  <FieldLabel htmlFor="search-term">Search term</FieldLabel>
-                  <Input
-                    id="search-term"
-                    onChange={(event) => setTerm(event.target.value)}
-                    placeholder="Например, средство немассовой информации"
-                    value={term}
-                  />
-                </Field>
                 <Field>
                   <FieldLabel htmlFor="search-year">Year</FieldLabel>
                   <Input
@@ -284,6 +275,16 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                     onChange={(event) => setYear(event.target.value)}
                     type="number"
                     value={year}
+                  />
+                  <FieldDescription>Any valid year is allowed, even if no cloud folders are configured.</FieldDescription>
+                </Field>
+                <Field data-invalid={Boolean(formError) && !term.trim()}>
+                  <FieldLabel htmlFor="search-term">Search term</FieldLabel>
+                  <Input
+                    id="search-term"
+                    onChange={(event) => setTerm(event.target.value)}
+                    placeholder="Например, средство немассовой информации"
+                    value={term}
                   />
                 </Field>
               </div>
@@ -408,7 +409,13 @@ export function SearchManagement({ feeds }: { feeds: Feed[] }) {
                     <CardHeader className="gap-1">
                       <CardTitle className="flex items-center justify-between gap-2 text-base">
                         {MONTH_NAMES[month - 1]}
-                        {source_linked && <Badge aria-label="Cloud folder linked" variant="secondary">Cloud folder linked</Badge>}
+                        <Badge
+                          aria-label={`${source_linked ? "Cloud folder linked" : "No cloud folder linked"} for ${results.search.feed_name}, ${results.search.year}`}
+                          className={source_linked ? undefined : "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"}
+                          variant={source_linked ? "secondary" : "outline"}
+                        >
+                          {source_linked ? "Cloud folder linked" : "No cloud folder linked"}
+                        </Badge>
                       </CardTitle>
                       <CardDescription>
                         {threads.length === 0
