@@ -102,7 +102,14 @@ function installApi() {
       const target = searches.find((search) => search.id === id)
       if (!target) return response(null, 404)
       if (action === "results" && method === "GET") {
-        return response({ ...results, search: target })
+        return response({
+          ...results,
+          search: target,
+          months: results.months.map((month) => ({
+            ...month,
+            source_linked: target.year === 2026 && month.source_linked,
+          })),
+        })
       }
       if (action === "discover" && method === "POST") {
         target.last_result = "success"
@@ -151,6 +158,13 @@ describe("search management", () => {
     render(<SearchManagement feeds={feeds} />)
     await screen.findByRole("heading", { name: "Searches" })
 
+    const feedField = screen.getByLabelText("Feed")
+    const yearField = screen.getByLabelText("Year")
+    const termField = screen.getByLabelText("Search term")
+    expect(feedField.compareDocumentPosition(yearField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(yearField.compareDocumentPosition(termField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText("Any valid year is allowed, even if no cloud folders are configured.")).toBeInTheDocument()
+
     await user.click(screen.getByRole("button", { name: "Create search" }))
     expect(await screen.findByText("Choose a feed for this search.")).toBeInTheDocument()
 
@@ -186,9 +200,12 @@ describe("search management", () => {
     expect(within(marchCard).getByRole("link", { name: /Весна/ })).toBeInTheDocument()
     expect(within(marchCard).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/march-manual.30/")
     expect(within(marchCard).getByText("Cloud folder linked")).toBeInTheDocument()
+    expect(within(marchCard).getByLabelText("Cloud folder linked for Ada Lovelace, 2026")).toBeInTheDocument()
 
     const januaryHeading = screen.getByText("January")
     const januaryCard = januaryHeading.closest("[data-slot=card]") as HTMLElement
+    expect(within(januaryCard).getByText("No cloud folder linked")).toBeInTheDocument()
+    expect(within(januaryCard).getByLabelText("No cloud folder linked for Ada Lovelace, 2026")).toBeInTheDocument()
     expect(within(januaryCard).getByText("No matching threads")).toBeInTheDocument()
     expect(within(januaryCard).getByText("No discovered thread for this month.")).toBeInTheDocument()
     expect(within(januaryCard).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/january.10/")
@@ -269,5 +286,6 @@ describe("search management", () => {
       expect.objectContaining({ method: "POST", body: JSON.stringify({ feed_id: "feed-1", term: "средство 2027", year: 2027 }) }),
     ))
     expect(await screen.findByText("Ada Lovelace · 2027")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText("No cloud folder linked")).toHaveLength(12))
   })
 })
