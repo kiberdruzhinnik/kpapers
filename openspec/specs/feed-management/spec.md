@@ -390,7 +390,7 @@ Markdown ZIP exports SHALL include successfully processed PDF images inline near
 - **THEN** the Markdown file includes the remaining article content without a broken or external image reference
 
 ### Requirement: Manage one forum search per feed and year
-The protected operator dashboard SHALL provide a separate page to create and manage forum searches associated with existing feeds, with at most one search for each feed and year. The creation flow SHALL guide the operator through selecting a feed, entering any valid year, and entering a search term in that order.
+The protected operator dashboard SHALL provide a separate page to create and manage forum searches associated with existing feeds, with at most one search for each feed and year. The creation flow SHALL guide the operator through entering any valid year, selecting an available feed for that year, and entering a search term in that order.
 
 #### Scenario: Create a search for a feed and year
 - **WHEN** an operator creates a search with a non-empty search term, a valid year, and an existing feed that has no search for that year
@@ -409,12 +409,14 @@ The protected operator dashboard SHALL provide a separate page to create and man
 - **THEN** the system saves each search with its own term and year
 
 #### Scenario: Allow a year without configured cloud folders
-- **WHEN** an operator selects an existing feed and enters any valid year, including a year with no configured cloud folders
+- **WHEN** an operator enters any valid year, including a year with no configured cloud folders, and selects an existing available feed
 - **THEN** the system allows the operator to continue creating the search for that feed and year
 
 #### Scenario: Guide search setup in feed, year, term order
 - **WHEN** an operator creates or edits a search
-- **THEN** the interface presents feed selection before year entry and year entry before search-term entry
+- **THEN** the interface presents year entry before feed selection and feed selection before search-term entry
+- **AND** the available feed choices reflect the selected year and exclude feed/year pairs already tracked by another search
+- **AND** when editing a search, its current feed remains available for its selected year
 
 #### Scenario: Update or remove a search
 - **WHEN** an operator changes or removes a saved search
@@ -486,6 +488,25 @@ Forum search results SHALL remain tracking records separate from feed month clou
 - **WHEN** an operator views monthly results for a search and a calendar month has no configured cloud-folder source for that search's feed and year
 - **THEN** the month remains visible and is explicitly identified as missing a cloud-folder source
 - **AND** discovery does not create or change a cloud-folder source
+
+### Requirement: Present annual search results in a monthly table
+The results view SHALL present all twelve calendar months for the selected search year as distinct table rows, including months without threads or configured cloud-folder sources.
+
+#### Scenario: Show all calendar months
+- **WHEN** an operator views results for a saved search
+- **THEN** the table contains one row for each calendar month in the search year, including empty months
+
+#### Scenario: Review monthly results and source status
+- **WHEN** an operator reviews a month row
+- **THEN** the row distinguishes discovered thread links from the cloud-folder linkage status and identifies when no thread was discovered or no cloud folder is linked
+
+#### Scenario: Manage a manual thread URL from its month row
+- **WHEN** an operator adds, updates, or removes a manual thread URL
+- **THEN** the control is associated with that month and the manual URL remains distinct from automatically discovered thread links and cloud-folder sources
+
+#### Scenario: Use the monthly table on a narrow screen
+- **WHEN** an operator views the monthly results at a narrow viewport
+- **THEN** all month data and controls remain reachable without causing horizontal overflow of the page
 
 ### Requirement: Maintain a manual forum-thread URL per search month
 The operator dashboard SHALL let an operator maintain one manually supplied forum-thread URL for each month of a saved search, independently of automatic discoveries and cloud-folder sources.

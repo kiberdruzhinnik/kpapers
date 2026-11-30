@@ -93,8 +93,13 @@ function installApi() {
     const searchMatch = path.match(/^\/api\/management\/searches\/([^/]+)(?:\/(results|discover))?$/)
     const manualMatch = path.match(/^\/api\/management\/searches\/([^/]+)\/months\/(\d+)\/manual-url$/)
     if (manualMatch) {
-      const [, id] = manualMatch
+      const [, id, monthNumber] = manualMatch
       if (!searches.some((search) => search.id === id)) return response(null, 404)
+      const month = results.months.find((item) => item.month === Number(monthNumber))
+      if (month && method === "PUT") {
+        month.manual_thread_url = (JSON.parse(String(init?.body)) as { url: string }).url
+      }
+      if (month && method === "DELETE") month.manual_thread_url = null
       return response(null, 204)
     }
     if (searchMatch) {
@@ -158,21 +163,27 @@ describe("search management", () => {
     render(<SearchManagement feeds={feeds} />)
     await screen.findByRole("heading", { name: "Searches" })
 
-    const feedField = screen.getByLabelText("Feed")
-    const yearField = screen.getByLabelText("Year")
-    const termField = screen.getByLabelText("Search term")
-    expect(feedField.compareDocumentPosition(yearField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(yearField.compareDocumentPosition(termField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByText("Any valid year is allowed, even if no cloud folders are configured.")).toBeInTheDocument()
+    const yearField = screen.getByLabelText(/^Year/)
+    const feedField = screen.getByLabelText("Available feed")
+    const termField = screen.getByLabelText(/^Search term/)
+    expect(yearField.compareDocumentPosition(feedField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(feedField.compareDocumentPosition(termField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.clear(yearField)
+    await user.type(yearField, "2026")
+    expect(within(feedField).queryByRole("option", { name: "Ada Lovelace" })).not.toBeInTheDocument()
+    await user.clear(yearField)
+    await user.type(yearField, "2027")
+    expect(within(feedField).getByRole("option", { name: "Ada Lovelace" })).toBeInTheDocument()
+    expect(within(feedField).queryByRole("option", { name: "Archived Author (archived)" })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Create search" }))
     expect(await screen.findByText("Choose a feed for this search.")).toBeInTheDocument()
 
-    await user.selectOptions(screen.getByLabelText("Feed"), "feed-2")
+    await user.selectOptions(feedField, "feed-2")
     await user.click(screen.getByRole("button", { name: "Create search" }))
     expect(await screen.findByText("Enter a search term.")).toBeInTheDocument()
 
-    await user.type(screen.getByLabelText("Search term"), "taken")
+    await user.type(screen.getByLabelText(/^Search term/), "taken")
     await user.click(screen.getByRole("button", { name: "Create search" }))
     expect(await screen.findByText("This feed already has a search for that year.")).toBeInTheDocument()
 
@@ -181,50 +192,76 @@ describe("search management", () => {
     expect(createCalls).toHaveLength(1)
   })
 
-  it("shows multiple threads, empty months, and the latest discovery status", async () => {
+  it("keeps the current archived feed selectable while editing", async () => {
+    installApi()
+    const user = userEvent.setup()
+    const archivedFeeds = feeds.map((feed) => feed.id === "feed-1" ? { ...feed, active: false } : feed)
+    render(<SearchManagement feeds={archivedFeeds} />)
+    await screen.findByRole("heading", { name: "Searches" })
+
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    expect(await screen.findByRole("heading", { name: "Edit search" })).toBeInTheDocument()
+    const feedField = screen.getByLabelText("Available feed")
+    expect(feedField).toHaveValue("feed-1")
+    expect(within(feedField).getByRole("option", { name: "Ada Lovelace (archived)" })).toBeInTheDocument()
+  })
+
+  it("shows all 12 months, threads, empty states, and cloud-folder status in a table", async () => {
     installApi()
     render(<SearchManagement feeds={feeds} />)
 
     expect(await screen.findByText(/Last checked .* · succeeded/)).toBeInTheDocument()
-    const decemberHeading = await screen.findByText("December")
-    const decemberCard = decemberHeading.closest("[data-slot=card]") as HTMLElement
-    expect(within(decemberCard).getByText("2 matching threads")).toBeInTheDocument()
-    expect(within(decemberCard).getByRole("link", { name: /Зима/ })).toHaveAttribute(
+    const table = await screen.findByRole("table")
+    expect(within(table).getAllByRole("row")).toHaveLength(13)
+    const decemberRow = within(table).getByRole("row", { name: /December/ })
+    expect(within(decemberRow).getByText("2 matching threads")).toBeInTheDocument()
+    expect(within(decemberRow).getByRole("link", { name: /Зима/ })).toHaveAttribute(
       "href",
       "https://forum.example/threads/zima.101/",
     )
-    expect(within(decemberCard).getByRole("link", { name: /Второй декабрь/ })).toBeInTheDocument()
+    expect(within(decemberRow).getByRole("link", { name: /Второй декабрь/ })).toBeInTheDocument()
 
-    const marchHeading = screen.getByText("March")
-    const marchCard = marchHeading.closest("[data-slot=card]") as HTMLElement
-    expect(within(marchCard).getByRole("link", { name: /Весна/ })).toBeInTheDocument()
-    expect(within(marchCard).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/march-manual.30/")
-    expect(within(marchCard).getByText("Cloud folder linked")).toBeInTheDocument()
-    expect(within(marchCard).getByLabelText("Cloud folder linked for Ada Lovelace, 2026")).toBeInTheDocument()
+    const marchRow = within(table).getByRole("row", { name: /March/ })
+    expect(within(marchRow).getByRole("link", { name: /Весна/ })).toBeInTheDocument()
+    expect(within(marchRow).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/march-manual.30/")
+    expect(within(marchRow).getByText("Linked")).toBeInTheDocument()
 
-    const januaryHeading = screen.getByText("January")
-    const januaryCard = januaryHeading.closest("[data-slot=card]") as HTMLElement
-    expect(within(januaryCard).getByText("No cloud folder linked")).toBeInTheDocument()
-    expect(within(januaryCard).getByLabelText("No cloud folder linked for Ada Lovelace, 2026")).toBeInTheDocument()
-    expect(within(januaryCard).getByText("No matching threads")).toBeInTheDocument()
-    expect(within(januaryCard).getByText("No discovered thread for this month.")).toBeInTheDocument()
-    expect(within(januaryCard).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/january.10/")
-    expect(screen.getAllByText("No matching threads")).toHaveLength(10)
+    const januaryRow = within(table).getByRole("row", { name: /January/ })
+    expect(within(januaryRow).getByText("Not linked")).toBeInTheDocument()
+    expect(within(januaryRow).queryByText("No discovered threads")).not.toBeInTheDocument()
+    expect(within(januaryRow).getByRole("link", { name: "Manual thread URL" })).toHaveAttribute("href", "https://hq017.skladchik.org/threads/january.10/")
+    expect(within(table).getAllByText("No discovered threads")).toHaveLength(9)
   })
 
-  it("allows setting a manual thread URL for a month without an automatic result", async () => {
+  it("allows saving, updating, and removing a month-specific manual thread URL", async () => {
     const { fetchMock } = installApi()
     const user = userEvent.setup()
     render(<SearchManagement feeds={feeds} />)
-    const february = await screen.findByText("February")
-    const card = february.closest("[data-slot=card]") as HTMLElement
-    const input = within(card).getByLabelText("Manual thread URL")
+    const table = await screen.findByRole("table")
+    const row = within(table).getByRole("row", { name: /February/ })
+    const input = within(row).getByLabelText("Manual thread URL for February")
     await user.type(input, "https://hq017.skladchik.org/threads/february.22/")
-    await user.click(within(card).getByRole("button", { name: "Set URL" }))
+    await user.click(within(row).getByRole("button", { name: "Save February URL" }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/management/searches/search-1/months/2/manual-url",
       expect.objectContaining({ method: "PUT", body: JSON.stringify({ url: "https://hq017.skladchik.org/threads/february.22/" }) }),
     ))
+
+    const savedInput = within(row).getByLabelText("Manual thread URL for February")
+    await user.clear(savedInput)
+    await user.type(savedInput, "https://hq017.skladchik.org/threads/february-updated.23/")
+    await user.click(within(row).getByRole("button", { name: "Update February URL" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/management/searches/search-1/months/2/manual-url",
+      expect.objectContaining({ method: "PUT", body: JSON.stringify({ url: "https://hq017.skladchik.org/threads/february-updated.23/" }) }),
+    ))
+
+    await user.click(within(row).getByRole("button", { name: "Remove February URL" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/management/searches/search-1/months/2/manual-url",
+      expect.objectContaining({ method: "DELETE" }),
+    ))
+    await waitFor(() => expect(within(row).getByLabelText("Manual thread URL for February")).toHaveValue(""))
   })
 
   it("saves the global interval and reports invalid and failed saves", async () => {
@@ -233,8 +270,10 @@ describe("search management", () => {
     render(<SearchManagement feeds={feeds} />)
     await screen.findByRole("heading", { name: "Searches" })
 
-    const interval = screen.getByLabelText("Interval (seconds)")
+    const interval = screen.getByLabelText("Run every")
     expect(interval).toHaveValue(3600)
+    expect(screen.getByText("Shared by every saved search · 60 seconds to 7 days")).toBeInTheDocument()
+    expect(screen.getByText("seconds")).toBeInTheDocument()
     await user.clear(interval)
     await user.type(interval, "120")
     await user.click(screen.getByRole("button", { name: "Save schedule" }))
@@ -245,6 +284,11 @@ describe("search management", () => {
 
     await user.clear(interval)
     await user.type(interval, "30")
+    await user.click(screen.getByRole("button", { name: "Save schedule" }))
+    expect(await screen.findByText("Enter an interval between 60 and 604800 seconds.")).toBeInTheDocument()
+
+    await user.clear(interval)
+    await user.type(interval, "604801")
     await user.click(screen.getByRole("button", { name: "Save schedule" }))
     expect(await screen.findByText("Enter an interval between 60 and 604800 seconds.")).toBeInTheDocument()
 
@@ -275,17 +319,17 @@ describe("search management", () => {
     const user = userEvent.setup()
     render(<SearchManagement feeds={feeds} />)
     await screen.findByRole("heading", { name: "Searches" })
-    const year = screen.getByLabelText("Year")
+    const year = screen.getByLabelText(/^Year/)
     await user.clear(year)
     await user.type(year, "2027")
-    await user.selectOptions(screen.getByLabelText("Feed"), "feed-1")
-    await user.type(screen.getByLabelText("Search term"), "средство 2027")
+    await user.selectOptions(screen.getByLabelText("Available feed"), "feed-1")
+    await user.type(screen.getByLabelText(/^Search term/), "средство 2027")
     await user.click(screen.getByRole("button", { name: "Create search" }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/management/searches",
       expect.objectContaining({ method: "POST", body: JSON.stringify({ feed_id: "feed-1", term: "средство 2027", year: 2027 }) }),
     ))
-    expect(await screen.findByText("Ada Lovelace · 2027")).toBeInTheDocument()
-    await waitFor(() => expect(screen.getAllByText("No cloud folder linked")).toHaveLength(12))
+    expect(await screen.findByLabelText("Selected feed Ada Lovelace, year 2027")).toBeInTheDocument()
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(13)
   })
 })
