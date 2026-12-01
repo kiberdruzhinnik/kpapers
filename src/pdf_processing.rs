@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 40;
+const EXTRACTION_PIPELINE_REVISION: u32 = 41;
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -739,7 +739,7 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
         .map(|index| &stem[index..])
         .unwrap_or(stem)
         .replace("FAQ_", "FAQ:");
-    let title = normalize_title_for_comparison(&title);
+    let mut title = normalize_title_for_comparison(&title);
     if !title.starts_with('[') {
         return;
     }
@@ -750,7 +750,7 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
         text == "sponsr"
             || text.contains("crimsonalter")
             || has_publication_timestamp(&text)
-            || ["минута", "минут", "часа", "часов"]
+            || ["минута", "минуты", "минут", "час", "часа", "часов"]
                 .iter()
                 .any(|unit| text.contains(unit))
     }) {
@@ -768,7 +768,26 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     if recovered_title_block {
         blocks.remove(0);
     }
-    let mut html = format!("<h2><strong>{}</strong></h2>", escape_html(&title));
+    while blocks
+        .first()
+        .is_some_and(|block| is_sponsr_publication_metadata(block))
+    {
+        blocks.remove(0);
+    }
+    let expanded_title_markup = blocks.first().and_then(|block| {
+        let expanded_title = normalize_title_for_comparison(&strip_html_tags(block));
+        is_expanded_article_title(&title, &expanded_title)
+            .then(|| (expanded_title, strip_outer_article_block(block).to_owned()))
+    });
+    let has_expanded_title = expanded_title_markup.is_some();
+    let heading = if let Some((expanded_title, title_markup)) = expanded_title_markup {
+        title = expanded_title;
+        blocks.remove(0);
+        format!("<h2>{title_markup}</h2>")
+    } else {
+        format!("<h2><strong>{}</strong></h2>", escape_html(&title))
+    };
+    let mut html = heading;
     let mut inside_quote = false;
     for block in blocks {
         html.push('\n');
@@ -815,14 +834,70 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     }
     extracted.html = html;
     extracted.markdown = html_to_markdown(&extracted.html);
-    extracted.first_page = format!(
-        "{title}\n{}",
-        remove_publication_timestamp(&extracted.first_page)
-    );
-    extracted.full_text = format!(
-        "{title}\n\n{}",
-        remove_publication_timestamp(&extracted.full_text)
-    );
+    if has_expanded_title {
+        extracted.first_page = rebase_text_on_article_title(&extracted.first_page, &title, "\n");
+        extracted.full_text = rebase_text_on_article_title(&extracted.full_text, &title, "\n\n");
+    } else {
+        extracted.first_page = format!(
+            "{title}\n{}",
+            remove_publication_timestamp(&extracted.first_page)
+        );
+        extracted.full_text = format!(
+            "{title}\n\n{}",
+            remove_publication_timestamp(&extracted.full_text)
+        );
+    }
+}
+
+fn is_sponsr_publication_metadata(block: &str) -> bool {
+    let text = strip_html_tags(block).to_lowercase().replace('ё', "е");
+    text == "sponsr"
+        || text.contains("crimsonalter")
+        || has_publication_timestamp(&text)
+        || (text
+            .split_whitespace()
+            .any(|part| part.parse::<u32>().is_ok())
+            && ["минута", "минуты", "минут", "час", "часа", "часов"]
+                .iter()
+                .any(|unit| text.contains(unit)))
+}
+
+fn is_expanded_article_title(preview_title: &str, candidate: &str) -> bool {
+    let Some(suffix) = candidate.strip_prefix(preview_title) else {
+        return false;
+    };
+    suffix.chars().next().is_some_and(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                ':' | ',' | ';' | '.' | '!' | '?' | '—' | '–' | '-' | '«' | '('
+            )
+    })
+}
+
+fn strip_outer_article_block(block: &str) -> &str {
+    ["p", "h1", "h2", "h3", "h4", "h5", "h6"]
+        .iter()
+        .find_map(|tag| {
+            block
+                .strip_prefix(&format!("<{tag}>"))
+                .and_then(|content| content.strip_suffix(&format!("</{tag}>")))
+        })
+        .unwrap_or(block)
+}
+
+fn rebase_text_on_article_title(text: &str, title: &str, separator: &str) -> String {
+    if let Some(position) = text.find(title) {
+        let remaining = text[position + title.len()..]
+            .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '�');
+        if remaining.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title}{separator}{remaining}")
+        }
+    } else {
+        format!("{title}{separator}{}", remove_publication_timestamp(text))
+    }
 }
 
 pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> String {
@@ -1075,7 +1150,7 @@ fn has_publication_timestamp(text: &str) -> bool {
     has_month && text.split_whitespace().any(|part| {
         let mut split = part.split(':');
         matches!((split.next(), split.next()), (Some(hour), Some(minute))
-            if hour.len() == 2 && minute.len() == 2 && hour.chars().all(|ch| ch.is_ascii_digit()) && minute.chars().all(|ch| ch.is_ascii_digit()))
+            if (1..=2).contains(&hour.len()) && minute.len() == 2 && hour.chars().all(|ch| ch.is_ascii_digit()) && minute.chars().all(|ch| ch.is_ascii_digit()))
     })
 }
 
@@ -3050,6 +3125,175 @@ mod tests {
     }
 
     #[test]
+    fn promotes_full_headline_after_duplicate_filename_preview() {
+        let cases = [
+            (
+                "2026.11.05 192688 [Новостной деск] Апдейты по бумагам «Русского списка» [skladchik.org].pdf",
+                "[Новостной деск] Апдейты по бумагам «Русского списка»",
+                "[Новостной деск] Апдейты по бумагам «Русского списка»: акции, коммерческая недвига, золото… Плюс: последствия выборов в США, отставка Лагард, уход главного защитника российских ЗВР, а также «ГУЛАГ-202» и прочие интересности с неприятностями",
+                "",
+            ),
+            (
+                "2026.11.11 193834 [Кофе с банкиром] Последствия поражения Трампа [skladchik.org].pdf",
+                "[Кофе с банкиром] Последствия поражения Трампа",
+                "[Кофе с банкиром] Последствия поражения Трампа и триумфа дипстейта: ИИ-активы, Ормузский кризис, золото и заработки на деклассированных элементах и спонсорах Демпартии.",
+                "<p>11 нояб 0:33</p>\n<blockquote><p>1 минута</p></blockquote>\n",
+            ),
+            (
+                "2026.11.19 195811 [Новостной деск] Последствия ударов по Крымскому мосту [skladchik.org].pdf",
+                "[Новостной деск] Последствия ударов по Крымскому мосту",
+                "[Новостной деск] Последствия ударов по Крымскому мосту, контуры «плана Кушнера» по продаже «украинского будущего» лондонским покровителям Зеленского и пять причин в пользу возобновления «горячей» войны с Ираном",
+                "",
+            ),
+            (
+                "2026.11.30 197935 [Новостной деск] Новый импичмент Трампу [skladchik.org].pdf",
+                "[Новостной деск] Новый импичмент Трампу",
+                "[Новостной деск] Новый импичмент Трампу, дуализм позиции Путина, сколько и кому заплатили за «голову» Дженсена Хуанга, вендетта против Nvidia и конспирологические хроники гражданской войны внутри американской силовой элиты",
+                "",
+            ),
+        ];
+
+        for (filename, preview, title, metadata) in cases {
+            let disclaimer = "<p><strong>**это не инвестиционные рекомендации**</strong></p>";
+            let mut extracted = super::ExtractedText {
+                full_text: format!(
+                    "{preview}\n\n{metadata}{title}\n\nэто не инвестиционные рекомендации\n\nСразу к делу, коллеги."
+                ),
+                html: format!(
+                    "<h2><strong>{preview}</strong></h2>\n{metadata}<p>{title}</p>\n{disclaimer}\n<p>Сразу к делу, коллеги.</p>"
+                ),
+                markdown: String::new(),
+                first_page: format!(
+                    "{preview}\n{metadata}{title}\nэто не инвестиционные рекомендации"
+                ),
+                page_count: 1,
+            };
+
+            super::repair_sponsr_title_from_filename(filename, &mut extracted);
+
+            assert!(
+                extracted.html.starts_with(&format!("<h2>{title}</h2>")),
+                "{}",
+                extracted.html
+            );
+            assert_eq!(
+                extracted.html.matches(title).count(),
+                1,
+                "{}",
+                extracted.html
+            );
+            assert!(
+                !extracted.html.contains("11 нояб 0:33"),
+                "{}",
+                extracted.html
+            );
+            assert!(!extracted.html.contains("1 минута"), "{}", extracted.html);
+            assert!(extracted.html.contains(disclaimer), "{}", extracted.html);
+            assert!(
+                extracted.markdown.starts_with("## "),
+                "{}",
+                extracted.markdown
+            );
+            assert!(
+                extracted.full_text.starts_with(title),
+                "{}",
+                extracted.full_text
+            );
+            assert_eq!(
+                extracted.full_text.matches(title).count(),
+                1,
+                "{}",
+                extracted.full_text
+            );
+            assert_eq!(
+                extracted.full_text.matches(preview).count(),
+                1,
+                "{}",
+                extracted.full_text
+            );
+            assert!(
+                !extracted.full_text.contains("11 нояб 0:33"),
+                "{}",
+                extracted.full_text
+            );
+            assert!(
+                !extracted.full_text.contains("1 минута"),
+                "{}",
+                extracted.full_text
+            );
+            assert!(
+                extracted.first_page.starts_with(title),
+                "{}",
+                extracted.first_page
+            );
+            assert_eq!(
+                extracted.first_page.matches(title).count(),
+                1,
+                "{}",
+                extracted.first_page
+            );
+            assert_eq!(
+                extracted.first_page.matches(preview).count(),
+                1,
+                "{}",
+                extracted.first_page
+            );
+            assert!(
+                !extracted.first_page.contains("11 нояб 0:33"),
+                "{}",
+                extracted.first_page
+            );
+            assert!(
+                !extracted.first_page.contains("1 минута"),
+                "{}",
+                extracted.first_page
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_promote_a_candidate_that_does_not_extend_filename_preview() {
+        let preview = "[Новостной деск] Новый импичмент Трампу";
+        let unrelated = "Подробности политической ситуации в Вашингтоне";
+        let filename =
+            "2026.11.30 197935 [Новостной деск] Новый импичмент Трампу [skladchik.org].pdf";
+        let mut extracted = super::ExtractedText {
+            full_text: format!("{preview}\n\n{unrelated}\n\nТекст статьи."),
+            html: format!(
+                "<h2><strong>{preview}</strong></h2>\n<p>{unrelated}</p>\n<p>Текст статьи.</p>"
+            ),
+            markdown: String::new(),
+            first_page: format!("{preview}\n{unrelated}"),
+            page_count: 1,
+        };
+
+        super::repair_sponsr_title_from_filename(filename, &mut extracted);
+
+        assert!(
+            extracted
+                .html
+                .starts_with(&format!("<h2><strong>{preview}</strong></h2>")),
+            "{}",
+            extracted.html
+        );
+        assert!(
+            extracted.html.contains(&format!("<p>{unrelated}</p>")),
+            "{}",
+            extracted.html
+        );
+        assert!(
+            extracted.full_text.contains(unrelated),
+            "{}",
+            extracted.full_text
+        );
+        assert!(
+            extracted.first_page.contains(unrelated),
+            "{}",
+            extracted.first_page
+        );
+    }
+
+    #[test]
     fn filename_recovered_sponsr_title_keeps_body_blocks_and_clear_section_heading() {
         let mut extracted = super::ExtractedText {
             full_text: "27 февр 11:44 58 минут body".into(),
@@ -3115,7 +3359,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v38:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v35:pdf_oxide:{source}"));
