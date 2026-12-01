@@ -147,7 +147,7 @@ The system SHALL omit a standalone numeric page label when it matches that page'
 - **THEN** the number is preserved
 
 ### Requirement: Join wrapped lines within paragraphs
-The system SHALL join line-wrapped text within a paragraph using spaces while preserving paragraph boundaries, including when a paragraph continues across adjacent PDF pages. A large vertical gap alone SHALL NOT split a sentence when the text and layout indicate that the next line continues it. The honorific abbreviation `ув.` followed by an uppercase continuation SHALL be treated as continuation evidence when layout and styling are compatible.
+The system SHALL join line-wrapped text within a paragraph using spaces while preserving paragraph boundaries, including when a paragraph continues across adjacent PDF pages. A large vertical gap alone SHALL NOT split a sentence when the text and layout indicate that the next line continues it. The system SHALL treat an uppercase word or an opening quote as continuation evidence only when the preceding text is syntactically unfinished and the layout and styling are compatible; capitalization alone SHALL NOT establish a continuation. The honorific abbreviation `ув.` followed by an uppercase continuation SHALL be treated as continuation evidence when layout and styling are compatible.
 
 #### Scenario: Prose wraps across extracted lines
 - **WHEN** a paragraph is extracted as multiple lines separated by line breaks
@@ -161,6 +161,10 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **WHEN** a page ends mid-sentence and the next page begins with its continuation
 - **THEN** the text on both pages is joined with whitespace in one paragraph in extracted text and published HTML
 
+#### Scenario: An uppercase phrase continues across a page boundary
+- **WHEN** a page ends with `... посадить некоторых и напугать многих представителей группы` and the next page begins `Вэнса, Тиля, Маска и всех остальных «прагматиков».`, with compatible body-text styling and alignment
+- **THEN** the page boundary is joined with whitespace and the phrase remains in one paragraph in extracted text and published HTML
+
 #### Scenario: A paragraph boundary falls at a page boundary
 - **WHEN** the PDF layout indicates that the preceding paragraph ends and a new paragraph begins on the next page
 - **THEN** the paragraphs remain distinct in extracted text and published HTML
@@ -168,6 +172,14 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 #### Scenario: A sentence continues after a large vertical gap
 - **WHEN** a line ends with continuation punctuation such as a comma and the following line begins as a grammatical continuation, with compatible text styling and alignment despite a large vertical gap
 - **THEN** both lines remain in one paragraph in extracted text and published HTML
+
+#### Scenario: A quoted phrase continues after a large vertical gap
+- **WHEN** a line ends with `... есть два крупных` and the next line begins `«идеологических» течения в зависимости от того, какую стратегию они хотят реализовать в отношении`, with compatible body-text styling and alignment despite a large vertical gap
+- **THEN** both lines remain in one paragraph in extracted text and published HTML, with a space before the opening quote
+
+#### Scenario: A second quoted phrase continues after a large vertical gap
+- **WHEN** a line ends with `... потому что в американском элитном (медийном, экспертном) сознании не могут одновременно` and the next line begins `«гореть» несколько тем. Всегда главные конфликты, «темки», бабки, привилегии, карьерные риски и карьерные`, with compatible body-text styling and alignment despite a large vertical gap
+- **THEN** both lines remain in one paragraph in extracted text and published HTML, with a space before the opening quote
 
 #### Scenario: A wrapped line continues after the honorific abbreviation
 - **WHEN** a line ends with `ув.` and the following line begins with an uppercase continuation, as in `... экспресса» ув.` followed by `Александр Романов ...`, with compatible styling and alignment
@@ -190,11 +202,15 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **THEN** the extracted text and published HTML contain `потому что любой вопрос есть вопрос добра и зла` in one paragraph
 
 ### Requirement: Join parenthetical continuations across page boundaries
-The system SHALL keep a prose paragraph continuous across a PDF page boundary when the next page begins with a parenthetical continuation and the text and layout indicate that it continues the preceding paragraph.
+The system SHALL keep a prose paragraph continuous across a PDF page boundary when the text continues an open parenthetical and the text and layout indicate that it continues the preceding paragraph, even when the continuation begins with an uppercase word.
 
 #### Scenario: Page continuation begins with a parenthetical phrase
 - **WHEN** a page ends mid-sentence and the next page begins with an opening parenthesis followed by lowercase prose, with compatible styling and alignment
 - **THEN** both pages' text is joined with whitespace in one paragraph in extracted text and published HTML
+
+#### Scenario: An open parenthetical continues with an uppercase word across a page boundary
+- **WHEN** a page ends with `... в адрес Пекина (Москвы,` and the next page begins `Тегерана и т. д., причём нужно ещё понимать...`, with compatible styling and alignment
+- **THEN** both pages' text is joined with whitespace in one paragraph in extracted text and published HTML, preserving the parenthetical phrase
 
 #### Scenario: Parenthetical continuation follows a completed sentence
 - **WHEN** a page ends with a completed sentence and the next page begins a parenthetical phrase as a new paragraph
