@@ -165,6 +165,14 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **WHEN** a page ends with `... посадить некоторых и напугать многих представителей группы` and the next page begins `Вэнса, Тиля, Маска и всех остальных «прагматиков».`, with compatible body-text styling and alignment
 - **THEN** the page boundary is joined with whitespace and the phrase remains in one paragraph in extracted text and published HTML
 
+#### Scenario: An opening quote continues unfinished prose across a page boundary
+- **WHEN** a page ends with `... есть два крупных` and the next page begins `«идеологических» течения в зависимости от того, какую стратегию они хотят реализовать в отношении`, with compatible body-text styling and alignment
+- **THEN** the page boundary is joined with a space and the phrase remains in one paragraph in extracted text and published HTML
+
+#### Scenario: A second quoted phrase continues across a page boundary
+- **WHEN** a page ends with `... потому что в американском элитном (медийном, экспертном) сознании не могут одновременно` and the next page begins `«гореть» несколько тем. Всегда главные конфликты, «темки», бабки, привилегии, карьерные риски и карьерные`, with compatible body-text styling and alignment
+- **THEN** the page boundary is joined with a space and the phrase remains in one paragraph in extracted text and published HTML
+
 #### Scenario: A paragraph boundary falls at a page boundary
 - **WHEN** the PDF layout indicates that the preceding paragraph ends and a new paragraph begins on the next page
 - **THEN** the paragraphs remain distinct in extracted text and published HTML
