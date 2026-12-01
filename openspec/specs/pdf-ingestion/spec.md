@@ -109,7 +109,7 @@ The system SHALL omit a dedicated Skladchik promotional page from extracted text
 - **THEN** the page remains in extracted text and published HTML
 
 ### Requirement: Omit Sponsr publication preamble
-The system SHALL omit recognizable Sponsr publication chrome and article metadata that precede an identifiable article title, so published content begins with the article title. The article body SHALL remain intact.
+The system SHALL omit recognizable Sponsr publication chrome and article metadata that precede an identifiable article title or occur immediately after the title before the article body, so published content begins with the article title followed by the article body. The article body SHALL remain intact.
 
 #### Scenario: Sponsr metadata precedes the article title
 - **WHEN** a PDF contains a Sponsr masthead, author/byline, publication date/time, or reading duration before an identifiable article title
@@ -121,7 +121,11 @@ The system SHALL omit recognizable Sponsr publication chrome and article metadat
 
 #### Scenario: Sponsr PDF title is present in the filename but not the text layer
 - **WHEN** the PDF's first extracted heading contains publication date/time and duration, its text layer omits the article title, and its filename contains the `[Философское]` headline
-- **THEN** the filename headline is emitted as the first `<h1>`, the publication metadata is removed from extracted text, the article body remains, and XML-invalid control characters do not break RSS
+- **THEN** the filename headline is emitted as the first `<h2>`, the publication metadata is removed from extracted text, the article body remains, and XML-invalid control characters do not break RSS
+
+#### Scenario: Remove date-only publication metadata and reading duration after a filename title
+- **WHEN** the Sponsr PDF filename contains `[Философское] «Корпоративная скотина» — краткий учебник прикладного и финансового карьеризма _ CrimsonAlter – Analytics _ Sponsr`, followed by the standalone date `11 июля 2024` and reading duration `54 минуты` before the article text
+- **THEN** published HTML begins with `<h2><strong>[Философское] «Корпоративная скотина» — краткий учебник прикладного и финансового карьеризма _ CrimsonAlter – Analytics _ Sponsr</strong></h2>`, omits the date and duration, and preserves the following article text
 
 #### Scenario: No recognizable Sponsr preamble and title are present
 - **WHEN** a PDF does not contain recognizable Sponsr publication chrome followed by an identifiable article title
