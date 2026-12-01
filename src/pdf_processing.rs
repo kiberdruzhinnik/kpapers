@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 38;
+const EXTRACTION_PIPELINE_REVISION: u32 = 39;
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -1497,6 +1497,27 @@ fn is_opening_quote(character: char) -> bool {
     matches!(character, '«' | '„' | '“' | '‘' | '"' | '\'')
 }
 
+fn opening_quote_continues_unfinished_text(previous_text: &str, next_text: &str) -> bool {
+    let previous_end = previous_text.trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'' | '»' | '”' | '’' | ')')
+    });
+    let next_start = next_text.trim_start();
+    let Some(first_character) = next_start.chars().next() else {
+        return false;
+    };
+
+    is_opening_quote(first_character)
+        && next_start
+            .chars()
+            .skip(1)
+            .find(|character| !character.is_whitespace())
+            .is_some_and(char::is_lowercase)
+        && previous_end
+            .chars()
+            .next_back()
+            .is_some_and(|character| !matches!(character, '.' | '!' | '?' | '…' | ':' | ';'))
+}
+
 fn has_unclosed_parenthesis(text: &str) -> bool {
     let mut depth = 0usize;
     for character in text.chars() {
@@ -1534,10 +1555,14 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
     };
     let hyphenated_continuation = hyphenated_line_continuation(&previous_text, &next_text);
     let lowercase_continuation = continuation_char.is_some_and(char::is_lowercase);
+    let quoted_continuation = opening_quote_continues_unfinished_text(&previous_text, &next_text);
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
             || previous_end.to_lowercase().ends_with("группы"));
-    if (!lowercase_continuation && !uppercase_continuation && !hyphenated_continuation)
+    if (!lowercase_continuation
+        && !uppercase_continuation
+        && !quoted_continuation
+        && !hyphenated_continuation)
         || is_heading_candidate(previous, body_size)
         || is_heading_candidate(next, body_size)
     {
@@ -1575,17 +1600,8 @@ fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> boo
         .strip_suffix("ув.")
         .is_some_and(|prefix| prefix.chars().next_back().is_none_or(char::is_whitespace))
         && first_char.is_uppercase();
-    let continues_before_quote = is_opening_quote(first_char)
-        && next_text
-            .trim_start()
-            .chars()
-            .skip(1)
-            .find(|character| !character.is_whitespace())
-            .is_some_and(char::is_lowercase)
-        && previous_end
-            .chars()
-            .next_back()
-            .is_some_and(|last_char| !matches!(last_char, '.' | '!' | '?' | '…' | ':' | ';'));
+    let continues_before_quote =
+        opening_quote_continues_unfinished_text(&previous_text, &next_text);
     if !continues_after_punctuation && !continues_after_honorific && !continues_before_quote {
         return false;
     }
@@ -2532,6 +2548,12 @@ mod tests {
         }
     }
 
+    fn supplied_pdf_body_line(text: &str) -> StyledLine {
+        let mut line = line(text, 12.0);
+        line.left = 60.0;
+        line
+    }
+
     #[test]
     fn large_gap_continuation_requires_continuation_punctuation() {
         let previous = line(
@@ -3047,7 +3069,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v38:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v38:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v35:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v31:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v29:pdf_oxide:{source}"));
@@ -3989,18 +4012,65 @@ mod tests {
                 "Вэнса, Тиля, Маска и всех остальных «прагматиков».",
             ),
             (
-                "... в адрес Пекина (Москвы,",
+                "... случае реализации конкретных действий или бездействий в адрес Пекина (Москвы,",
                 "Тегерана и т. д., причём нужно ещё понимать...",
             ),
         ];
 
         for (first, second) in cases {
-            let pages = vec![vec![line(first, 12.0)], vec![line(second, 12.0)]];
+            let pages = vec![
+                vec![supplied_pdf_body_line(first)],
+                vec![supplied_pdf_body_line(second)],
+            ];
             let expected = format!("{first} {second}");
 
             assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
             assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
         }
+    }
+
+    #[test]
+    fn joins_reported_quoted_page_boundary_continuations_in_text_and_html() {
+        let cases = [
+            (
+                "Суть: в американской элите (и это транспартийный феномен) есть два крупных",
+                "«идеологических» течения в зависимости от того, какую стратегию они хотят реализовать в отношении",
+            ),
+            (
+                "В практическом смысле это очень хорошая ситуация для нас с вами, потому что в американском элитном (медийном, экспертном) сознании не могут одновременно",
+                "«гореть» несколько тем. Всегда главные конфликты, «темки», бабки, привилегии, карьерные риски и карьерные перспективы",
+            ),
+        ];
+
+        for (first, second) in cases {
+            let pages = vec![
+                vec![supplied_pdf_body_line(first)],
+                vec![supplied_pdf_body_line(second)],
+            ];
+            let expected = format!("{first} {second}");
+
+            assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+            assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+        }
+    }
+
+    #[test]
+    fn preserves_page_boundary_before_new_quoted_paragraph_after_completed_sentence() {
+        let pages = vec![
+            vec![supplied_pdf_body_line(
+                "Предыдущий абзац полностью завершен.",
+            )],
+            vec![supplied_pdf_body_line("«Это новая тема.»")],
+        ];
+
+        assert_eq!(
+            normalize_text(&pages_to_text(&pages)),
+            "Предыдущий абзац полностью завершен.\n\n«Это новая тема.»"
+        );
+        assert_eq!(
+            lines_to_html(&pages),
+            "<p>Предыдущий абзац полностью завершен.</p>\n<p>«Это новая тема.»</p>"
+        );
     }
 
     #[test]
