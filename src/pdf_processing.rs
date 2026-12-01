@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 42;
+const EXTRACTION_PIPELINE_REVISION: u32 = 43;
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -1638,6 +1638,34 @@ fn is_heading_candidate(line: &StyledLine, body_size: f32) -> bool {
     emphasized_heading || prominent_and_isolated
 }
 
+fn lowercase_prose_continuation_shape(previous: &StyledLine, next: &StyledLine) -> bool {
+    let previous_text = previous.text();
+    let previous_end = previous_text.trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'' | '»' | '”' | '’' | ')')
+    });
+    let next_text = next.text();
+    let Some(last_character) = previous_end.chars().next_back() else {
+        return false;
+    };
+    let Some(first_character) = next_text.trim_start().chars().next() else {
+        return false;
+    };
+    if matches!(last_character, '.' | '!' | '?' | '…') || !first_character.is_lowercase() {
+        return false;
+    }
+
+    let similar_size = (previous.size - next.size).abs() <= previous.size.max(next.size) * 0.05;
+    let compatible_position = (previous.left - next.left).abs() <= previous.size * 0.5;
+    similar_size && compatible_position
+}
+
+fn lowercase_prose_continuation(previous: &StyledLine, next: &StyledLine) -> bool {
+    let compatible_style = last_content_style(previous)
+        .zip(first_content_style(next))
+        .is_some_and(|(previous_style, next_style)| previous_style == next_style);
+    lowercase_prose_continuation_shape(previous, next) && compatible_style
+}
+
 /// The first content line of a document has no preceding gap, so an opening
 /// title is identified from its larger type and position instead of spacing.
 fn is_opening_title_candidate(line: &StyledLine, body_size: f32, index: usize) -> bool {
@@ -1666,6 +1694,30 @@ fn opening_quote_continues_unfinished_text(previous_text: &str, next_text: &str)
             .skip(1)
             .find(|character| !character.is_whitespace())
             .is_some_and(char::is_lowercase)
+        && previous_end
+            .chars()
+            .next_back()
+            .is_some_and(|character| !matches!(character, '.' | '!' | '?' | '…' | ':' | ';'))
+}
+
+fn opening_quote_uppercase_continues_unfinished_text(previous_text: &str, next_text: &str) -> bool {
+    let previous_end = previous_text.trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'' | '»' | '”' | '’' | ')')
+    });
+    let next_start = next_text.trim_start();
+    let Some(opening_quote) = next_start.chars().next() else {
+        return false;
+    };
+    let Some(first_quoted_character) = next_start
+        .chars()
+        .skip(1)
+        .find(|character| !character.is_whitespace())
+    else {
+        return false;
+    };
+
+    is_opening_quote(opening_quote)
+        && first_quoted_character.is_uppercase()
         && previous_end
             .chars()
             .next_back()
@@ -1709,16 +1761,22 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
     };
     let hyphenated_continuation = hyphenated_line_continuation(&previous_text, &next_text);
     let lowercase_continuation = continuation_char.is_some_and(char::is_lowercase);
+    let lowercase_prose_continuation = lowercase_prose_continuation(previous, next);
     let quoted_continuation = opening_quote_continues_unfinished_text(&previous_text, &next_text);
+    let quoted_uppercase_continuation =
+        opening_quote_uppercase_continues_unfinished_text(&previous_text, &next_text);
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
             || previous_end.to_lowercase().ends_with("группы"));
     if (!lowercase_continuation
         && !uppercase_continuation
         && !quoted_continuation
+        && !quoted_uppercase_continuation
         && !hyphenated_continuation)
         || is_heading_candidate(previous, body_size)
-        || is_heading_candidate(next, body_size)
+        || (is_heading_candidate(next, body_size)
+            && !lowercase_prose_continuation
+            && !quoted_uppercase_continuation)
     {
         return false;
     }
@@ -1737,6 +1795,10 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
 }
 
 fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> bool {
+    if lowercase_prose_continuation(previous, next) {
+        return true;
+    }
+
     let previous_text = previous.text();
     let next_text = next.text();
     let previous_end = previous_text.trim_end();
@@ -1812,6 +1874,8 @@ fn pages_to_text(pages: &[Vec<StyledLine>]) -> String {
                     if discretionary_line_hyphen(&previous.text(), &line.text()) {
                         remove_line_ending_hyphen(&mut text);
                     }
+                } else if lowercase_prose_continuation(previous, line) {
+                    text.push(' ');
                 } else if large_gap_starts_paragraph(previous, line) {
                     text.push_str("\n\n");
                 } else {
@@ -2016,7 +2080,15 @@ fn lines_and_images_to_html(
         .iter()
         .enumerate()
         .filter(|(index, line)| {
+            let continues_prose = index
+                .checked_sub(1)
+                .and_then(|previous_index| all_lines.get(previous_index))
+                .is_some_and(|previous| {
+                    !is_heading_candidate(previous, body_size)
+                        && lowercase_prose_continuation_shape(previous, line)
+                });
             !is_literal_markdown_disclaimer(line)
+                && !continues_prose
                 && (is_heading_candidate(line, body_size)
                     || is_opening_title_candidate(line, body_size, *index))
         })
@@ -3478,7 +3550,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v43:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
@@ -4333,6 +4406,69 @@ mod tests {
     }
 
     #[test]
+    fn joins_uppercase_quoted_continuation_across_pages_and_preserves_bold() {
+        let first = StyledLine {
+            runs: vec![
+                StyledRun {
+                    text: "ранняя весна. ".into(),
+                    bold: false,
+                    italic: false,
+                },
+                StyledRun {
+                    text: "Автору в этом случае 18 лет. Автор имеет погоняло".into(),
+                    bold: true,
+                    italic: false,
+                },
+            ],
+            size: 12.0,
+            gap_before: 0.0,
+            left: 50.0,
+            y: 0.0,
+        };
+        let second = StyledLine {
+            runs: vec![
+                StyledRun {
+                    text: "«Сверчок»".into(),
+                    bold: true,
+                    italic: false,
+                },
+                StyledRun {
+                    text: " по причине своей неугомонной говорливости.".into(),
+                    bold: false,
+                    italic: false,
+                },
+            ],
+            size: 12.0,
+            gap_before: 0.0,
+            left: 50.0,
+            y: 0.0,
+        };
+        let pages = vec![vec![first], vec![second]];
+
+        let html = lines_and_images_to_html(&pages, &[vec![], vec![]]);
+        assert_eq!(
+            html,
+            "<p>ранняя весна. <strong>Автору в этом случае 18 лет. Автор имеет погоняло «Сверчок»</strong> по причине своей неугомонной говорливости.</p>"
+        );
+        let plain_text = normalize_text(&pages_to_text(&pages));
+        assert!(
+            plain_text.contains("погоняло «Сверчок» по причине"),
+            "{plain_text}"
+        );
+
+        let completed = vec![
+            vec![line("Законченное предложение.", 12.0)],
+            vec![line("«Новая мысль» начинается здесь.", 12.0)],
+        ];
+        let separated_html = lines_and_images_to_html(&completed, &[vec![], vec![]]);
+        assert_eq!(
+            separated_html,
+            "<p>Законченное предложение.</p>\n<p>«Новая мысль» начинается здесь.</p>"
+        );
+        assert!(normalize_text(&pages_to_text(&completed)).contains("\n\n"));
+    }
+
+    #[test]
     fn joins_page_continuation_when_first_word_is_emphasized() {
         let pages = vec![
             vec![line("уже отвечалось, потому что", 15.0)],
@@ -4964,6 +5100,95 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("<h2>Здесь уместно вспомнить"), "{html}");
+    }
+
+    #[test]
+    fn lowercase_continuation_is_not_promoted_to_a_bold_heading() {
+        let previous = line(
+            "Впрочем, главной новостью с международно-дипломатического фронта, за не имением лучших, нам представляется занятный призыв двух",
+            12.0,
+        );
+        let continuation = line(
+            "прокиевских европейских руководителей к Киеву. Согласно France24:",
+            12.0,
+        );
+        let mut page = vec![line("Document title", 20.0)];
+        page.extend([
+            line("Common body size one", 10.0),
+            line("Common body size two", 10.0),
+            line("Common body size three", 10.0),
+            previous.clone(),
+            continuation.clone(),
+        ]);
+
+        let html = lines_to_html(&[page.clone()]);
+        let joined = format!("{} {}", previous.text(), continuation.text());
+        assert!(html.contains(&joined), "{html}");
+        assert!(!html.contains("<h3>прокиевских"), "{html}");
+        assert!(!html.contains("<p><b>прокиевских"), "{html}");
+        assert!(!html.contains("<strong>прокиевских"), "{html}");
+
+        let mut genuinely_bold = continuation.clone();
+        genuinely_bold.runs[0].bold = true;
+        let bold_html = lines_to_html(&[vec![
+            line("Document title", 20.0),
+            line("Common body size one", 10.0),
+            line("Common body size two", 10.0),
+            line("Common body size three", 10.0),
+            previous.clone(),
+            genuinely_bold,
+        ]]);
+        assert!(bold_html.contains("<strong>прокиевских"), "{bold_html}");
+        assert!(!bold_html.contains("<p><b>прокиевских"), "{bold_html}");
+
+        let plain_text = pages_to_text(&[page]);
+        assert!(plain_text.contains(&joined), "{plain_text}");
+        assert!(super::lowercase_prose_continuation(
+            &previous,
+            &continuation
+        ));
+
+        let mut different_size = continuation.clone();
+        different_size.size = 14.0;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_size
+        ));
+        let mut different_alignment = continuation.clone();
+        different_alignment.left = 60.0;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_alignment
+        ));
+        let mut different_italic_style = continuation;
+        different_italic_style.runs[0].italic = true;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_italic_style
+        ));
+        let mut different_bold_style = line(
+            "прокиевских европейских руководителей к Киеву. Согласно France24:",
+            12.0,
+        );
+        different_bold_style.runs[0].bold = true;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_bold_style
+        ));
+    }
+
+    #[test]
+    fn lowercase_continuation_does_not_override_a_real_paragraph_boundary() {
+        let previous = line("Завершённое предложение.", 12.0);
+        let mut next = line("продолжение отдельной мысли.", 12.0);
+        next.gap_before = 30.0;
+
+        assert!(!super::lowercase_prose_continuation(&previous, &next));
+        let html = lines_to_html(&[vec![previous, next]]);
+        assert_eq!(
+            html,
+            "<p>Завершённое предложение.</p>\n<p>продолжение отдельной мысли.</p>"
+        );
     }
 
     #[test]
