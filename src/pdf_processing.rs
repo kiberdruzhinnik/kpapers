@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 41;
+const EXTRACTION_PIPELINE_REVISION: u32 = 42;
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -745,15 +745,10 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     }
 
     let mut blocks = extracted.html.lines().collect::<Vec<_>>();
-    while blocks.first().is_some_and(|block| {
-        let text = strip_html_tags(block).to_lowercase().replace('ё', "е");
-        text == "sponsr"
-            || text.contains("crimsonalter")
-            || has_publication_timestamp(&text)
-            || ["минута", "минуты", "минут", "час", "часа", "часов"]
-                .iter()
-                .any(|unit| text.contains(unit))
-    }) {
+    while blocks
+        .first()
+        .is_some_and(|block| is_sponsr_publication_metadata(block))
+    {
         blocks.remove(0);
     }
     if blocks.is_empty() {
@@ -779,7 +774,6 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
         is_expanded_article_title(&title, &expanded_title)
             .then(|| (expanded_title, strip_outer_article_block(block).to_owned()))
     });
-    let has_expanded_title = expanded_title_markup.is_some();
     let heading = if let Some((expanded_title, title_markup)) = expanded_title_markup {
         title = expanded_title;
         blocks.remove(0);
@@ -834,19 +828,8 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     }
     extracted.html = html;
     extracted.markdown = html_to_markdown(&extracted.html);
-    if has_expanded_title {
-        extracted.first_page = rebase_text_on_article_title(&extracted.first_page, &title, "\n");
-        extracted.full_text = rebase_text_on_article_title(&extracted.full_text, &title, "\n\n");
-    } else {
-        extracted.first_page = format!(
-            "{title}\n{}",
-            remove_publication_timestamp(&extracted.first_page)
-        );
-        extracted.full_text = format!(
-            "{title}\n\n{}",
-            remove_publication_timestamp(&extracted.full_text)
-        );
-    }
+    extracted.first_page = rebase_text_on_article_title(&extracted.first_page, &title, "\n");
+    extracted.full_text = rebase_text_on_article_title(&extracted.full_text, &title, "\n\n");
 }
 
 fn is_sponsr_publication_metadata(block: &str) -> bool {
@@ -854,12 +837,9 @@ fn is_sponsr_publication_metadata(block: &str) -> bool {
     text == "sponsr"
         || text.contains("crimsonalter")
         || has_publication_timestamp(&text)
-        || (text
-            .split_whitespace()
-            .any(|part| part.parse::<u32>().is_ok())
-            && ["минута", "минуты", "минут", "час", "часа", "часов"]
-                .iter()
-                .any(|unit| text.contains(unit)))
+        || has_publication_date(&text)
+        || is_reading_duration(&text)
+        || has_publication_date_and_duration(&text)
 }
 
 fn is_expanded_article_title(preview_title: &str, candidate: &str) -> bool {
@@ -887,17 +867,93 @@ fn strip_outer_article_block(block: &str) -> &str {
 }
 
 fn rebase_text_on_article_title(text: &str, title: &str, separator: &str) -> String {
-    if let Some(position) = text.find(title) {
-        let remaining = text[position + title.len()..]
-            .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '�');
-        if remaining.is_empty() {
-            title.to_owned()
-        } else {
-            format!("{title}{separator}{remaining}")
-        }
+    let remaining = if let Some(position) = text.find(title) {
+        text[position + title.len()..].to_owned()
     } else {
-        format!("{title}{separator}{}", remove_publication_timestamp(text))
+        remove_publication_timestamp(text)
+    };
+    let remaining = remove_leading_sponsr_metadata_from_text(&remaining);
+    if remaining.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}{separator}{remaining}")
     }
+}
+
+fn remove_leading_sponsr_metadata_from_text(text: &str) -> String {
+    let mut remaining = text.trim_start().to_owned();
+    loop {
+        if remaining.is_empty() {
+            return String::new();
+        }
+        if let Some(line_end) = remaining.find('\n') {
+            let first_line = remaining[..line_end].trim();
+            if first_line.is_empty() || is_sponsr_publication_metadata(first_line) {
+                remaining = remaining[line_end + 1..].trim_start().to_owned();
+                continue;
+            }
+            return remaining;
+        }
+
+        if let Some(cleaned) = remove_combined_date_duration_prefix(&remaining) {
+            remaining = cleaned.trim_start().to_owned();
+            continue;
+        }
+        if is_sponsr_publication_metadata(&remaining) {
+            return String::new();
+        }
+        return remaining;
+    }
+}
+
+fn has_publication_date(text: &str) -> bool {
+    let parts = text.split_whitespace().collect::<Vec<_>>();
+    parts.len() == 3
+        && parts[0]
+            .trim_matches(|ch: char| !ch.is_ascii_digit())
+            .parse::<u8>()
+            .is_ok_and(|day| (1..=31).contains(&day))
+        && is_russian_month(parts[1].trim_matches(|ch: char| !ch.is_alphabetic()))
+        && parts[2].len() == 4
+        && parts[2].chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn is_russian_month(month: &str) -> bool {
+    [
+        "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+    ]
+    .iter()
+    .any(|prefix| month.starts_with(prefix))
+}
+
+fn is_reading_duration(text: &str) -> bool {
+    let parts = text.split_whitespace().collect::<Vec<_>>();
+    parts.len() == 2
+        && parts[0].parse::<u32>().is_ok()
+        && matches!(
+            parts[1].trim_matches(|ch: char| !ch.is_alphabetic()),
+            "минута" | "минуты" | "минут" | "минуту" | "час" | "часа" | "часов"
+        )
+}
+
+fn has_publication_date_and_duration(text: &str) -> bool {
+    let parts = text.split_whitespace().collect::<Vec<_>>();
+    parts.len() == 5
+        && has_publication_date(&parts[..3].join(" "))
+        && is_reading_duration(&parts[3..].join(" "))
+}
+
+fn remove_combined_date_duration_prefix(text: &str) -> Option<String> {
+    let parts = text.split_whitespace().collect::<Vec<_>>();
+    if parts.len() < 5
+        || !has_publication_date(&parts[..3].join(" "))
+        || !is_reading_duration(&parts[3..5].join(" "))
+    {
+        return None;
+    }
+    let last_metadata_word = parts[4];
+    let metadata_end = text.find(last_metadata_word)? + last_metadata_word.len();
+    Some(text[metadata_end..].to_owned())
 }
 
 pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> String {
@@ -3094,6 +3150,69 @@ mod tests {
     }
 
     #[test]
+    fn removes_sponsr_date_only_and_reading_duration_after_filename_title() {
+        let filename = "[Философское] «Корпоративная скотина» — краткий учебник прикладного и финансового карьеризма _ CrimsonAlter – Analytics _ Sponsr.pdf";
+        let title = "[Философское] «Корпоративная скотина» — краткий учебник прикладного и финансового карьеризма _ CrimsonAlter – Analytics _ Sponsr";
+        let article = "Сразу к делу, коллеги.";
+        let later_metadata_mention = "На 11 июля 2024 года анализ занял 54 минуты.";
+        let mut extracted = super::ExtractedText {
+            full_text: format!(
+                "{title}\n\n11 июля 2024\n\n54 минуты\n\n{article}\n\n{later_metadata_mention}"
+            ),
+            html: format!(
+                "<h2><strong>{title}</strong></h2>\n<p>11 июля 2024</p>\n<blockquote><p>54 минуты</p></blockquote>\n<p>{article}</p>\n<p>{later_metadata_mention}</p>"
+            ),
+            markdown: String::new(),
+            first_page: format!("{title}\n11 июля 2024\n54 минуты\n{article}"),
+            page_count: 1,
+        };
+
+        super::repair_sponsr_title_from_filename(filename, &mut extracted);
+
+        assert!(
+            extracted
+                .html
+                .starts_with(&format!("<h2><strong>{title}</strong></h2>")),
+            "{}",
+            extracted.html
+        );
+        assert!(
+            !extracted.html.contains("<p>11 июля 2024</p>"),
+            "{}",
+            extracted.html
+        );
+        assert!(
+            !extracted
+                .html
+                .contains("<blockquote><p>54 минуты</p></blockquote>"),
+            "{}",
+            extracted.html
+        );
+        assert!(extracted.html.contains(article), "{}", extracted.html);
+        assert!(
+            extracted.html.contains(later_metadata_mention),
+            "{}",
+            extracted.html
+        );
+        for text in [&extracted.first_page, &extracted.full_text] {
+            assert!(text.starts_with(title), "{text}");
+            assert!(
+                !text.lines().any(|line| line.trim() == "11 июля 2024"),
+                "{text}"
+            );
+            assert!(
+                !text.lines().any(|line| line.trim() == "54 минуты"),
+                "{text}"
+            );
+            assert!(text.contains(article), "{text}");
+        }
+        assert!(extracted.markdown.starts_with("## **\\[Философское\\]"));
+        assert!(!extracted.markdown.contains("\n\n11 июля 2024\n\n"));
+        assert!(!extracted.markdown.contains("> 54 минуты"));
+        assert!(extracted.markdown.contains(later_metadata_mention));
+    }
+
+    #[test]
     fn restores_sponsr_heading_and_removes_publication_metadata_from_document_name() {
         let mut extracted = super::ExtractedText {
             full_text: "27 февр 11:44 58 минут Сразу к делу, коллеги.".into(),
@@ -3359,7 +3478,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v38:pdf_oxide:{source}"));
