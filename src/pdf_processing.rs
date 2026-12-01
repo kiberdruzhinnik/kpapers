@@ -1500,7 +1500,7 @@ fn is_heading_candidate(line: &StyledLine, body_size: f32) -> bool {
         .collect::<Vec<_>>();
     let fully_bold = !content_runs.is_empty() && content_runs.iter().all(|run| run.bold);
     let short_colon_heading = text_length <= 80 && line.text().trim_end().ends_with(':');
-    let emphasized_heading = line.size >= body_size * 1.12 && (fully_bold || short_colon_heading);
+    let emphasized_heading = line.size >= body_size * 1.08 && (fully_bold || short_colon_heading);
     let prominent_and_isolated =
         line.size >= body_size * 1.35 && line.gap_before >= body_size * 1.5 && text_length <= 80;
 

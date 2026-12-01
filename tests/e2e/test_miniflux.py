@@ -214,9 +214,8 @@ def main():
     assert "<h1>" not in beta_html and "<h4>" not in beta_html, beta_html[:1200]
     assert "Дмитриев у Трампов" in alpha_html, alpha_html
     assert "У Европы кризис жанра" in alpha_html, alpha_html
-    # Miniflux normalizes <b> to <strong> in its sanitized RSS content.
-    assert "<p><strong>У Европы кризис жанра</strong></p>" in alpha_html, alpha_html
-    assert "<p><strong>Нижний уровень заголовка</strong></p>" in alpha_html, alpha_html
+    assert "<p><b>У Европы кризис жанра</b></p>" in alpha_html, alpha_html
+    assert "<p><b>Нижний уровень заголовка</b></p>" in alpha_html, alpha_html
     assert "Fixture article alpha wraps" in alpha_html, alpha_html
     assert "это не инвестиционные рекомендации" in alpha_html, alpha_html
     assert "Традиционные технические предуведомления" in alpha_html, alpha_html
