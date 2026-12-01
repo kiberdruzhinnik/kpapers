@@ -142,7 +142,7 @@ async fn export_scope(pool: &SqlitePool, scope: ExportScope<'_>) -> Result<Respo
             .replace('[', "\\[")
             .replace(']', "\\]");
         let body = if entry.sanitized_html.trim().is_empty() {
-            format!("# {title}\n\n{}", entry.extracted_text)
+            format!("## {title}\n\n{}", entry.extracted_text)
         } else {
             let html = crate::pdf_processing::normalize_article_heading_html(
                 &entry.sanitized_html,
@@ -592,7 +592,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             markdown,
-            "# entry\n\nпосвоему, the teh\n\nBefore image\n\n<img src=\"data:image/jpeg;base64,AQID\" alt=\"\" width=\"3\" height=\"2\" style=\"max-width:100%;height:auto\">\n\nAfter image\n"
+            "## entry\n\nпосвоему, the teh\n\nBefore image\n\n<img src=\"data:image/jpeg;base64,AQID\" alt=\"\" width=\"3\" height=\"2\" style=\"max-width:100%;height:auto\">\n\nAfter image\n"
         );
         assert!(!markdown.contains("[исправлено:"));
         assert!(!markdown.contains("[corrected from:"));

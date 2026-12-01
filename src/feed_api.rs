@@ -1054,7 +1054,7 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(cache_key, stale_revision_key);
-        assert!(cache_key.starts_with("pdf-text-v39:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v40:pdf_oxide:"));
         assert_ne!(
             text,
             "по-своему [исправлено: посвоему] success [corrected from: sucess]"
@@ -1095,17 +1095,19 @@ mod tests {
         .unwrap();
         let page_two_bold = "В случае мискастинга фильм проваливается в прокате, а история заканчивается не новой эпохой, а пробуксовыванием или фейлом. Или вообще коллапсом";
         let normal_text = "Сегодня для нас нет ничего актуальней философий.";
-        assert!(cache_key.starts_with("pdf-text-v39:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v40:pdf_oxide:"));
         assert!(reference_text.contains(page_two_bold));
         assert!(reference_html.contains(&format!("<strong>{page_two_bold}</strong>")));
         assert!(reference_html.contains(normal_text));
         assert!(!reference_html.contains(&format!("<strong>{normal_text}</strong>")));
         assert_eq!(
-            reference_html.matches("<h1>").count(),
+            reference_html.matches("<h2>").count(),
             1,
-            "the March 10 article must have exactly one H1"
+            "the March 10 article must have exactly one H2 title"
         );
-        let mut previous_level = 0;
+        assert!(!reference_html.contains("<h1>"));
+        assert!(!reference_html.contains("<h4>"));
+        let mut previous_level = 1;
         let mut expected_headings = Vec::new();
         let mut cursor = 0;
         while let Some((start, end, level)) = (1..=3)
@@ -1143,7 +1145,7 @@ mod tests {
             ));
             cursor = end;
         }
-        assert_eq!(expected_headings.first().map(|(level, _)| *level), Some(1));
+        assert_eq!(expected_headings.first().map(|(level, _)| *level), Some(2));
 
         let rss = crate::rss::render(Path("feed".into()), State(pool.clone())).await;
         let rss_body = axum::body::to_bytes(rss.into_body(), 2 * 1024 * 1024)
@@ -1189,7 +1191,7 @@ mod tests {
                 .iter()
                 .filter(|(level, _)| *level == 1)
                 .count(),
-            1
+            0
         );
         sqlx::query("UPDATE cached_content SET sanitized_html='<p>Body without a title heading.</p>' WHERE document_id='doc'")
             .execute(&pool)
@@ -1201,7 +1203,7 @@ mod tests {
             .unwrap();
         let fallback_rss = String::from_utf8_lossy(&fallback_rss);
         let fallback_title = reference_filename.trim_end_matches(".pdf");
-        assert!(fallback_rss.contains(&format!("<h1>{fallback_title}</h1>")));
+        assert!(fallback_rss.contains(&format!("<h2>{fallback_title}</h2>")));
         let fallback_export =
             crate::export::export_month(Path("month".into()), State(pool.clone()))
                 .await
@@ -1217,7 +1219,7 @@ mod tests {
             .unwrap()
             .read_to_string(&mut fallback_markdown)
             .unwrap();
-        assert!(fallback_markdown.starts_with(&format!("# {fallback_title}\n")));
+        assert!(fallback_markdown.starts_with(&format!("## {fallback_title}\n")));
 
         let _ = std::fs::remove_dir_all(&fixture_root);
         crate::test_support::cleanup(pool, path).await;
