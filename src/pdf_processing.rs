@@ -1493,6 +1493,10 @@ fn is_opening_title_candidate(line: &StyledLine, body_size: f32, index: usize) -
         && line.size >= body_size * 1.35
 }
 
+fn is_opening_quote(character: char) -> bool {
+    matches!(character, '«' | '„' | '“' | '‘' | '"' | '\'')
+}
+
 fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
     let previous_text = previous.text();
     let next_text = next.text();
@@ -1517,7 +1521,10 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
         Some(first_char)
     };
     let hyphenated_continuation = hyphenated_line_continuation(&previous_text, &next_text);
-    if (!continuation_char.is_some_and(char::is_lowercase) && !hyphenated_continuation)
+    let cased_continuation = continuation_char
+        .is_some_and(|character| character.is_lowercase() || character.is_uppercase());
+    let quoted_continuation = is_opening_quote(first_char);
+    if (!cased_continuation && !quoted_continuation && !hyphenated_continuation)
         || is_heading_candidate(previous, body_size)
         || is_heading_candidate(next, body_size)
     {
@@ -1555,7 +1562,18 @@ fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> boo
         .strip_suffix("ув.")
         .is_some_and(|prefix| prefix.chars().next_back().is_none_or(char::is_whitespace))
         && first_char.is_uppercase();
-    if !continues_after_punctuation && !continues_after_honorific {
+    let continues_before_quote = is_opening_quote(first_char)
+        && next_text
+            .trim_start()
+            .chars()
+            .skip(1)
+            .find(|character| !character.is_whitespace())
+            .is_some_and(char::is_lowercase)
+        && previous_end
+            .chars()
+            .next_back()
+            .is_some_and(|last_char| !matches!(last_char, '.' | '!' | '?' | '…' | ':' | ';'));
+    if !continues_after_punctuation && !continues_after_honorific && !continues_before_quote {
         return false;
     }
 
@@ -3951,6 +3969,28 @@ mod tests {
     }
 
     #[test]
+    fn joins_uppercase_page_continuations_in_text_and_html() {
+        let cases = [
+            (
+                "... посадить некоторых и напугать многих представителей группы",
+                "Вэнса, Тиля, Маска и всех остальных «прагматиков».",
+            ),
+            (
+                "... в адрес Пекина (Москвы,",
+                "Тегерана и т. д., причём нужно ещё понимать...",
+            ),
+        ];
+
+        for (first, second) in cases {
+            let pages = vec![vec![line(first, 12.0)], vec![line(second, 12.0)]];
+            let expected = format!("{first} {second}");
+
+            assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+            assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+        }
+    }
+
+    #[test]
     fn joins_sentence_continuation_across_large_within_page_gap_in_text_and_html() {
         let first = line(
             "Нужно всей планетой платить очень много денег зелёным спасителям,",
@@ -3966,6 +4006,30 @@ mod tests {
 
         assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
         assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+    }
+
+    #[test]
+    fn joins_quoted_continuations_across_large_within_page_gaps_in_text_and_html() {
+        let cases = [
+            (
+                "... есть два крупных",
+                "«идеологических» течения в зависимости от того, какую стратегию они хотят реализовать в отношении",
+            ),
+            (
+                "... потому что в американском элитном (медийном, экспертном) сознании не могут одновременно",
+                "«гореть» несколько тем. Всегда главные конфликты, «темки», бабки, привилегии, карьерные риски и карьерные",
+            ),
+        ];
+
+        for (first, second) in cases {
+            let mut continuation = line(second, 15.0);
+            continuation.gap_before = 39.0;
+            let pages = vec![vec![line(first, 15.0), continuation]];
+            let expected = format!("{first} {second}");
+
+            assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+            assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+        }
     }
 
     #[test]
@@ -4006,6 +4070,21 @@ mod tests {
         assert_eq!(
             lines_to_html(&pages),
             "<p>Первый абзац полностью завершен.</p>\n<p>Следующий абзац начинается здесь.</p>"
+        );
+
+        let mut quoted_new_paragraph = line("«Это отдельная мысль.»", 15.0);
+        quoted_new_paragraph.gap_before = 39.0;
+        let pages = vec![vec![
+            line("Первый абзац полностью завершен.", 15.0),
+            quoted_new_paragraph,
+        ]];
+        assert_eq!(
+            normalize_text(&pages_to_text(&pages)),
+            "Первый абзац полностью завершен.\n\n«Это отдельная мысль.»"
+        );
+        assert_eq!(
+            lines_to_html(&pages),
+            "<p>Первый абзац полностью завершен.</p>\n<p>«Это отдельная мысль.»</p>"
         );
     }
 
