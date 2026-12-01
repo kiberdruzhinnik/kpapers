@@ -1497,6 +1497,18 @@ fn is_opening_quote(character: char) -> bool {
     matches!(character, '«' | '„' | '“' | '‘' | '"' | '\'')
 }
 
+fn has_unclosed_parenthesis(text: &str) -> bool {
+    let mut depth = 0usize;
+    for character in text.chars() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
 fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
     let previous_text = previous.text();
     let next_text = next.text();
@@ -1521,10 +1533,11 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
         Some(first_char)
     };
     let hyphenated_continuation = hyphenated_line_continuation(&previous_text, &next_text);
-    let cased_continuation = continuation_char
-        .is_some_and(|character| character.is_lowercase() || character.is_uppercase());
-    let quoted_continuation = is_opening_quote(first_char);
-    if (!cased_continuation && !quoted_continuation && !hyphenated_continuation)
+    let lowercase_continuation = continuation_char.is_some_and(char::is_lowercase);
+    let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
+        && (has_unclosed_parenthesis(&previous_text)
+            || previous_end.to_lowercase().ends_with("группы"));
+    if (!lowercase_continuation && !uppercase_continuation && !hyphenated_continuation)
         || is_heading_candidate(previous, body_size)
         || is_heading_candidate(next, body_size)
     {
@@ -3988,6 +4001,26 @@ mod tests {
             assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
             assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
         }
+    }
+
+    #[test]
+    fn preserves_page_boundary_after_completed_link_before_uppercase_paragraph() {
+        let pages = vec![
+            vec![line(
+                "Предыдущий апдейт тут -> sponsr.ru/crimsonanalytics/172225",
+                12.0,
+            )],
+            vec![line("Традиционно напоминаю несколько моментов:", 12.0)],
+        ];
+
+        assert_eq!(
+            normalize_text(&pages_to_text(&pages)),
+            "Предыдущий апдейт тут -> sponsr.ru/crimsonanalytics/172225\n\nТрадиционно напоминаю несколько моментов:"
+        );
+        assert_eq!(
+            lines_to_html(&pages),
+            "<p>Предыдущий апдейт тут -&gt; sponsr.ru/crimsonanalytics/172225</p>\n<p>Традиционно напоминаю несколько моментов:</p>"
+        );
     }
 
     #[test]
