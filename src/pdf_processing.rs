@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{DynamicImage, ImageEncoder, codecs::jpeg::JpegEncoder};
+use image::{DynamicImage, GenericImageView, ImageEncoder, codecs::jpeg::JpegEncoder};
 use pdf_oxide::PdfDocument;
 use pdf_oxide::extractors::PdfImage;
 use pdf_oxide::geometry::Rect;
@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 43;
+const EXTRACTION_PIPELINE_REVISION: u32 = 44;
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -131,7 +131,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                     }
                     total_image_pixels = total_image_pixels.saturating_add(pixels);
                     match optimize_pdf_image(&image) {
-                        Ok((uri, output_width, output_height)) => {
+                        Ok(Some((uri, output_width, output_height))) => {
                             let Some(image_html) =
                                 inline_jpeg_image_html(&uri, output_width, output_height)
                             else {
@@ -159,6 +159,13 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                                 y: image.bbox().map(|bbox| bbox.y + bbox.height / 2.0),
                                 html: image_html,
                             });
+                        }
+                        Ok(None) => {
+                            tracing::debug!(
+                                page = page_index + 1,
+                                image = image_index + 1,
+                                "Recognized Skladchik promotional image omitted"
+                            );
                         }
                         Err(error) => {
                             tracing::warn!(page = page_index + 1, image = image_index + 1, %error, "PDF image processing failed; image omitted")
@@ -235,7 +242,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
     finalize_pages_with_images(pages, page_images, page_count)
 }
 
-fn optimize_pdf_image(image: &PdfImage) -> Result<(String, u32, u32), String> {
+fn optimize_pdf_image(image: &PdfImage) -> Result<Option<(String, u32, u32)>, String> {
     let width = image.width();
     let height = image.height();
     let pixels = u64::from(width).saturating_mul(u64::from(height));
@@ -251,7 +258,64 @@ fn optimize_pdf_image(image: &PdfImage) -> Result<(String, u32, u32), String> {
     let decoded = image
         .to_dynamic_image()
         .map_err(|error| format!("image decoding failed: {error}"))?;
-    optimize_decoded_image(decoded)
+    if is_skladchik_banner(&decoded) {
+        return Ok(None);
+    }
+    optimize_decoded_image(decoded).map(Some)
+}
+
+fn is_skladchik_banner(image: &DynamicImage) -> bool {
+    let (width, height) = image.dimensions();
+    if width < 400 || height < 30 || width < height.saturating_mul(8) {
+        return false;
+    }
+
+    let pixels = image.to_rgb8();
+    let mut orange_wordmark = 0usize;
+    let mut dark_background = 0usize;
+    let mut mark_colors = [0usize; 7];
+    let mark_width = (width / 6).max(1);
+    for (x, _, pixel) in pixels.enumerate_pixels() {
+        let [red, green, blue] = pixel.0;
+        if red > 170 && (45..=175).contains(&green) && blue < 60 {
+            orange_wordmark += 1;
+        }
+        if red < 70 && green < 70 && blue < 70 {
+            dark_background += 1;
+        }
+        if x < mark_width {
+            let bucket = if red > 150 && green < 100 && blue < 100 {
+                Some(0) // red
+            } else if red > 170 && (80..=170).contains(&green) && blue < 70 {
+                Some(1) // orange
+            } else if red > 150 && green > 140 && blue < 90 {
+                Some(2) // yellow
+            } else if red < 100 && green > 120 && blue < 130 {
+                Some(3) // green
+            } else if red < 100 && green > 120 && blue > 120 {
+                Some(4) // cyan
+            } else if red < 100 && green < 130 && blue > 140 {
+                Some(5) // blue
+            } else if red > 120 && green < 100 && blue > 120 {
+                Some(6) // purple
+            } else {
+                None
+            };
+            if let Some(bucket) = bucket {
+                mark_colors[bucket] += 1;
+            }
+        }
+    }
+
+    let pixel_count = (width as usize).saturating_mul(height as usize).max(1);
+    let mark_pixel_count = (mark_width as usize).saturating_mul(height as usize).max(1);
+    let distinct_mark_colors = mark_colors
+        .iter()
+        .filter(|count| **count > mark_pixel_count / 100)
+        .count();
+    orange_wordmark * 100 / pixel_count > 20
+        && dark_background * 100 / pixel_count > 10
+        && distinct_mark_colors >= 4
 }
 
 fn optimize_decoded_image(decoded: DynamicImage) -> Result<(String, u32, u32), String> {
@@ -2360,9 +2424,10 @@ mod tests {
     use super::{
         PositionedImage, RUSSIAN_AFFIXES, RUSSIAN_DICTIONARY, RUSSIAN_WORDS, STANDARD, StyledLine,
         StyledRun, cache_fingerprint, discretionary_line_hyphen, extract_pdf, finalize_pages,
-        html_to_markdown, inline_jpeg_image_html, is_safe_inline_jpeg_image_markup,
-        is_skladchik_promotion, is_skladchik_purchase_promotion, is_xml_10_char,
-        large_gap_continues_sentence, lexical_line_hyphen, lines_and_images_to_html, lines_to_html,
+        finalize_pages_with_images, html_to_markdown, inline_jpeg_image_html,
+        is_safe_inline_jpeg_image_markup, is_skladchik_banner, is_skladchik_promotion,
+        is_skladchik_purchase_promotion, is_xml_10_char, large_gap_continues_sentence,
+        lexical_line_hyphen, lines_and_images_to_html, lines_to_html,
         normalize_article_heading_html, normalize_text, optimize_pdf_image, pages_to_text,
         preserve_russian_hyphen, push_styled_char, strip_page_label_lines,
         strip_page_labels_by_content_position, strip_sponsr_branding, strip_sponsr_preamble,
@@ -2427,7 +2492,9 @@ mod tests {
                 format: PixelFormat::RGB,
             },
         );
-        let (uri, width, height) = optimize_pdf_image(&image).expect("image should compress");
+        let (uri, width, height) = optimize_pdf_image(&image)
+            .expect("image processing should succeed")
+            .expect("ordinary article image should be retained");
         assert!(uri.starts_with("data:image/jpeg;base64,"));
         assert_eq!((width, height), (1200, 2));
         let encoded = uri.strip_prefix("data:image/jpeg;base64,").unwrap();
@@ -2435,6 +2502,121 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).expect("compressed image should decode");
         assert_eq!((decoded.width(), decoded.height()), (1200, 2));
         assert!(!bytes.windows(2).any(|marker| marker == [0xff, 0xe1]));
+    }
+
+    #[test]
+    fn recognizes_skladchik_promotional_banner_without_filtering_other_images() {
+        let logo = representative_skladchik_banner();
+        assert!(is_skladchik_banner(&logo));
+
+        let chart = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            645,
+            57,
+            image::Rgb([30, 80, 190]),
+        ));
+        assert!(!is_skladchik_banner(&chart));
+
+        let logo_pixels = logo.to_rgb8().into_raw();
+        let logo_image = PdfImage::new(
+            645,
+            57,
+            ColorSpace::DeviceRGB,
+            8,
+            ImageData::Raw {
+                pixels: logo_pixels,
+                format: PixelFormat::RGB,
+            },
+        );
+        let optimized_logo = optimize_pdf_image(&logo_image).expect("logo should decode");
+        assert!(
+            optimized_logo.is_none(),
+            "the banner should be omitted before it becomes inline HTML"
+        );
+        let images = optimized_logo
+            .map(|(uri, width, height)| PositionedImage {
+                y: Some(50.0),
+                html: inline_jpeg_image_html(&uri, width, height).unwrap(),
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        let extracted = finalize_pages_with_images(
+            vec![vec![
+                line("сообщение о", 12.0),
+                line("том, что ему стало хуже.", 12.0),
+            ]],
+            vec![images],
+            1,
+        )
+        .expect("the text around the banner should remain extractable");
+        assert!(
+            extracted
+                .full_text
+                .contains("сообщение о том, что ему стало хуже.")
+        );
+        assert!(!extracted.html.contains("<img "));
+
+        let chart_image = PdfImage::new(
+            645,
+            57,
+            ColorSpace::DeviceRGB,
+            8,
+            ImageData::Raw {
+                pixels: chart.to_rgb8().into_raw(),
+                format: PixelFormat::RGB,
+            },
+        );
+        assert!(
+            optimize_pdf_image(&chart_image)
+                .expect("chart should process")
+                .is_some(),
+            "unrelated article images remain eligible for publication"
+        );
+    }
+
+    fn representative_skladchik_banner() -> image::DynamicImage {
+        let mut image = image::RgbImage::from_pixel(645, 57, image::Rgb([0, 0, 0]));
+        let colors = [
+            [230, 35, 40],
+            [245, 120, 10],
+            [240, 220, 20],
+            [25, 170, 65],
+            [20, 170, 210],
+            [30, 70, 200],
+            [170, 40, 180],
+        ];
+        for y in 0..57i32 {
+            for x in 0..57i32 {
+                let dx = x - 28;
+                let dy = y - 28;
+                if dx * dx + dy * dy <= 26 * 26 {
+                    let angle = (dy as f32).atan2(dx as f32);
+                    let sector = (((angle + std::f32::consts::PI) / (2.0 * std::f32::consts::PI)
+                        * colors.len() as f32) as usize)
+                        .min(colors.len() - 1);
+                    image.put_pixel(x as u32, y as u32, image::Rgb(colors[sector]));
+                }
+            }
+        }
+        for (x, y, width, height) in [
+            (80, 3, 54, 51),
+            (142, 3, 43, 51),
+            (196, 3, 55, 51),
+            (264, 3, 54, 51),
+            (327, 3, 53, 51),
+            (390, 3, 57, 51),
+            (458, 3, 48, 51),
+            (516, 3, 55, 51),
+            (580, 3, 60, 51),
+        ] {
+            for py in y..y + height {
+                for px in x..x + width {
+                    if (px + py) % 4 != 0 {
+                        image.put_pixel(px, py, image::Rgb([255, 145, 0]));
+                    }
+                }
+            }
+        }
+        image::DynamicImage::ImageRgb8(image)
     }
 
     #[test]
@@ -3550,7 +3732,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v43:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v44:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));

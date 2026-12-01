@@ -1,5 +1,18 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: Omit recognizable inline Skladchik promotional logos
+The system SHALL omit inline images that are recognizable as the Skladchik promotional logo from extracted PDF content. Other article images and rendered vector figures SHALL remain eligible for publication.
+
+#### Scenario: Inline Skladchik logo interrupts article prose
+- **WHEN** a wide inline image has the distinctive Skladchik banner appearance, with its orange wordmark and multicolor circular mark
+- **THEN** the image is omitted from published HTML and Markdown while surrounding article text remains continuous
+
+#### Scenario: Unrelated inline figure is retained
+- **WHEN** a PDF contains an inline chart, photograph, or other image that does not match the Skladchik banner appearance
+- **THEN** the image remains in published HTML and Markdown
+
 ## MODIFIED Requirements
 
 ### Requirement: Keep ordinary prose as paragraph content

@@ -13,6 +13,7 @@ See proposal.md for the observed failures. In `src/pdf_processing.rs`, heading c
 - Join a compatible uppercase quoted continuation across a page boundary.
 - Avoid introducing heading-induced bold while preserving actual inline emphasis from the source.
 - Regenerate cached content when observable extracted output changes.
+- Omit the distinctive Skladchik inline banner without filtering other article figures.
 
 **Non-Goals:**
 
@@ -51,6 +52,12 @@ Alternative considered: commit the attachment as a permanent fixture. A syntheti
 If the implementation changes cached plain text or HTML for unchanged source files, increment `EXTRACTION_PIPELINE_REVISION`. This ensures scheduled refreshes replace previously cached false-bold blocks.
 
 Alternative considered: rely on manual forced parsing. That would leave unchanged documents serving stale formatting until an operator intervenes.
+
+### Filter the inline Skladchik banner by visual signature
+
+Classify decoded raster images using a narrow combination of banner proportions and color distribution: a very wide aspect ratio, substantial orange wordmark pixels, and the dark/transparent plus multicolor mark pattern. Omit only images meeting the combined signature before generating inline HTML. Keep the classifier independent of page position so it catches the logo embedded between article paragraphs. Test both a representative synthetic logo and nonmatching article imagery.
+
+Alternative considered: discard every wide image or every image on a page containing `skladchik.ORG`. Those rules would suppress unrelated charts or article content and are broader than the observed banner.
 
 ## Risks / Trade-offs
 
