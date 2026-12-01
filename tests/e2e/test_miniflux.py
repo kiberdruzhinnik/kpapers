@@ -24,7 +24,7 @@ ARTICLE_ALPHA_LEAD = "Сегодня для нас нет ничего акту�
 
 
 class SafeMarkup(HTMLParser):
-    allowed = {"p", "br", "h1", "h2", "h3", "strong", "em", "ul", "ol", "li", "blockquote", "img"}
+    allowed = {"p", "br", "h2", "h3", "b", "strong", "em", "ul", "ol", "li", "blockquote", "img"}
 
     def handle_starttag(self, tag, attrs):
         assert tag in self.allowed, f"unexpected HTML tag: {tag}"
@@ -180,7 +180,8 @@ def main():
     alpha_html = alpha_item.findtext("description") or ""
     alpha_encoded = alpha_item.findtext(CONTENT_NS) or ""
     assert alpha_encoded == alpha_html, "description and encoded content must publish the same article HTML"
-    assert alpha_html.startswith(f"<h1>{ARTICLE_ALPHA_TITLE}</h1>"), alpha_html[:800]
+    assert alpha_html.startswith(f"<h2>{ARTICLE_ALPHA_TITLE}</h2>"), alpha_html[:800]
+    assert "<h1>" not in alpha_html and "<h4>" not in alpha_html, alpha_html[:1200]
     assert f"<p>{ARTICLE_ALPHA_LEAD}</p>" in alpha_html, alpha_html[:1200]
     assert "<p>Fixture article alpha wraps across two lines." in alpha_html, alpha_html[:1200]
     assert "<p>это не инвестиционные рекомендации</p>" in alpha_html, alpha_html[:1200]
@@ -191,7 +192,7 @@ def main():
         expected_reference_title = beta_title[beta_title.find("["):] if "[" in beta_title else beta_title
         for suffix in (" [skladchik.org]", " [sklad"):
             expected_reference_title = expected_reference_title.removesuffix(suffix)
-        expected_title_markup = f"<h1><strong>{expected_reference_title}</strong></h1>"
+        expected_title_markup = f"<h2><strong>{expected_reference_title}</strong></h2>"
         assert beta_html.startswith(expected_title_markup), f"reference article does not start with its filename headline: {beta_html[:800]!r}"
         assert "куплено на" not in beta_html.lower(), beta_html[:1200]
         assert "skladchik.org" not in beta_html.lower(), beta_html[:1200]
@@ -204,14 +205,17 @@ def main():
         assert second_context < image_tags[1].start() < beta_html.find("То есть обозначаются", image_tags[1].end())
         print(f"Live reference PDF first 1,200 HTML chars: {beta_html[:1200]}")
     else:
-        assert beta_html.startswith("<h1><strong>[Философское] «Старые деньги» — FAQ: как правильно считать дивиденды, «бессмертные» портфели и стоицизм</strong></h1>"), beta_html
+        assert beta_html.startswith("<h2><strong>[Философское] «Старые деньги» — FAQ: как правильно считать дивиденды, «бессмертные» портфели и стоицизм</strong></h2>"), beta_html
         assert "<p>Сразу к делу, коллеги.</p>" in beta_html, beta_html
         assert beta_html.endswith("<p>На данном проекте периодически упоминается термин «старые деньги».</p>"), beta_html
-        assert "<h2>" not in beta_html and "<h3>" not in beta_html, beta_html
+        assert "<h3>" not in beta_html, beta_html
         for chrome in ("sponsr", "CrimsonAlter", "27 февр 11:44", "58 минут"):
             assert chrome not in beta_html, f"Sponsr publication chrome leaked: {beta_html}"
+    assert "<h1>" not in beta_html and "<h4>" not in beta_html, beta_html[:1200]
     assert "Дмитриев у Трампов" in alpha_html, alpha_html
     assert "У Европы кризис жанра" in alpha_html, alpha_html
+    assert "<p><b>У Европы кризис жанра</b></p>" in alpha_html, alpha_html
+    assert "<p><b>Нижний уровень заголовка</b></p>" in alpha_html, alpha_html
     assert "Fixture article alpha wraps" in alpha_html, alpha_html
     assert "это не инвестиционные рекомендации" in alpha_html, alpha_html
     assert "Традиционные технические предуведомления" in alpha_html, alpha_html
@@ -274,7 +278,7 @@ def main():
             assert response.code in (301, 302, 303, 307, 308), response.code
             assert urllib.parse.unquote(response.headers["Location"]) == f"https://fixture.invalid/current-month/{filename}", response.headers["Location"]
     alpha = next(entry for entry in entries if entry["title"] == "article-alpha")
-    assert alpha["content"].startswith(f"<h1>{ARTICLE_ALPHA_TITLE}</h1>"), alpha["content"][:800]
+    assert alpha["content"].startswith(f"<h2>{ARTICLE_ALPHA_TITLE}</h2>"), alpha["content"][:800]
     assert f"<p>{ARTICLE_ALPHA_LEAD}</p>" in alpha["content"], alpha["content"][:1200]
     assert "<p>Fixture article alpha wraps across two lines." in alpha["content"], alpha["content"][:1200]
     assert "<p>это не инвестиционные рекомендации</p>" in alpha["content"], alpha["content"][:1200]
@@ -301,9 +305,9 @@ def main():
     refreshed_alpha_html = refreshed_alpha_item.findtext("description") or ""
     refreshed_alpha_encoded = refreshed_alpha_item.findtext(CONTENT_NS) or ""
     assert refreshed_alpha_encoded == refreshed_alpha_html, "refreshed description and encoded content diverged"
-    assert refreshed_alpha_html.startswith(f"<h1>{ARTICLE_ALPHA_TITLE}</h1>"), refreshed_alpha_html[:800]
+    assert refreshed_alpha_html.startswith(f"<h2>{ARTICLE_ALPHA_TITLE}</h2>"), refreshed_alpha_html[:800]
     assert f"<p>{ARTICLE_ALPHA_LEAD}</p>" in refreshed_alpha_html, refreshed_alpha_html[:1200]
-    assert "<h2><strong>Обновлённый Дмитриев у Трампов, трудности у танкеров, мегаполисы США у социалистов</strong></h2>" in refreshed_alpha_html, refreshed_alpha_html
+    assert "<h3><strong>Обновлённый Дмитриев у Трампов, трудности у танкеров, мегаполисы США у социалистов</strong></h3>" in refreshed_alpha_html, refreshed_alpha_html
     assert "Обновлённый Дмитриев у Трампов" in refreshed_alpha_html
     assert "Fixture article alpha wraps" in refreshed_alpha_html
     assert "это не инвестиционные рекомендации" in refreshed_alpha_html
@@ -317,7 +321,7 @@ def main():
     ids_after = {entry["title"]: entry["id"] for entry in updated_entries}
     assert ids_after == ids_before, "Miniflux changed entry identity after content refresh"
     updated_alpha = next(entry for entry in updated_entries if entry["title"] == "article-alpha")
-    assert updated_alpha["content"].startswith(f"<h1>{ARTICLE_ALPHA_TITLE}</h1>"), updated_alpha["content"][:800]
+    assert updated_alpha["content"].startswith(f"<h2>{ARTICLE_ALPHA_TITLE}</h2>"), updated_alpha["content"][:800]
     assert f"<p>{ARTICLE_ALPHA_LEAD}</p>" in updated_alpha["content"], updated_alpha["content"][:1200]
     assert "Обновлённый Дмитриев у Трампов, трудности у танкеров, мегаполисы США у социалистов" in updated_alpha["content"]
     print("Miniflux E2E passed: subscription, safe RSS items, promotional exclusion, stable GUIDs, no duplicates, refreshed content.")

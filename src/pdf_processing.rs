@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 39;
+const EXTRACTION_PIPELINE_REVISION: u32 = 40;
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -768,7 +768,7 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     if recovered_title_block {
         blocks.remove(0);
     }
-    let mut html = format!("<h1><strong>{}</strong></h1>", escape_html(&title));
+    let mut html = format!("<h2><strong>{}</strong></h2>", escape_html(&title));
     let mut inside_quote = false;
     for block in blocks {
         html.push('\n');
@@ -826,15 +826,25 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
 }
 
 pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> String {
-    let first_title = html.find("<h1>").and_then(|start| {
-        html[start..]
-            .find("</h1>")
-            .map(|relative_end| (start, start + relative_end + "</h1>".len()))
-    });
-    let (title, body) = if let Some((start, end)) = first_title {
+    let first_heading = (1..=6)
+        .filter_map(|level| {
+            let opening = format!("<h{level}>");
+            let closing = format!("</h{level}>");
+            let start = html.find(&opening)?;
+            let content_start = start + opening.len();
+            let end = content_start + html[content_start..].find(&closing)? + closing.len();
+            Some((start, content_start, end, level))
+        })
+        .min_by_key(|(start, _, _, _)| *start);
+    let first_title = first_heading.filter(|(_, _, _, level)| *level <= 2);
+    let (title, body, title_level) = if let Some((start, content_start, end, level)) = first_title {
         (
-            html[start..end].to_owned(),
+            format!(
+                "<h2>{}</h2>",
+                &html[content_start..end - format!("</h{level}>").len()]
+            ),
             format!("{}{}", &html[..start], &html[end..]),
+            level,
         )
     } else {
         let basename = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
@@ -843,10 +853,14 @@ pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> Stri
             .or_else(|| basename.strip_suffix(".PDF"))
             .unwrap_or(basename);
         let title = if title.is_empty() { "Document" } else { title };
-        (format!("<h1>{}</h1>", escape_html(title)), html.to_owned())
+        (
+            format!("<h2>{}</h2>", escape_html(title)),
+            html.to_owned(),
+            1,
+        )
     };
 
-    let body = normalize_secondary_heading_levels(body.trim_matches('\n'));
+    let body = normalize_secondary_heading_levels(body.trim_matches('\n'), 2i8 - title_level as i8);
     if body.is_empty() {
         title
     } else {
@@ -854,28 +868,33 @@ pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> Stri
     }
 }
 
-fn normalize_secondary_heading_levels(html: &str) -> String {
+fn normalize_secondary_heading_levels(html: &str, level_offset: i8) -> String {
     let mut output = String::with_capacity(html.len());
     let mut cursor = 0;
-    let mut previous_level = 1u8;
-    let mut open_level = None;
+    let mut previous_level = 2u8;
+    let mut open_level = None::<u8>;
 
     while let Some((start, end, source_level, closing)) = next_heading_tag(html, cursor) {
         output.push_str(&html[cursor..start]);
-        let level = if closing {
+        let replacement = if closing {
             open_level.take().unwrap_or(source_level)
         } else {
-            let desired_level = source_level.clamp(2, 3);
-            let normalized_level = desired_level.min(previous_level.saturating_add(1));
-            let normalized_level = normalized_level.max(2);
+            let desired_level = (source_level as i8 + level_offset).clamp(3, 6) as u8;
+            let normalized_level = desired_level.min(previous_level.saturating_add(1)).max(3);
             previous_level = normalized_level;
             open_level = Some(normalized_level);
             normalized_level
         };
-        if closing {
-            output.push_str(&format!("</h{level}>"));
+        if replacement <= 3 {
+            if closing {
+                output.push_str(&format!("</h{replacement}>"));
+            } else {
+                output.push_str(&format!("<h{replacement}>"));
+            }
+        } else if closing {
+            output.push_str("</b></p>");
         } else {
-            output.push_str(&format!("<h{level}>"));
+            output.push_str("<p><b>");
         }
         cursor = end;
     }
@@ -944,7 +963,7 @@ pub(crate) fn html_to_markdown(html: &str) -> String {
 }
 
 fn html_block_to_markdown(block: &str) -> String {
-    for (tag, prefix) in [("h1", "# "), ("h2", "## "), ("h3", "### "), ("p", "")] {
+    for (tag, prefix) in [("h1", "## "), ("h2", "## "), ("h3", "### "), ("p", "")] {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
         if let Some(content) = block
@@ -977,6 +996,10 @@ fn html_inline_to_markdown(input: &str) -> String {
             ("<strong>", Some("**"), true)
         } else if remaining.starts_with("</strong>") {
             ("</strong>", Some("**"), true)
+        } else if remaining.starts_with("<b>") {
+            ("<b>", Some("**"), true)
+        } else if remaining.starts_with("</b>") {
+            ("</b>", Some("**"), true)
         } else if remaining.starts_with("<em>") {
             ("<em>", Some("_"), true)
         } else if remaining.starts_with("</em>") {
@@ -1722,7 +1745,7 @@ fn merge_wrapped_title_lines(pages: &mut [Vec<StyledLine>]) {
                 && is_heading_sized(next)
                 && similar_size
                 && tight_leading
-                && matching_style)
+                && (matching_style || title_continuation))
             {
                 line_index += 1;
                 continue;
@@ -1989,16 +2012,15 @@ fn lines_and_images_to_html(
                 continue;
             }
             let heading_tag = if Some(line_index) == title_index {
-                Some("h1")
+                Some("h2")
             } else if heading_candidates.contains(&line_index) {
                 let level = heading_sizes
                     .iter()
                     .position(|size| (line.size - *size).abs() < 0.5)
                     .unwrap_or(usize::MAX);
                 match level {
-                    0 => Some("h2"),
-                    1 => Some("h3"),
-                    _ => None,
+                    0 => Some("h3"),
+                    _ => Some("b"),
                 }
             } else {
                 None
@@ -2078,16 +2100,32 @@ fn lines_and_images_to_html(
             let mut quote = Vec::new();
             while index < blocks.len() && blocks[index].2 {
                 let (tag, runs, _) = &blocks[index];
-                quote.push(format!("<{tag}>{}</{tag}>", styled_runs_html(runs)));
+                quote.push(render_heading_or_block(tag, runs));
                 index += 1;
             }
             output.push(format!("<blockquote>{}</blockquote>", quote.join("\n")));
         } else {
-            output.push(format!("<{tag}>{}</{tag}>", styled_runs_html(runs)));
+            output.push(render_heading_or_block(tag, runs));
             index += 1;
         }
     }
     output.join("\n")
+}
+
+fn render_heading_or_block(tag: &str, runs: &[StyledRun]) -> String {
+    if tag == "b" {
+        let body_runs = runs
+            .iter()
+            .cloned()
+            .map(|mut run| {
+                run.bold = false;
+                run
+            })
+            .collect::<Vec<_>>();
+        format!("<p><b>{}</b></p>", styled_runs_html(&body_runs))
+    } else {
+        format!("<{tag}>{}</{tag}>", styled_runs_html(runs))
+    }
 }
 
 fn is_literal_markdown_disclaimer(line: &StyledLine) -> bool {
@@ -2427,7 +2465,7 @@ mod tests {
         assert!(
             extracted
                 .html
-                .starts_with(&format!("<h1><strong>{title}</strong></h1>")),
+                .starts_with(&format!("<h2><strong>{title}</strong></h2>")),
             "{}",
             extracted.html
         );
@@ -2529,7 +2567,7 @@ mod tests {
         let html = lines_to_html(&pages);
         assert_eq!(
             html,
-            "<p>Предыдущий апдейт тут -&gt; sponsr.ru/crimsonanalytics/172225</p>\n<h1>Традиционно напоминаю несколько моментов:</h1>"
+            "<p>Предыдущий апдейт тут -&gt; sponsr.ru/crimsonanalytics/172225</p>\n<h2>Традиционно напоминаю несколько моментов:</h2>"
         );
         assert!(!html.contains("Кримсон Аналитика"));
     }
@@ -2860,7 +2898,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             extracted.html,
-            "<h1>Ancient tribes share green technologies</h1>\n<p>Today nothing matters more than kindness.</p>\n<p>First body paragraph wraps across two lines.</p>\n<p>Second body paragraph follows.</p>"
+            "<h2>Ancient tribes share green technologies</h2>\n<p>Today nothing matters more than kindness.</p>\n<p>First body paragraph wraps across two lines.</p>\n<p>Second body paragraph follows.</p>"
         );
     }
 
@@ -2896,7 +2934,7 @@ mod tests {
 
         assert_eq!(
             lines_to_html(&pages),
-            "<h1>[Кофе с банкиром] Последствия поражения Трампа и триумфа дипстейта: ИИ-активы, Ормузский кризис, золото и заработки на деклассированных элементах и спонсорах Демпартии.</h1>\n<p><strong>**это не инвестиционные рекомендации**</strong></p>\n<p>Сразу к делу, коллеги!</p>"
+            "<h2>[Кофе с банкиром] Последствия поражения Трампа и триумфа дипстейта: ИИ-активы, Ормузский кризис, золото и заработки на деклассированных элементах и спонсорах Демпартии.</h2>\n<p><strong>**это не инвестиционные рекомендации**</strong></p>\n<p>Сразу к делу, коллеги!</p>"
         );
     }
 
@@ -2995,7 +3033,7 @@ mod tests {
         );
         assert_eq!(
             extracted.html,
-            "<h1><strong>[Философское] «Старые деньги» — FAQ: как правильно считать дивиденды</strong></h1>\n<p>Сразу к делу, коллеги.</p>"
+            "<h2><strong>[Философское] «Старые деньги» — FAQ: как правильно считать дивиденды</strong></h2>\n<p>Сразу к делу, коллеги.</p>"
         );
         assert_eq!(
             extracted.first_page,
@@ -3007,7 +3045,7 @@ mod tests {
         );
         assert_eq!(
             extracted.markdown,
-            "# **\\[Философское\\] «Старые деньги» — FAQ: как правильно считать дивиденды**\n\nСразу к делу, коллеги."
+            "## **\\[Философское\\] «Старые деньги» — FAQ: как правильно считать дивиденды**\n\nСразу к делу, коллеги."
         );
     }
 
@@ -3024,14 +3062,14 @@ mod tests {
             "[Философское] «Старые деньги» — FAQ_ как правильно считать дивиденды.pdf",
             &mut extracted,
         );
-        assert!(extracted.html.starts_with("<h1><strong>[Философское] «Старые деньги» — FAQ: как правильно считать дивиденды</strong></h1>"));
+        assert!(extracted.html.starts_with("<h2><strong>[Философское] «Старые деньги» — FAQ: как правильно считать дивиденды</strong></h2>"));
         assert!(
             extracted
                 .html
                 .contains("<p><strong>это не инвестиционные рекомендации</strong></p>")
         );
         assert!(extracted.html.contains("<p>Сразу к делу, коллеги.</p>"));
-        assert!(extracted.markdown.starts_with("# **\\[Философское\\]"));
+        assert!(extracted.markdown.starts_with("## **\\[Философское\\]"));
         assert!(
             extracted
                 .markdown
@@ -3061,7 +3099,15 @@ mod tests {
             super::html_to_markdown(
                 "<h1>Title &amp; intro</h1>\n<h2><strong>Section</strong></h2>\n<p><em>Soft</em> and **literal** &lt;script&gt;</p>\n<blockquote><p>Notice one</p>\n<p><strong>Notice two</strong></p></blockquote>"
             ),
-            "# Title & intro\n\n## **Section**\n\n_Soft_ and \\*\\*literal\\*\\* \\<script\\>\n\n> Notice one\n>\n> **Notice two**"
+            "## Title & intro\n\n## **Section**\n\n_Soft_ and \\*\\*literal\\*\\* \\<script\\>\n\n> Notice one\n>\n> **Notice two**"
+        );
+    }
+
+    #[test]
+    fn markdown_renderer_converts_bold_heading_paragraphs() {
+        assert_eq!(
+            super::html_to_markdown("<h2>Title</h2>\n<p><b>Deeper section</b></p>"),
+            "## Title\n\n**Deeper section**"
         );
     }
 
@@ -3069,7 +3115,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v38:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v35:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v31:pdf_oxide:{source}"));
@@ -3101,9 +3148,10 @@ mod tests {
         let normalized = normalize_article_heading_html(html, "filename.pdf");
         assert_eq!(
             normalized,
-            "<h1>Article title</h1>\n<p>Lead</p>\n\n<h2>Section title</h2>\n<h3>Nested section</h3>"
+            "<h2>Article title</h2>\n<p>Lead</p>\n\n<h3>Section title</h3>\n<p><b>Nested section</b></p>"
         );
-        assert_eq!(normalized.matches("<h1>").count(), 1);
+        assert_eq!(normalized.matches("<h1>").count(), 0);
+        assert_eq!(normalized.matches("<h4>").count(), 0);
     }
 
     #[test]
@@ -3114,9 +3162,23 @@ mod tests {
         );
         assert_eq!(
             normalized,
-            "<h1>reference</h1>\n<h2>Section</h2>\n<h2>Another section</h2>"
+            "<h2>reference</h2>\n<h3>Section</h3>\n<h3>Another section</h3>"
         );
-        assert_eq!(normalized.matches("<h1>").count(), 1);
+        assert_eq!(normalized.matches("<h1>").count(), 0);
+    }
+
+    #[test]
+    fn normalizes_current_heading_levels_and_boldifies_deeper_headings() {
+        let normalized = normalize_article_heading_html(
+            "<h2>Article title</h2>\n<h3>Section</h3>\n<h4>Subsection</h4>",
+            "article.pdf",
+        );
+        assert_eq!(
+            normalized,
+            "<h2>Article title</h2>\n<h3>Section</h3>\n<p><b>Subsection</b></p>"
+        );
+        assert!(!normalized.contains("<h1>"));
+        assert!(!normalized.contains("<h4>"));
     }
 
     fn line_from_words(words: &[(&str, f32, bool)]) -> StyledLine {
@@ -4278,7 +4340,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_document_title_is_one_h1() {
+    fn wrapped_document_title_is_one_h2() {
         let page = vec![
             StyledLine {
                 runs: vec![StyledRun {
@@ -4317,7 +4379,7 @@ mod tests {
         let html = lines_to_html(&[page]);
         assert!(
             html.starts_with(
-                "<h1><strong>Ядерный Ливан. Путеводитель по выборам и будущему США</strong></h1>"
+                "<h2><strong>Ядерный Ливан. Путеводитель по выборам и будущему США</strong></h2>"
             ),
             "{html}"
         );
@@ -4326,6 +4388,48 @@ mod tests {
             html.contains("<p>Сегодня для нас нет ничего актуальней сдвигов.</p>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn wrapped_bracketed_title_merges_across_style_changes_but_stops_before_disclaimer() {
+        let title = "[Новостной деск] Новый импичмент Трампу, дуализм позиции Путина, сколько и кому заплатили за «голову» Дженсена Хуанга, вендетта против Nvidia и конспирологические хроники гражданской войны внутри американской силовой элиты";
+        let mut first = line("[Новостной деск] Новый импичмент Трампу,", 22.0);
+        first.runs[0].bold = true;
+        let second = line(
+            "дуализм позиции Путина, сколько и кому заплатили за «голову»",
+            22.0,
+        );
+        let mut third = line(
+            "Дженсена Хуанга, вендетта против Nvidia и конспирологические хроники",
+            22.0,
+        );
+        third.runs[0].italic = true;
+        let fourth = line("гражданской войны внутри американской силовой элиты", 22.0);
+        let mut disclaimer = line("**это не инвестиционные рекомендации**", 14.0);
+        disclaimer.runs[0].bold = true;
+        let lead = line("Сразу к делу, дорогие коллеги.", 12.0);
+        let mut page = vec![first, second, third, fourth, disclaimer, lead];
+
+        let html = lines_to_html(&[page.clone()]);
+        assert_eq!(html.matches("<h2>").count(), 1, "{html}");
+        assert!(!html.contains("<h1>"), "{html}");
+        assert!(!html.contains("<h4>"), "{html}");
+        let plain_html = super::strip_html_tags(&html);
+        assert_eq!(plain_html.matches(title).count(), 1, "{html}");
+        assert!(
+            html.contains("<p><strong>**это не инвестиционные рекомендации**</strong></p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<p>Сразу к делу, дорогие коллеги.</p>"),
+            "{html}"
+        );
+
+        super::merge_wrapped_title_lines(std::slice::from_mut(&mut page));
+
+        assert_eq!(page[0].text(), title);
+        assert_eq!(page[1].text(), "**это не инвестиционные рекомендации**");
+        assert_eq!(page[2].text(), "Сразу к делу, дорогие коллеги.");
     }
 
     #[test]
@@ -4400,12 +4504,12 @@ mod tests {
         ];
         let html = lines_to_html(&[page]);
         assert!(
-            html.contains("<h1><strong>06.11.2026 12:12</strong></h1>"),
+            html.contains("<h2><strong>06.11.2026 12:12</strong></h2>"),
             "{html}"
         );
-        assert!(html.contains("<h2><strong>Дмитриев у Трампов, трудности у танкеров, мегаполисы США у социалистов</strong></h2>"), "{html}");
+        assert!(html.contains("<h3><strong>Дмитриев у Трампов, трудности у танкеров, мегаполисы США у социалистов</strong></h3>"), "{html}");
         assert!(
-            html.contains("<h3><strong>У Европы кризис жанра</strong></h3>"),
+            html.contains("<p><b>У Европы кризис жанра</b></p>"),
             "{html}"
         );
     }
@@ -4450,8 +4554,10 @@ mod tests {
         let html = lines_to_html(&[page]);
         assert_eq!(
             html,
-            "<h1><strong>Document title</strong></h1>\n<h2><strong>Section</strong></h2>\n<p>Body text</p>"
+            "<h2><strong>Document title</strong></h2>\n<h3><strong>Section</strong></h3>\n<p>Body text</p>"
         );
+        assert!(!html.contains("<h1>"), "{html}");
+        assert!(!html.contains("<h4>"), "{html}");
     }
 
     #[test]
@@ -4485,7 +4591,7 @@ mod tests {
 
         let html = lines_to_html(&[page]);
         assert!(
-            html.starts_with("<h1><strong>Document title</strong></h1>"),
+            html.starts_with("<h2><strong>Document title</strong></h2>"),
             "{html}"
         );
         assert!(
@@ -4555,13 +4661,12 @@ mod tests {
             },
         ];
         let html = lines_to_html(&[page]);
-        assert!(html.contains("<h1><strong>Title</strong></h1>"), "{html}");
-        assert!(html.contains("<h2><strong>Section</strong></h2>"), "{html}");
-        assert!(
-            html.contains("<h3><strong>Subsection</strong></h3>"),
-            "{html}"
-        );
+        assert!(html.contains("<h2><strong>Title</strong></h2>"), "{html}");
+        assert!(html.contains("<h3><strong>Section</strong></h3>"), "{html}");
+        assert!(html.contains("<p><b>Subsection</b></p>"), "{html}");
+        assert!(super::html_to_markdown(&html).contains("**Subsection**"));
         assert!(html.contains("<p><em>Nested subsection</em></p>"), "{html}");
+        assert!(!html.contains("<h1>"), "{html}");
         assert!(!html.contains("<h4>"), "{html}");
         assert!(html.ends_with("<p>Body</p>"), "{html}");
     }
