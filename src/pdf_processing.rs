@@ -19,7 +19,8 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 42;
+const EXTRACTION_PIPELINE_REVISION: u32 = 43;
+const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_PDF_IMAGE_PIXELS: u64 = 8_000_000;
@@ -1693,7 +1694,8 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
     let Some(last_char) = previous_end.chars().next_back() else {
         return false;
     };
-    if matches!(last_char, '.' | '!' | '?' | '…' | ':' | ';') {
+    let abbreviation_continuation = abbreviation_continues(&previous_text, &next_text);
+    if matches!(last_char, '.' | '!' | '?' | '…' | ':' | ';') && !abbreviation_continuation {
         return false;
     }
     let Some(first_char) = next_text.trim_start().chars().next() else {
@@ -1715,6 +1717,7 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
             || previous_end.to_lowercase().ends_with("группы"));
     if (!lowercase_continuation
         && !uppercase_continuation
+        && !abbreviation_continuation
         && !quoted_continuation
         && !hyphenated_continuation)
         || is_heading_candidate(previous, body_size)
@@ -1736,6 +1739,29 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
     similar_size && matching_style && compatible_position
 }
 
+fn abbreviation_continues(previous: &str, next: &str) -> bool {
+    let previous = previous
+        .trim_end_matches(|character: char| {
+            character.is_whitespace() || matches!(character, '"' | '\'' | '»' | '”' | '’' | ')')
+        })
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let Some(abbreviation) = PROSE_ABBREVIATIONS.iter().find(|abbreviation| {
+        previous.strip_suffix(**abbreviation).is_some_and(|prefix| {
+            prefix.chars().next_back().is_none_or(char::is_whitespace)
+        })
+    }) else {
+        return false;
+    };
+    let Some(first_next) = next.trim_start().chars().next() else {
+        return false;
+    };
+
+    first_next.is_lowercase() || (*abbreviation == "ув." && first_next.is_uppercase())
+}
+
 fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> bool {
     let previous_text = previous.text();
     let next_text = next.text();
@@ -1749,14 +1775,13 @@ fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> boo
         .next_back()
         .is_some_and(|last_char| matches!(last_char, ',' | ';' | ':'))
         && first_char.is_lowercase();
-    let continues_after_honorific = previous_end
-        .to_lowercase()
-        .strip_suffix("ув.")
-        .is_some_and(|prefix| prefix.chars().next_back().is_none_or(char::is_whitespace))
-        && first_char.is_uppercase();
+    let continues_after_abbreviation = abbreviation_continues(&previous_text, &next_text);
     let continues_before_quote =
         opening_quote_continues_unfinished_text(&previous_text, &next_text);
-    if !continues_after_punctuation && !continues_after_honorific && !continues_before_quote {
+    if !continues_after_punctuation
+        && !continues_after_abbreviation
+        && !continues_before_quote
+    {
         return false;
     }
 
@@ -3478,7 +3503,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v43:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v39:pdf_oxide:{source}"));
@@ -4333,6 +4359,48 @@ mod tests {
     }
 
     #[test]
+    fn joins_recognized_abbreviation_continuations_across_pages() {
+        let cases = [
+            (
+                "Также почти 70% этих ув.",
+                "россиян приобрели в среднем каждый по три игрули",
+            ),
+            (
+                "Можно использовать и другие способы, т. д.",
+                "если они продолжают ту же мысль.",
+            ),
+            (
+                "В первую очередь стоит отметить ценность стартового тезиса ув.",
+                "Собеседника. Идея продолжает прежнюю мысль.",
+            ),
+        ];
+
+        for (first, second) in cases {
+            let pages = vec![
+                vec![supplied_pdf_body_line(first)],
+                vec![supplied_pdf_body_line(second)],
+            ];
+            let expected = format!("{first} {second}");
+
+            assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+            assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+        }
+
+        let completed_pages = vec![
+            vec![supplied_pdf_body_line("Первый абзац полностью завершен.")],
+            vec![supplied_pdf_body_line("Следующий абзац начинается здесь.")],
+        ];
+        assert_eq!(
+            normalize_text(&pages_to_text(&completed_pages)),
+            "Первый абзац полностью завершен.\n\nСледующий абзац начинается здесь."
+        );
+        assert_eq!(
+            lines_to_html(&completed_pages),
+            "<p>Первый абзац полностью завершен.</p>\n<p>Следующий абзац начинается здесь.</p>"
+        );
+    }
+
+    #[test]
     fn joins_page_continuation_when_first_word_is_emphasized() {
         let pages = vec![
             vec![line("уже отвечалось, потому что", 15.0)],
@@ -4584,6 +4652,26 @@ mod tests {
             assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
             assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
         }
+    }
+
+    #[test]
+    fn joins_abbreviation_continuation_across_large_gap_only_with_compatible_layout() {
+        let first = line("Также почти 70% этих ув.", 15.0);
+        let mut continuation = line("россиян приобрели в среднем каждый по три игрули.", 15.0);
+        continuation.gap_before = 39.0;
+        let pages = vec![vec![first.clone(), continuation.clone()]];
+        let expected = "Также почти 70% этих ув. россиян приобрели в среднем каждый по три игрули.";
+
+        assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+        assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+
+        let mut mismatched_style = continuation.clone();
+        mismatched_style.runs[0].bold = true;
+        assert!(!large_gap_continues_sentence(&first, &mismatched_style));
+
+        let mut mismatched_alignment = continuation;
+        mismatched_alignment.left += 60.0;
+        assert!(!large_gap_continues_sentence(&first, &mismatched_alignment));
     }
 
     #[test]
