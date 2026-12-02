@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{DynamicImage, ImageEncoder, codecs::jpeg::JpegEncoder};
+use image::{DynamicImage, GenericImageView, ImageEncoder, codecs::jpeg::JpegEncoder};
 use pdf_oxide::PdfDocument;
 use pdf_oxide::extractors::PdfImage;
 use pdf_oxide::geometry::Rect;
@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 43;
+const EXTRACTION_PIPELINE_REVISION: u32 = 44;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -132,7 +132,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                     }
                     total_image_pixels = total_image_pixels.saturating_add(pixels);
                     match optimize_pdf_image(&image) {
-                        Ok((uri, output_width, output_height)) => {
+                        Ok(Some((uri, output_width, output_height))) => {
                             let Some(image_html) =
                                 inline_jpeg_image_html(&uri, output_width, output_height)
                             else {
@@ -160,6 +160,13 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                                 y: image.bbox().map(|bbox| bbox.y + bbox.height / 2.0),
                                 html: image_html,
                             });
+                        }
+                        Ok(None) => {
+                            tracing::debug!(
+                                page = page_index + 1,
+                                image = image_index + 1,
+                                "Recognized Skladchik promotional image omitted"
+                            );
                         }
                         Err(error) => {
                             tracing::warn!(page = page_index + 1, image = image_index + 1, %error, "PDF image processing failed; image omitted")
@@ -236,7 +243,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
     finalize_pages_with_images(pages, page_images, page_count)
 }
 
-fn optimize_pdf_image(image: &PdfImage) -> Result<(String, u32, u32), String> {
+fn optimize_pdf_image(image: &PdfImage) -> Result<Option<(String, u32, u32)>, String> {
     let width = image.width();
     let height = image.height();
     let pixels = u64::from(width).saturating_mul(u64::from(height));
@@ -252,7 +259,64 @@ fn optimize_pdf_image(image: &PdfImage) -> Result<(String, u32, u32), String> {
     let decoded = image
         .to_dynamic_image()
         .map_err(|error| format!("image decoding failed: {error}"))?;
-    optimize_decoded_image(decoded)
+    if is_skladchik_banner(&decoded) {
+        return Ok(None);
+    }
+    optimize_decoded_image(decoded).map(Some)
+}
+
+fn is_skladchik_banner(image: &DynamicImage) -> bool {
+    let (width, height) = image.dimensions();
+    if width < 400 || height < 30 || width < height.saturating_mul(8) {
+        return false;
+    }
+
+    let pixels = image.to_rgb8();
+    let mut orange_wordmark = 0usize;
+    let mut dark_background = 0usize;
+    let mut mark_colors = [0usize; 7];
+    let mark_width = (width / 6).max(1);
+    for (x, _, pixel) in pixels.enumerate_pixels() {
+        let [red, green, blue] = pixel.0;
+        if red > 170 && (45..=175).contains(&green) && blue < 60 {
+            orange_wordmark += 1;
+        }
+        if red < 70 && green < 70 && blue < 70 {
+            dark_background += 1;
+        }
+        if x < mark_width {
+            let bucket = if red > 150 && green < 100 && blue < 100 {
+                Some(0) // red
+            } else if red > 170 && (80..=170).contains(&green) && blue < 70 {
+                Some(1) // orange
+            } else if red > 150 && green > 140 && blue < 90 {
+                Some(2) // yellow
+            } else if red < 100 && green > 120 && blue < 130 {
+                Some(3) // green
+            } else if red < 100 && green > 120 && blue > 120 {
+                Some(4) // cyan
+            } else if red < 100 && green < 130 && blue > 140 {
+                Some(5) // blue
+            } else if red > 120 && green < 100 && blue > 120 {
+                Some(6) // purple
+            } else {
+                None
+            };
+            if let Some(bucket) = bucket {
+                mark_colors[bucket] += 1;
+            }
+        }
+    }
+
+    let pixel_count = (width as usize).saturating_mul(height as usize).max(1);
+    let mark_pixel_count = (mark_width as usize).saturating_mul(height as usize).max(1);
+    let distinct_mark_colors = mark_colors
+        .iter()
+        .filter(|count| **count > mark_pixel_count / 100)
+        .count();
+    orange_wordmark * 100 / pixel_count > 20
+        && dark_background * 100 / pixel_count > 10
+        && distinct_mark_colors >= 4
 }
 
 fn optimize_decoded_image(decoded: DynamicImage) -> Result<(String, u32, u32), String> {
@@ -1639,6 +1703,34 @@ fn is_heading_candidate(line: &StyledLine, body_size: f32) -> bool {
     emphasized_heading || prominent_and_isolated
 }
 
+fn lowercase_prose_continuation_shape(previous: &StyledLine, next: &StyledLine) -> bool {
+    let previous_text = previous.text();
+    let previous_end = previous_text.trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'' | '»' | '”' | '’' | ')')
+    });
+    let next_text = next.text();
+    let Some(last_character) = previous_end.chars().next_back() else {
+        return false;
+    };
+    let Some(first_character) = next_text.trim_start().chars().next() else {
+        return false;
+    };
+    if matches!(last_character, '.' | '!' | '?' | '…') || !first_character.is_lowercase() {
+        return false;
+    }
+
+    let similar_size = (previous.size - next.size).abs() <= previous.size.max(next.size) * 0.05;
+    let compatible_position = (previous.left - next.left).abs() <= previous.size * 0.5;
+    similar_size && compatible_position
+}
+
+fn lowercase_prose_continuation(previous: &StyledLine, next: &StyledLine) -> bool {
+    let compatible_style = last_content_style(previous)
+        .zip(first_content_style(next))
+        .is_some_and(|(previous_style, next_style)| previous_style == next_style);
+    lowercase_prose_continuation_shape(previous, next) && compatible_style
+}
+
 /// The first content line of a document has no preceding gap, so an opening
 /// title is identified from its larger type and position instead of spacing.
 fn is_opening_title_candidate(line: &StyledLine, body_size: f32, index: usize) -> bool {
@@ -1667,6 +1759,30 @@ fn opening_quote_continues_unfinished_text(previous_text: &str, next_text: &str)
             .skip(1)
             .find(|character| !character.is_whitespace())
             .is_some_and(char::is_lowercase)
+        && previous_end
+            .chars()
+            .next_back()
+            .is_some_and(|character| !matches!(character, '.' | '!' | '?' | '…' | ':' | ';'))
+}
+
+fn opening_quote_uppercase_continues_unfinished_text(previous_text: &str, next_text: &str) -> bool {
+    let previous_end = previous_text.trim_end_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'' | '»' | '”' | '’' | ')')
+    });
+    let next_start = next_text.trim_start();
+    let Some(opening_quote) = next_start.chars().next() else {
+        return false;
+    };
+    let Some(first_quoted_character) = next_start
+        .chars()
+        .skip(1)
+        .find(|character| !character.is_whitespace())
+    else {
+        return false;
+    };
+
+    is_opening_quote(opening_quote)
+        && first_quoted_character.is_uppercase()
         && previous_end
             .chars()
             .next_back()
@@ -1711,7 +1827,10 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
     };
     let hyphenated_continuation = hyphenated_line_continuation(&previous_text, &next_text);
     let lowercase_continuation = continuation_char.is_some_and(char::is_lowercase);
+    let lowercase_prose_continuation = lowercase_prose_continuation(previous, next);
     let quoted_continuation = opening_quote_continues_unfinished_text(&previous_text, &next_text);
+    let quoted_uppercase_continuation =
+        opening_quote_uppercase_continues_unfinished_text(&previous_text, &next_text);
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
             || previous_end.to_lowercase().ends_with("группы"));
@@ -1719,9 +1838,12 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
         && !uppercase_continuation
         && !abbreviation_continuation
         && !quoted_continuation
+        && !quoted_uppercase_continuation
         && !hyphenated_continuation)
         || is_heading_candidate(previous, body_size)
-        || is_heading_candidate(next, body_size)
+        || (is_heading_candidate(next, body_size)
+            && !lowercase_prose_continuation
+            && !quoted_uppercase_continuation)
     {
         return false;
     }
@@ -1763,6 +1885,10 @@ fn abbreviation_continues(previous: &str, next: &str) -> bool {
 }
 
 fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> bool {
+    if lowercase_prose_continuation(previous, next) {
+        return true;
+    }
+
     let previous_text = previous.text();
     let next_text = next.text();
     let previous_end = previous_text.trim_end();
@@ -1834,6 +1960,8 @@ fn pages_to_text(pages: &[Vec<StyledLine>]) -> String {
                     if discretionary_line_hyphen(&previous.text(), &line.text()) {
                         remove_line_ending_hyphen(&mut text);
                     }
+                } else if lowercase_prose_continuation(previous, line) {
+                    text.push(' ');
                 } else if large_gap_starts_paragraph(previous, line) {
                     text.push_str("\n\n");
                 } else {
@@ -2038,7 +2166,15 @@ fn lines_and_images_to_html(
         .iter()
         .enumerate()
         .filter(|(index, line)| {
+            let continues_prose = index
+                .checked_sub(1)
+                .and_then(|previous_index| all_lines.get(previous_index))
+                .is_some_and(|previous| {
+                    !is_heading_candidate(previous, body_size)
+                        && lowercase_prose_continuation_shape(previous, line)
+                });
             !is_literal_markdown_disclaimer(line)
+                && !continues_prose
                 && (is_heading_candidate(line, body_size)
                     || is_opening_title_candidate(line, body_size, *index))
         })
@@ -2310,9 +2446,10 @@ mod tests {
     use super::{
         PositionedImage, RUSSIAN_AFFIXES, RUSSIAN_DICTIONARY, RUSSIAN_WORDS, STANDARD, StyledLine,
         StyledRun, cache_fingerprint, discretionary_line_hyphen, extract_pdf, finalize_pages,
-        html_to_markdown, inline_jpeg_image_html, is_safe_inline_jpeg_image_markup,
-        is_skladchik_promotion, is_skladchik_purchase_promotion, is_xml_10_char,
-        large_gap_continues_sentence, lexical_line_hyphen, lines_and_images_to_html, lines_to_html,
+        finalize_pages_with_images, html_to_markdown, inline_jpeg_image_html,
+        is_safe_inline_jpeg_image_markup, is_skladchik_banner, is_skladchik_promotion,
+        is_skladchik_purchase_promotion, is_xml_10_char, large_gap_continues_sentence,
+        lexical_line_hyphen, lines_and_images_to_html, lines_to_html,
         normalize_article_heading_html, normalize_text, optimize_pdf_image, pages_to_text,
         preserve_russian_hyphen, push_styled_char, strip_page_label_lines,
         strip_page_labels_by_content_position, strip_sponsr_branding, strip_sponsr_preamble,
@@ -2377,7 +2514,9 @@ mod tests {
                 format: PixelFormat::RGB,
             },
         );
-        let (uri, width, height) = optimize_pdf_image(&image).expect("image should compress");
+        let (uri, width, height) = optimize_pdf_image(&image)
+            .expect("image processing should succeed")
+            .expect("ordinary article image should be retained");
         assert!(uri.starts_with("data:image/jpeg;base64,"));
         assert_eq!((width, height), (1200, 2));
         let encoded = uri.strip_prefix("data:image/jpeg;base64,").unwrap();
@@ -2385,6 +2524,121 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).expect("compressed image should decode");
         assert_eq!((decoded.width(), decoded.height()), (1200, 2));
         assert!(!bytes.windows(2).any(|marker| marker == [0xff, 0xe1]));
+    }
+
+    #[test]
+    fn recognizes_skladchik_promotional_banner_without_filtering_other_images() {
+        let logo = representative_skladchik_banner();
+        assert!(is_skladchik_banner(&logo));
+
+        let chart = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            645,
+            57,
+            image::Rgb([30, 80, 190]),
+        ));
+        assert!(!is_skladchik_banner(&chart));
+
+        let logo_pixels = logo.to_rgb8().into_raw();
+        let logo_image = PdfImage::new(
+            645,
+            57,
+            ColorSpace::DeviceRGB,
+            8,
+            ImageData::Raw {
+                pixels: logo_pixels,
+                format: PixelFormat::RGB,
+            },
+        );
+        let optimized_logo = optimize_pdf_image(&logo_image).expect("logo should decode");
+        assert!(
+            optimized_logo.is_none(),
+            "the banner should be omitted before it becomes inline HTML"
+        );
+        let images = optimized_logo
+            .map(|(uri, width, height)| PositionedImage {
+                y: Some(50.0),
+                html: inline_jpeg_image_html(&uri, width, height).unwrap(),
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        let extracted = finalize_pages_with_images(
+            vec![vec![
+                line("сообщение о", 12.0),
+                line("том, что ему стало хуже.", 12.0),
+            ]],
+            vec![images],
+            1,
+        )
+        .expect("the text around the banner should remain extractable");
+        assert!(
+            extracted
+                .full_text
+                .contains("сообщение о том, что ему стало хуже.")
+        );
+        assert!(!extracted.html.contains("<img "));
+
+        let chart_image = PdfImage::new(
+            645,
+            57,
+            ColorSpace::DeviceRGB,
+            8,
+            ImageData::Raw {
+                pixels: chart.to_rgb8().into_raw(),
+                format: PixelFormat::RGB,
+            },
+        );
+        assert!(
+            optimize_pdf_image(&chart_image)
+                .expect("chart should process")
+                .is_some(),
+            "unrelated article images remain eligible for publication"
+        );
+    }
+
+    fn representative_skladchik_banner() -> image::DynamicImage {
+        let mut image = image::RgbImage::from_pixel(645, 57, image::Rgb([0, 0, 0]));
+        let colors = [
+            [230, 35, 40],
+            [245, 120, 10],
+            [240, 220, 20],
+            [25, 170, 65],
+            [20, 170, 210],
+            [30, 70, 200],
+            [170, 40, 180],
+        ];
+        for y in 0..57i32 {
+            for x in 0..57i32 {
+                let dx = x - 28;
+                let dy = y - 28;
+                if dx * dx + dy * dy <= 26 * 26 {
+                    let angle = (dy as f32).atan2(dx as f32);
+                    let sector = (((angle + std::f32::consts::PI) / (2.0 * std::f32::consts::PI)
+                        * colors.len() as f32) as usize)
+                        .min(colors.len() - 1);
+                    image.put_pixel(x as u32, y as u32, image::Rgb(colors[sector]));
+                }
+            }
+        }
+        for (x, y, width, height) in [
+            (80, 3, 54, 51),
+            (142, 3, 43, 51),
+            (196, 3, 55, 51),
+            (264, 3, 54, 51),
+            (327, 3, 53, 51),
+            (390, 3, 57, 51),
+            (458, 3, 48, 51),
+            (516, 3, 55, 51),
+            (580, 3, 60, 51),
+        ] {
+            for py in y..y + height {
+                for px in x..x + width {
+                    if (px + py) % 4 != 0 {
+                        image.put_pixel(px, py, image::Rgb([255, 145, 0]));
+                    }
+                }
+            }
+        }
+        image::DynamicImage::ImageRgb8(image)
     }
 
     #[test]
@@ -3500,7 +3754,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v43:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v44:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
@@ -4398,6 +4652,69 @@ mod tests {
     }
 
     #[test]
+    fn joins_uppercase_quoted_continuation_across_pages_and_preserves_bold() {
+        let first = StyledLine {
+            runs: vec![
+                StyledRun {
+                    text: "ранняя весна. ".into(),
+                    bold: false,
+                    italic: false,
+                },
+                StyledRun {
+                    text: "Автору в этом случае 18 лет. Автор имеет погоняло".into(),
+                    bold: true,
+                    italic: false,
+                },
+            ],
+            size: 12.0,
+            gap_before: 0.0,
+            left: 50.0,
+            y: 0.0,
+        };
+        let second = StyledLine {
+            runs: vec![
+                StyledRun {
+                    text: "«Сверчок»".into(),
+                    bold: true,
+                    italic: false,
+                },
+                StyledRun {
+                    text: " по причине своей неугомонной говорливости.".into(),
+                    bold: false,
+                    italic: false,
+                },
+            ],
+            size: 12.0,
+            gap_before: 0.0,
+            left: 50.0,
+            y: 0.0,
+        };
+        let pages = vec![vec![first], vec![second]];
+
+        let html = lines_and_images_to_html(&pages, &[vec![], vec![]]);
+        assert_eq!(
+            html,
+            "<p>ранняя весна. <strong>Автору в этом случае 18 лет. Автор имеет погоняло «Сверчок»</strong> по причине своей неугомонной говорливости.</p>"
+        );
+        let plain_text = normalize_text(&pages_to_text(&pages));
+        assert!(
+            plain_text.contains("погоняло «Сверчок» по причине"),
+            "{plain_text}"
+        );
+
+        let completed = vec![
+            vec![line("Законченное предложение.", 12.0)],
+            vec![line("«Новая мысль» начинается здесь.", 12.0)],
+        ];
+        let separated_html = lines_and_images_to_html(&completed, &[vec![], vec![]]);
+        assert_eq!(
+            separated_html,
+            "<p>Законченное предложение.</p>\n<p>«Новая мысль» начинается здесь.</p>"
+        );
+        assert!(normalize_text(&pages_to_text(&completed)).contains("\n\n"));
+    }
+
+    #[test]
     fn joins_page_continuation_when_first_word_is_emphasized() {
         let pages = vec![
             vec![line("уже отвечалось, потому что", 15.0)],
@@ -5049,6 +5366,95 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("<h2>Здесь уместно вспомнить"), "{html}");
+    }
+
+    #[test]
+    fn lowercase_continuation_is_not_promoted_to_a_bold_heading() {
+        let previous = line(
+            "Впрочем, главной новостью с международно-дипломатического фронта, за не имением лучших, нам представляется занятный призыв двух",
+            12.0,
+        );
+        let continuation = line(
+            "прокиевских европейских руководителей к Киеву. Согласно France24:",
+            12.0,
+        );
+        let mut page = vec![line("Document title", 20.0)];
+        page.extend([
+            line("Common body size one", 10.0),
+            line("Common body size two", 10.0),
+            line("Common body size three", 10.0),
+            previous.clone(),
+            continuation.clone(),
+        ]);
+
+        let html = lines_to_html(&[page.clone()]);
+        let joined = format!("{} {}", previous.text(), continuation.text());
+        assert!(html.contains(&joined), "{html}");
+        assert!(!html.contains("<h3>прокиевских"), "{html}");
+        assert!(!html.contains("<p><b>прокиевских"), "{html}");
+        assert!(!html.contains("<strong>прокиевских"), "{html}");
+
+        let mut genuinely_bold = continuation.clone();
+        genuinely_bold.runs[0].bold = true;
+        let bold_html = lines_to_html(&[vec![
+            line("Document title", 20.0),
+            line("Common body size one", 10.0),
+            line("Common body size two", 10.0),
+            line("Common body size three", 10.0),
+            previous.clone(),
+            genuinely_bold,
+        ]]);
+        assert!(bold_html.contains("<strong>прокиевских"), "{bold_html}");
+        assert!(!bold_html.contains("<p><b>прокиевских"), "{bold_html}");
+
+        let plain_text = pages_to_text(&[page]);
+        assert!(plain_text.contains(&joined), "{plain_text}");
+        assert!(super::lowercase_prose_continuation(
+            &previous,
+            &continuation
+        ));
+
+        let mut different_size = continuation.clone();
+        different_size.size = 14.0;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_size
+        ));
+        let mut different_alignment = continuation.clone();
+        different_alignment.left = 60.0;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_alignment
+        ));
+        let mut different_italic_style = continuation;
+        different_italic_style.runs[0].italic = true;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_italic_style
+        ));
+        let mut different_bold_style = line(
+            "прокиевских европейских руководителей к Киеву. Согласно France24:",
+            12.0,
+        );
+        different_bold_style.runs[0].bold = true;
+        assert!(!super::lowercase_prose_continuation(
+            &previous,
+            &different_bold_style
+        ));
+    }
+
+    #[test]
+    fn lowercase_continuation_does_not_override_a_real_paragraph_boundary() {
+        let previous = line("Завершённое предложение.", 12.0);
+        let mut next = line("продолжение отдельной мысли.", 12.0);
+        next.gap_before = 30.0;
+
+        assert!(!super::lowercase_prose_continuation(&previous, &next));
+        let html = lines_to_html(&[vec![previous, next]]);
+        assert_eq!(
+            html,
+            "<p>Завершённое предложение.</p>\n<p>продолжение отдельной мысли.</p>"
+        );
     }
 
     #[test]
