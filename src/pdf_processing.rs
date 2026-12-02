@@ -1749,9 +1749,9 @@ fn abbreviation_continues(previous: &str, next: &str) -> bool {
         .join(" ")
         .to_lowercase();
     let Some(abbreviation) = PROSE_ABBREVIATIONS.iter().find(|abbreviation| {
-        previous.strip_suffix(**abbreviation).is_some_and(|prefix| {
-            prefix.chars().next_back().is_none_or(char::is_whitespace)
-        })
+        previous
+            .strip_suffix(**abbreviation)
+            .is_some_and(|prefix| prefix.chars().next_back().is_none_or(char::is_whitespace))
     }) else {
         return false;
     };
@@ -1778,10 +1778,7 @@ fn large_gap_continues_sentence(previous: &StyledLine, next: &StyledLine) -> boo
     let continues_after_abbreviation = abbreviation_continues(&previous_text, &next_text);
     let continues_before_quote =
         opening_quote_continues_unfinished_text(&previous_text, &next_text);
-    if !continues_after_punctuation
-        && !continues_after_abbreviation
-        && !continues_before_quote
-    {
+    if !continues_after_punctuation && !continues_after_abbreviation && !continues_before_quote {
         return false;
     }
 
