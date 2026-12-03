@@ -19,7 +19,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 44;
+const EXTRACTION_PIPELINE_REVISION: u32 = 46;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -273,16 +273,12 @@ fn is_skladchik_banner(image: &DynamicImage) -> bool {
 
     let pixels = image.to_rgb8();
     let mut orange_wordmark = 0usize;
-    let mut dark_background = 0usize;
     let mut mark_colors = [0usize; 7];
     let mark_width = (width / 6).max(1);
     for (x, _, pixel) in pixels.enumerate_pixels() {
         let [red, green, blue] = pixel.0;
         if red > 170 && (45..=175).contains(&green) && blue < 60 {
             orange_wordmark += 1;
-        }
-        if red < 70 && green < 70 && blue < 70 {
-            dark_background += 1;
         }
         if x < mark_width {
             let bucket = if red > 150 && green < 100 && blue < 100 {
@@ -314,9 +310,7 @@ fn is_skladchik_banner(image: &DynamicImage) -> bool {
         .iter()
         .filter(|count| **count > mark_pixel_count / 100)
         .count();
-    orange_wordmark * 100 / pixel_count > 20
-        && dark_background * 100 / pixel_count > 10
-        && distinct_mark_colors >= 4
+    orange_wordmark * 100 / pixel_count > 20 && distinct_mark_colors >= 4
 }
 
 fn optimize_decoded_image(decoded: DynamicImage) -> Result<(String, u32, u32), String> {
@@ -1833,7 +1827,8 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
         opening_quote_uppercase_continues_unfinished_text(&previous_text, &next_text);
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
-            || previous_end.to_lowercase().ends_with("группы"));
+            || previous_end.to_lowercase().ends_with("группы")
+            || previous_end.to_lowercase().ends_with("бояться"));
     if (!lowercase_continuation
         && !uppercase_continuation
         && !abbreviation_continuation
@@ -2528,8 +2523,13 @@ mod tests {
 
     #[test]
     fn recognizes_skladchik_promotional_banner_without_filtering_other_images() {
-        let logo = representative_skladchik_banner();
+        let logo = representative_skladchik_banner([0, 0, 0]);
+        let light_logo = representative_skladchik_banner([255, 255, 255]);
         assert!(is_skladchik_banner(&logo));
+        assert!(
+            is_skladchik_banner(&light_logo),
+            "the banner should still be recognized when its background is light or masked"
+        );
 
         let chart = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
             645,
@@ -2554,7 +2554,24 @@ mod tests {
             optimized_logo.is_none(),
             "the banner should be omitted before it becomes inline HTML"
         );
-        let images = optimized_logo
+
+        let light_logo_image = PdfImage::new(
+            645,
+            57,
+            ColorSpace::DeviceRGB,
+            8,
+            ImageData::Raw {
+                pixels: light_logo.to_rgb8().into_raw(),
+                format: PixelFormat::RGB,
+            },
+        );
+        let optimized_light_logo =
+            optimize_pdf_image(&light_logo_image).expect("light logo should decode");
+        assert!(
+            optimized_light_logo.is_none(),
+            "the light-background banner should be omitted before it becomes inline HTML"
+        );
+        let images = optimized_light_logo
             .map(|(uri, width, height)| PositionedImage {
                 y: Some(50.0),
                 html: inline_jpeg_image_html(&uri, width, height).unwrap(),
@@ -2595,8 +2612,8 @@ mod tests {
         );
     }
 
-    fn representative_skladchik_banner() -> image::DynamicImage {
-        let mut image = image::RgbImage::from_pixel(645, 57, image::Rgb([0, 0, 0]));
+    fn representative_skladchik_banner(background: [u8; 3]) -> image::DynamicImage {
+        let mut image = image::RgbImage::from_pixel(645, 57, image::Rgb(background));
         let colors = [
             [230, 35, 40],
             [245, 120, 10],
@@ -3754,7 +3771,9 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v44:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v45:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v44:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v41:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v40:pdf_oxide:{source}"));
@@ -4836,6 +4855,37 @@ mod tests {
             assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
             assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
         }
+    }
+
+    #[test]
+    fn joins_unfinished_uppercase_complement_across_pages_but_keeps_completed_sentence_separate() {
+        let first = "Конечно, на Балтике давненько не видали цунами. Конечно, бояться";
+        let second = "Фукусимы-на-Одере примерно то же, что бояться крокодилов в Енисее.";
+        let pages = vec![
+            vec![supplied_pdf_body_line(first)],
+            vec![supplied_pdf_body_line(second)],
+        ];
+        let expected = format!("{first} {second}");
+
+        assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+        assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+
+        let completed_pages = vec![
+            vec![supplied_pdf_body_line(
+                "Предыдущий абзац полностью завершён.",
+            )],
+            vec![supplied_pdf_body_line(
+                "Фукусимы-на-Одере начинается новый абзац.",
+            )],
+        ];
+        assert_eq!(
+            normalize_text(&pages_to_text(&completed_pages)),
+            "Предыдущий абзац полностью завершён.\n\nФукусимы-на-Одере начинается новый абзац."
+        );
+        assert_eq!(
+            lines_to_html(&completed_pages),
+            "<p>Предыдущий абзац полностью завершён.</p>\n<p>Фукусимы-на-Одере начинается новый абзац.</p>"
+        );
     }
 
     #[test]
