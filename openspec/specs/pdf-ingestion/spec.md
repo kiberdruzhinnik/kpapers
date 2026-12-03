@@ -180,6 +180,14 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **WHEN** a page ends with `... посадить некоторых и напугать многих представителей группы` and the next page begins `Вэнса, Тиля, Маска и всех остальных «прагматиков».`, with compatible body-text styling and alignment
 - **THEN** the page boundary is joined with whitespace and the phrase remains in one paragraph in extracted text and published HTML
 
+#### Scenario: An uppercase word completes syntactically unfinished prose across a page boundary
+- **WHEN** a page ends with `Конечно, на Балтике давненько не видали цунами. Конечно, бояться` and the next page begins `Фукусимы-на-Одере примерно то же, что бояться крокодилов в Енисее.`, with compatible body-text styling and alignment
+- **THEN** the page boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
+
+#### Scenario: An uppercase paragraph follows a completed sentence at a page boundary
+- **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an uppercase word, without other continuation evidence
+- **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML
+
 #### Scenario: An opening quote continues unfinished prose across a page boundary
 - **WHEN** a page ends with `... есть два крупных` and the next page begins `«идеологических» течения в зависимости от того, какую стратегию они хотят реализовать в отношении`, with compatible body-text styling and alignment
 - **THEN** the page boundary is joined with a space and the phrase remains in one paragraph in extracted text and published HTML
