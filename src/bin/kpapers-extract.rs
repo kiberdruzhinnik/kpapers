@@ -212,6 +212,7 @@ where
             let bytes = download(file.clone()).await?;
             let mut extracted = pdf_processing::extract_pdf(&bytes, maximum_bytes as usize)?;
             pdf_processing::repair_sponsr_title_from_filename(&file.filename, &mut extracted);
+            pdf_processing::remove_snmi_publication_timestamp(&file.filename, &mut extracted);
             tokio::fs::write(output_dir.join(&output_name), extracted.markdown)
                 .await
                 .map_err(|error| format!("could not write Markdown output: {error}"))?;

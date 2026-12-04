@@ -323,6 +323,7 @@ pub async fn extract_document(
         let mut extracted = crate::pdf_processing::extract_pdf(&bytes, maximum)
             .map_err(|error| format!("PDF extraction failed: {}", safe_error_text(&error.to_string())))?;
         crate::pdf_processing::repair_sponsr_title_from_filename(&row.3, &mut extracted);
+        crate::pdf_processing::remove_snmi_publication_timestamp(&row.3, &mut extracted);
         extracted.html = crate::pdf_processing::normalize_article_heading_html(&extracted.html, &row.3);
         extracted.markdown = crate::pdf_processing::html_to_markdown(&extracted.html);
         let html = extracted.html.clone();
@@ -1001,13 +1002,23 @@ mod tests {
         assert_eq!(status, "success");
         assert_eq!(last_error, None);
 
+        sqlx::query(
+            "UPDATE source_documents SET filename='2026-12-04 [skladchik.org].pdf' WHERE id='doc'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let rss = crate::rss::render(Path("feed".into()), State(pool.clone())).await;
         let rss_body = axum::body::to_bytes(rss.into_body(), 1024 * 1024)
             .await
             .unwrap();
         let rss_body = String::from_utf8_lossy(&rss_body);
-        let normalized_cached_html =
-            crate::pdf_processing::normalize_article_heading_html(cached_html, "article.pdf");
+        assert!(rss_body.contains("<item><title>2026-12-04</title>"));
+        assert!(!rss_body.contains("2026-12-04 [skladchik.org]"));
+        let normalized_cached_html = crate::pdf_processing::normalize_article_heading_html(
+            cached_html,
+            "2026-12-04 [skladchik.org].pdf",
+        );
         assert!(rss_body.contains(&format!(
             "<description><![CDATA[{normalized_cached_html}]]></description>"
         )));
@@ -1019,6 +1030,10 @@ mod tests {
         assert!(!rss_body.contains("[corrected from:"));
         assert!(rss_body.find("Before image").unwrap() < rss_body.find("AQID").unwrap());
         assert!(rss_body.find("AQID").unwrap() < rss_body.find("After image").unwrap());
+        sqlx::query("UPDATE source_documents SET filename='article.pdf' WHERE id='doc'")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let refreshed_pdf =
             include_bytes!("../tests/fixtures/pdf-image-extraction/2026-11-19-crimean-bridge.pdf")
@@ -1054,7 +1069,7 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(cache_key, stale_revision_key);
-        assert!(cache_key.starts_with("pdf-text-v46:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v47:pdf_oxide:"));
         assert_ne!(
             text,
             "по-своему [исправлено: посвоему] success [corrected from: sucess]"
@@ -1095,7 +1110,7 @@ mod tests {
         .unwrap();
         let page_two_bold = "В случае мискастинга фильм проваливается в прокате, а история заканчивается не новой эпохой, а пробуксовыванием или фейлом. Или вообще коллапсом";
         let normal_text = "Сегодня для нас нет ничего актуальней философий.";
-        assert!(cache_key.starts_with("pdf-text-v46:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v47:pdf_oxide:"));
         assert!(reference_text.contains(page_two_bold));
         assert!(reference_html.contains(&format!("<strong>{page_two_bold}</strong>")));
         assert!(reference_html.contains(normal_text));

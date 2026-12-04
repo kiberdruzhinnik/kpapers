@@ -55,18 +55,14 @@ pub async fn render(Path(feed_id): Path<String>, State(pool): State<SqlitePool>)
             &item.sanitized_html,
             &item.filename,
         );
-        let title = item
-            .filename
-            .strip_suffix(".pdf")
-            .or_else(|| item.filename.strip_suffix(".PDF"))
-            .unwrap_or(&item.filename);
+        let title = crate::pdf_processing::filename_display_title(&item.filename);
         let date = item_date(&item).to_rfc2822();
         let download_url = format!(
             "{}/documents/{}/download",
             base.trim_end_matches('/'),
             item.id
         );
-        xml.push_str(&format!("<item><title>{}</title><link>{}</link><guid isPermaLink=\"false\">{}</guid><pubDate>{}</pubDate><description><![CDATA[{content}]]></description><content:encoded><![CDATA[{content}]]></content:encoded></item>", xml_escape(title), xml_escape(&download_url), xml_escape(&item.id), xml_escape(&date)));
+        xml.push_str(&format!("<item><title>{}</title><link>{}</link><guid isPermaLink=\"false\">{}</guid><pubDate>{}</pubDate><description><![CDATA[{content}]]></description><content:encoded><![CDATA[{content}]]></content:encoded></item>", xml_escape(&title), xml_escape(&download_url), xml_escape(&item.id), xml_escape(&date)));
     }
     xml.push_str("</channel></rss>");
     Response::builder()

@@ -1,4 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{NaiveDate, NaiveDateTime};
 use image::{DynamicImage, GenericImageView, ImageEncoder, codecs::jpeg::JpegEncoder};
 use pdf_oxide::PdfDocument;
 use pdf_oxide::extractors::PdfImage;
@@ -19,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 46;
+const EXTRACTION_PIPELINE_REVISION: u32 = 47;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -891,6 +892,69 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     extracted.full_text = rebase_text_on_article_title(&extracted.full_text, &title, "\n\n");
 }
 
+pub fn remove_snmi_publication_timestamp(filename: &str, extracted: &mut ExtractedText) {
+    if !is_snmi_filename(filename) {
+        return;
+    }
+
+    extracted.full_text = remove_leading_timestamp_line(&extracted.full_text);
+    extracted.first_page = remove_leading_timestamp_line(&extracted.first_page);
+
+    let mut lines = extracted.html.lines().collect::<Vec<_>>();
+    let first_text_line = lines
+        .iter()
+        .position(|line| !strip_html_tags(line).trim().is_empty());
+    if let Some(index) = first_text_line {
+        let is_timestamp = is_publication_timestamp(strip_html_tags(lines[index]).trim());
+        if is_timestamp {
+            lines.remove(index);
+            extracted.html = lines.join("\n").trim_start().to_owned();
+            extracted.markdown = html_to_markdown(&extracted.html);
+        }
+    }
+}
+
+fn is_snmi_filename(filename: &str) -> bool {
+    let basename = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let Some(date) = basename.strip_suffix(" [skladchik.org].pdf") else {
+        return false;
+    };
+    date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+}
+
+fn remove_leading_timestamp_line(text: &str) -> String {
+    let trimmed = text.trim_start();
+    let Some((first_line, remaining)) = trimmed.split_once('\n') else {
+        return if is_publication_timestamp(trimmed) {
+            String::new()
+        } else {
+            text.to_owned()
+        };
+    };
+    if is_publication_timestamp(first_line.trim()) {
+        remaining.trim_start().to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+fn is_publication_timestamp(text: &str) -> bool {
+    text.len() == 16
+        && text.is_ascii()
+        && NaiveDateTime::parse_from_str(text, "%d.%m.%Y %H:%M").is_ok()
+}
+
+pub fn filename_display_title(filename: &str) -> String {
+    let basename = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let stem = basename
+        .strip_suffix(".pdf")
+        .or_else(|| basename.strip_suffix(".PDF"))
+        .unwrap_or(basename);
+    stem.strip_suffix(" [skladchik.org]")
+        .unwrap_or(stem)
+        .to_owned()
+}
+
 fn is_sponsr_publication_metadata(block: &str) -> bool {
     let text = strip_html_tags(block).to_lowercase().replace('ё', "е");
     text == "sponsr"
@@ -1037,12 +1101,12 @@ pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> Stri
             level,
         )
     } else {
-        let basename = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
-        let title = basename
-            .strip_suffix(".pdf")
-            .or_else(|| basename.strip_suffix(".PDF"))
-            .unwrap_or(basename);
-        let title = if title.is_empty() { "Document" } else { title };
+        let title = filename_display_title(filename);
+        let title = if title.is_empty() {
+            "Document"
+        } else {
+            title.as_str()
+        };
         (
             format!("<h2>{}</h2>", escape_html(title)),
             html.to_owned(),
@@ -2440,15 +2504,15 @@ pub fn classify_promotion(filename: &str, first_page: &str) -> &'static str {
 mod tests {
     use super::{
         PositionedImage, RUSSIAN_AFFIXES, RUSSIAN_DICTIONARY, RUSSIAN_WORDS, STANDARD, StyledLine,
-        StyledRun, cache_fingerprint, discretionary_line_hyphen, extract_pdf, finalize_pages,
-        finalize_pages_with_images, html_to_markdown, inline_jpeg_image_html,
-        is_safe_inline_jpeg_image_markup, is_skladchik_banner, is_skladchik_promotion,
-        is_skladchik_purchase_promotion, is_xml_10_char, large_gap_continues_sentence,
-        lexical_line_hyphen, lines_and_images_to_html, lines_to_html,
+        StyledRun, cache_fingerprint, discretionary_line_hyphen, extract_pdf,
+        filename_display_title, finalize_pages, finalize_pages_with_images, html_to_markdown,
+        inline_jpeg_image_html, is_safe_inline_jpeg_image_markup, is_skladchik_banner,
+        is_skladchik_promotion, is_skladchik_purchase_promotion, is_xml_10_char,
+        large_gap_continues_sentence, lexical_line_hyphen, lines_and_images_to_html, lines_to_html,
         normalize_article_heading_html, normalize_text, optimize_pdf_image, pages_to_text,
-        preserve_russian_hyphen, push_styled_char, strip_page_label_lines,
-        strip_page_labels_by_content_position, strip_sponsr_branding, strip_sponsr_preamble,
-        text_lines_to_styled_lines, text_to_safe_html,
+        preserve_russian_hyphen, push_styled_char, remove_snmi_publication_timestamp,
+        strip_page_label_lines, strip_page_labels_by_content_position, strip_sponsr_branding,
+        strip_sponsr_preamble, text_lines_to_styled_lines, text_to_safe_html,
     };
     use base64::Engine as _;
     use pdf_oxide::extractors::{ColorSpace, ImageData, PdfImage, PixelFormat};
@@ -2459,6 +2523,66 @@ mod tests {
     use spellbook::Dictionary;
 
     const AD: &str = "skladchik.ORG\nТы еще\nне в Клубе?\nЧто такое Клуб «Складчик»?";
+
+    #[test]
+    fn removes_only_a_leading_timestamp_from_snmi_named_pdfs() {
+        let filename = "2026-12-04 [skladchik.org].pdf";
+        let mut extracted = super::ExtractedText {
+            full_text: "04.12.2026 12:12\n\nArticle title\n\nBody dated 03.12.2026 09:15".into(),
+            html: "<img src=\"data:image/jpeg;base64,AQID\" alt=\"\" width=\"1\" height=\"1\">\n<p>04.12.2026 12:12</p>\n<h2>Article title</h2>\n<p>Body dated 03.12.2026 09:15</p>".into(),
+            markdown: "04.12.2026 12:12\n\n## Article title\n\nBody dated 03.12.2026 09:15".into(),
+            first_page: "04.12.2026 12:12\nArticle title\nBody dated 03.12.2026 09:15".into(),
+            page_count: 1,
+        };
+
+        remove_snmi_publication_timestamp(filename, &mut extracted);
+
+        assert_eq!(
+            extracted.full_text,
+            "Article title\n\nBody dated 03.12.2026 09:15"
+        );
+        assert_eq!(
+            extracted.first_page,
+            "Article title\nBody dated 03.12.2026 09:15"
+        );
+        assert_eq!(
+            extracted.html,
+            "<img src=\"data:image/jpeg;base64,AQID\" alt=\"\" width=\"1\" height=\"1\">\n<h2>Article title</h2>\n<p>Body dated 03.12.2026 09:15</p>"
+        );
+        assert!(!extracted.markdown.contains("04.12.2026 12:12"));
+        assert!(extracted.markdown.contains("Article title"));
+        assert!(extracted.markdown.contains("Body dated 03.12.2026 09:15"));
+    }
+
+    #[test]
+    fn preserves_timestamps_for_non_snmi_filenames_and_inside_content() {
+        let mut non_snmi = super::ExtractedText {
+            full_text: "04.12.2026 12:12\n\nArticle title".into(),
+            html: "<p>04.12.2026 12:12</p>\n<p>Article title</p>".into(),
+            markdown: "04.12.2026 12:12\n\nArticle title".into(),
+            first_page: "04.12.2026 12:12\nArticle title".into(),
+            page_count: 1,
+        };
+        let original_html = non_snmi.html.clone();
+        remove_snmi_publication_timestamp(
+            "2026.12.04 123456 [Publication] [skladchik.org].pdf",
+            &mut non_snmi,
+        );
+        assert_eq!(non_snmi.full_text, "04.12.2026 12:12\n\nArticle title");
+        assert_eq!(non_snmi.html, original_html);
+
+        let mut inline = super::ExtractedText {
+            full_text: "Article title\n\nPublished 04.12.2026 12:12".into(),
+            html: "<h2>Article title</h2>\n<p>Published 04.12.2026 12:12</p>".into(),
+            markdown: String::new(),
+            first_page: "Article title\nPublished 04.12.2026 12:12".into(),
+            page_count: 1,
+        };
+        let original = inline.full_text.clone();
+        remove_snmi_publication_timestamp("2026-12-04 [skladchik.org].pdf", &mut inline);
+        assert_eq!(inline.full_text, original);
+        assert!(inline.html.contains("Published 04.12.2026 12:12"));
+    }
 
     #[test]
     fn positions_images_between_page_text_lines_by_vertical_bounds() {
@@ -3771,7 +3895,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v45:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v44:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v42:pdf_oxide:{source}"));
@@ -3813,6 +3938,31 @@ mod tests {
         );
         assert_eq!(normalized.matches("<h1>").count(), 0);
         assert_eq!(normalized.matches("<h4>").count(), 0);
+    }
+
+    #[test]
+    fn filename_display_title_keeps_date_and_removes_provider_suffix() {
+        assert_eq!(
+            filename_display_title("nested/2026-12-04 [skladchik.org].pdf"),
+            "2026-12-04"
+        );
+        assert_eq!(
+            filename_display_title("2026-12-04 [skladchik.org].PDF"),
+            "2026-12-04"
+        );
+        assert_eq!(filename_display_title("article.pdf"), "article");
+
+        assert_eq!(
+            normalize_article_heading_html("<p>Article body</p>", "2026-12-04 [skladchik.org].pdf"),
+            "<h2>2026-12-04</h2>\n<p>Article body</p>"
+        );
+        assert_eq!(
+            normalize_article_heading_html(
+                "<h2>Article title</h2>\n<p>Article body</p>",
+                "2026-12-04 [skladchik.org].pdf"
+            ),
+            "<h2>Article title</h2>\n<p>Article body</p>"
+        );
     }
 
     #[test]
