@@ -136,7 +136,7 @@ async fn export_scope(pool: &SqlitePool, scope: ExportScope<'_>) -> Result<Respo
         writer
             .start_file(path, options)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let title = markdown_title(&entry.filename)
+        let title = crate::pdf_processing::filename_display_title(&entry.filename)
             .replace('\\', "\\\\")
             .replace('#', "\\#")
             .replace('[', "\\[")
@@ -462,6 +462,10 @@ mod tests {
     fn archive_components_and_markdown_names_are_safe_and_unique() {
         assert_eq!(safe_component("../Ada / Feed"), "_Ada-_-Feed");
         assert_eq!(markdown_title(r"nested\\A #1.pdf"), "A #1");
+        assert_eq!(
+            crate::pdf_processing::filename_display_title("2026-12-04 [skladchik.org].pdf"),
+            "2026-12-04"
+        );
         let mut used = HashSet::new();
         assert_eq!(
             unique_markdown_filename("entry.pdf", "feed/2026/01/", &mut used),
@@ -543,6 +547,16 @@ mod tests {
         .await;
         insert_entry(
             &pool,
+            "snmi",
+            "m2",
+            "2026-12-04 [skladchik.org].pdf",
+            "publish",
+            None,
+            "success",
+        )
+        .await;
+        insert_entry(
+            &pool,
             "other-year",
             "other-year",
             "older-entry.pdf",
@@ -563,7 +577,7 @@ mod tests {
         );
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(archive.len(), 4);
+        assert_eq!(archive.len(), 5);
         assert!(
             archive
                 .file_names()
@@ -584,6 +598,14 @@ mod tests {
                 .file_names()
                 .any(|name| name.unwrap() == "Ada-Feed/2025/04/older-entry.md")
         );
+        let mut filename_fallback = String::new();
+        archive
+            .by_name("Ada-Feed/2026/02/2026-12-04-_skladchik.org_.md")
+            .unwrap()
+            .read_to_string(&mut filename_fallback)
+            .unwrap();
+        assert!(filename_fallback.starts_with("## 2026-12-04\n\n"));
+        assert!(filename_fallback.contains("text for 2026-12-04 [skladchik.org].pdf"));
         let mut markdown = String::new();
         archive
             .by_name("Ada-Feed/2026/01/entry-2.md")
@@ -602,7 +624,7 @@ mod tests {
             .unwrap();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(archive.len(), 3);
+        assert_eq!(archive.len(), 4);
         assert!(
             archive
                 .file_names()
