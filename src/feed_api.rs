@@ -1042,7 +1042,7 @@ mod tests {
         let refreshed_fingerprint = format!("{:x}", Sha256::digest(&refreshed_pdf));
         let stale_corrected_html =
             "<p>по-своему [исправлено: посвоему]</p><p>success [corrected from: sucess]</p>";
-        let stale_revision_key = format!("pdf-text-v47:pdf_oxide:{refreshed_fingerprint}");
+        let stale_revision_key = format!("pdf-text-v48:pdf_oxide:{refreshed_fingerprint}");
         sqlx::query(
             "UPDATE source_documents SET content_fingerprint=?, size_bytes=? WHERE id='doc'",
         )
@@ -1069,7 +1069,7 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(cache_key, stale_revision_key);
-        assert!(cache_key.starts_with("pdf-text-v48:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v49:pdf_oxide:"));
         assert_ne!(
             text,
             "по-своему [исправлено: посвоему] success [corrected from: sucess]"
@@ -1110,7 +1110,7 @@ mod tests {
         .unwrap();
         let page_two_bold = "В случае мискастинга фильм проваливается в прокате, а история заканчивается не новой эпохой, а пробуксовыванием или фейлом. Или вообще коллапсом";
         let normal_text = "Сегодня для нас нет ничего актуальней философий.";
-        assert!(cache_key.starts_with("pdf-text-v48:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v49:pdf_oxide:"));
         assert!(reference_text.contains(page_two_bold));
         assert!(reference_html.contains(&format!("<strong>{page_two_bold}</strong>")));
         assert!(reference_html.contains(normal_text));

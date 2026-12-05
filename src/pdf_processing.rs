@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 48;
+const EXTRACTION_PIPELINE_REVISION: u32 = 49;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -1105,6 +1105,21 @@ pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> Stri
             format!("{}{}", &html[..start], &html[end..]),
             level,
         )
+    } else if is_snmi_filename(filename) {
+        // The filename date remains the RSS item title, but it is metadata,
+        // not an article heading when extraction did not find a title.
+        if let Some((start, content_start, end, 3)) = first_heading {
+            // Removing the leading timestamp heading can leave the article's
+            // extracted title at h3. Promote it so published documents still
+            // begin with their article title at the top heading level.
+            (
+                format!("<h2>{}</h2>", &html[content_start..end - "</h3>".len()]),
+                format!("{}{}", &html[..start], &html[end..]),
+                3,
+            )
+        } else {
+            (String::new(), html.to_owned(), 2)
+        }
     } else {
         let title = filename_display_title(filename);
         let title = if title.is_empty() {
@@ -1120,11 +1135,45 @@ pub(crate) fn normalize_article_heading_html(html: &str, filename: &str) -> Stri
     };
 
     let body = normalize_secondary_heading_levels(body.trim_matches('\n'), 2i8 - title_level as i8);
-    if body.is_empty() {
+    let body = if is_snmi_filename(filename) {
+        promote_standalone_bold_section_paragraphs(&body)
+    } else {
+        body
+    };
+    if title.is_empty() {
+        body
+    } else if body.is_empty() {
         title
     } else {
         format!("{title}\n{body}")
     }
+}
+
+fn promote_standalone_bold_section_paragraphs(html: &str) -> String {
+    html.lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            let (open, close, bold_open, bold_close) =
+                if trimmed.starts_with("<p><b>") && trimmed.ends_with("</b></p>") {
+                    ("<p><b>", "</b></p>", "<b>", "</b>")
+                } else if trimmed.starts_with("<p><strong>") && trimmed.ends_with("</strong></p>") {
+                    ("<p><strong>", "</strong></p>", "<strong>", "</strong>")
+                } else {
+                    return line.to_owned();
+                };
+            let content = &trimmed[open.len()..trimmed.len() - close.len()];
+            let stripped_text = strip_html_tags(content);
+            let text = stripped_text.trim();
+            let is_section_label = text.chars().count() <= 100
+                && !text.chars().last().is_some_and(|ch| ".!?;:".contains(ch));
+            if is_section_label {
+                format!("<h3>{bold_open}{content}{bold_close}</h3>")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn normalize_secondary_heading_levels(html: &str, level_offset: i8) -> String {
@@ -1435,7 +1484,7 @@ fn strip_trailing_sponsr_navigation(
     }
     if let Some((page_index, line_index)) = newsdesk_navigation {
         let mut teaser_count = 0;
-        let mut final_line_after_marker = None;
+        let mut has_newsdesk_date = false;
         let article_body_size = body_text_size(&pages[..page_index]);
         let mut only_navigation_content = true;
         for (candidate_page, page) in pages.iter().enumerate().skip(page_index) {
@@ -1450,17 +1499,14 @@ fn strip_trailing_sponsr_navigation(
                     if text.trim_start().starts_with('[') {
                         teaser_count += text.matches('[').count();
                     }
-                    final_line_after_marker = Some(text);
-                    only_navigation_content &= is_newsdesk_endmatter_line(line, article_body_size);
+                    has_newsdesk_date |= is_newsdesk_publication_date(&text);
+                    only_navigation_content &= is_newsdesk_endmatter_line(line, article_body_size)
+                        || (teaser_count >= 2
+                            && is_wrapped_newsdesk_teaser_line(line, article_body_size));
                 }
             }
         }
-        if only_navigation_content
-            && teaser_count >= 2
-            && final_line_after_marker
-                .as_deref()
-                .is_some_and(is_newsdesk_publication_date)
-        {
+        if only_navigation_content && teaser_count >= 2 && has_newsdesk_date {
             let marker_y = pages[page_index][line_index].y;
             pages[page_index].truncate(line_index);
             pages.truncate(page_index + 1);
@@ -1505,9 +1551,27 @@ fn is_newsdesk_endmatter_line(line: &StyledLine, article_body_size: f32) -> bool
     trimmed.starts_with('[')
         || is_newsdesk_publication_date(trimmed)
         || normalized.starts_with("куплено на")
+        || normalized.starts_with("этот контент куплен на")
         || normalized.contains("skladchik org")
         || normalized.contains("все самые свежие курсы")
         || line.size >= article_body_size * 1.08
+}
+
+fn is_wrapped_newsdesk_teaser_line(line: &StyledLine, article_body_size: f32) -> bool {
+    if line.size < article_body_size * 0.9 || line.size >= article_body_size * 1.08 {
+        return false;
+    }
+    let text = line.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with('[') || is_newsdesk_publication_date(trimmed) {
+        return false;
+    }
+
+    let without_closing_punctuation = trimmed.trim_end_matches(['»', '”', '"', '\'', ')', ']']);
+    !without_closing_punctuation
+        .chars()
+        .last()
+        .is_some_and(|character| matches!(character, '.' | '!' | '?' | '…'))
 }
 
 fn is_newsdesk_publication_date(text: &str) -> bool {
@@ -4130,7 +4194,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v48:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v48:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v45:pdf_oxide:{source}"));
@@ -4188,9 +4253,19 @@ mod tests {
         );
         assert_eq!(filename_display_title("article.pdf"), "article");
 
+        for filename in [
+            "2026-11-05 [skladchik.org].pdf",
+            "2026-12-04 [skladchik.org].pdf",
+        ] {
+            let html = normalize_article_heading_html("<p>Article body</p>", filename);
+            assert_eq!(html, "<p>Article body</p>");
+            assert!(!html_to_markdown(&html).contains("2026-"));
+            assert_eq!(filename_display_title(filename), filename[..10]);
+        }
+
         assert_eq!(
-            normalize_article_heading_html("<p>Article body</p>", "2026-12-04 [skladchik.org].pdf"),
-            "<h2>2026-12-04</h2>\n<p>Article body</p>"
+            normalize_article_heading_html("<p>Article body</p>", "article.pdf"),
+            "<h2>article</h2>\n<p>Article body</p>"
         );
         assert_eq!(
             normalize_article_heading_html(
@@ -4199,6 +4274,38 @@ mod tests {
             ),
             "<h2>Article title</h2>\n<p>Article body</p>"
         );
+
+        let normalized = normalize_article_heading_html(
+            "<h3>Поражение Трампа, приключение Зеленского</h3>\n<h4>Трамп и поражение</h4>\n<p>Article body</p>",
+            "2026-11-05 [skladchik.org].pdf",
+        );
+        assert_eq!(
+            normalized,
+            "<h2>Поражение Трампа, приключение Зеленского</h2>\n<h3>Трамп и поражение</h3>\n<p>Article body</p>"
+        );
+        assert!(html_to_markdown(&normalized).starts_with("## Поражение Трампа"));
+
+        let normalized = normalize_article_heading_html(
+            "<h2>Article title</h2>\n<h2><strong>Трамп и поражение</strong></h2>\n<p>Article body</p>",
+            "[Философское] Старые деньги [sklad.pdf",
+        );
+        assert_eq!(
+            normalized,
+            "<h2>Article title</h2>\n<h3><strong>Трамп и поражение</strong></h3>\n<p>Article body</p>"
+        );
+        assert!(html_to_markdown(&normalized).contains("### **Трамп и поражение**"));
+
+        let normalized = normalize_article_heading_html(
+            "<h2><strong>Article title</strong></h2>\n<p><b>Трамп и поражение</b></p>\n<p><b>This is a full bold sentence.</b></p>",
+            "2026-11-05 [skladchik.org].pdf",
+        );
+        assert_eq!(
+            normalized,
+            "<h2><strong>Article title</strong></h2>\n<h3><b>Трамп и поражение</b></h3>\n<p><b>This is a full bold sentence.</b></p>"
+        );
+        let markdown = html_to_markdown(&normalized);
+        assert!(markdown.contains("### **Трамп и поражение**"));
+        assert!(!markdown.contains("### **This is a full bold sentence.**"));
     }
 
     #[test]
