@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 47;
+const EXTRACTION_PIPELINE_REVISION: u32 = 48;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -725,7 +725,7 @@ fn finalize_pages_with_images(
         pages.remove(0);
         page_images.remove(0);
     }
-    strip_trailing_sponsr_navigation(&mut pages);
+    strip_trailing_sponsr_navigation(&mut pages, &mut page_images);
     page_images.truncate(pages.len());
     // Printed page numbering normally starts at 1 on the first content page, so
     // labels must be compared after leading advertisement pages are removed.
@@ -1414,10 +1414,60 @@ fn is_skladchik_boundary_ad(lines: &[StyledLine]) -> bool {
     is_skladchik_promotion(&text) || is_skladchik_purchase_promotion(&text)
 }
 
-fn strip_trailing_sponsr_navigation(pages: &mut Vec<Vec<StyledLine>>) {
-    let first_page_to_check = pages.len().saturating_sub(TRAILING_DISCLAIMER_SEARCH_PAGES);
+fn strip_trailing_sponsr_navigation(
+    pages: &mut Vec<Vec<StyledLine>>,
+    page_images: &mut Vec<Vec<PositionedImage>>,
+) {
+    let trailing_start = pages.len().saturating_sub(TRAILING_DISCLAIMER_SEARCH_PAGES);
+    let newsdesk_marker = normalized_promotion_text("Пропуск на новостной деск");
+    let mut newsdesk_navigation = None;
+    for (page_index, page) in pages.iter().enumerate().skip(trailing_start) {
+        for (line_index, line) in page.iter().enumerate() {
+            if normalized_promotion_text(&line.text()) == newsdesk_marker {
+                newsdesk_navigation = Some((page_index, line_index));
+            }
+        }
+    }
+    if let Some((page_index, line_index)) = newsdesk_navigation {
+        let mut teaser_count = 0;
+        let mut final_line_after_marker = None;
+        let article_body_size = body_text_size(&pages[..page_index]);
+        let mut only_navigation_content = true;
+        for (candidate_page, page) in pages.iter().enumerate().skip(page_index) {
+            let start = if candidate_page == page_index {
+                line_index + 1
+            } else {
+                0
+            };
+            for line in page.iter().skip(start) {
+                let text = line.text();
+                if !text.trim().is_empty() {
+                    if text.trim_start().starts_with('[') {
+                        teaser_count += text.matches('[').count();
+                    }
+                    final_line_after_marker = Some(text);
+                    only_navigation_content &= is_newsdesk_endmatter_line(line, article_body_size);
+                }
+            }
+        }
+        if only_navigation_content
+            && teaser_count >= 2
+            && final_line_after_marker
+                .as_deref()
+                .is_some_and(is_newsdesk_publication_date)
+        {
+            let marker_y = pages[page_index][line_index].y;
+            pages[page_index].truncate(line_index);
+            pages.truncate(page_index + 1);
+            page_images[page_index]
+                .retain(|image| image.y.is_some_and(|image_y| image_y >= marker_y));
+            page_images.truncate(page_index + 1);
+            return;
+        }
+    }
+
     let mut tokens = Vec::new();
-    for (page_index, page) in pages.iter().enumerate().skip(first_page_to_check) {
+    for (page_index, page) in pages.iter().enumerate().skip(trailing_start) {
         for (line_index, line) in page.iter().enumerate() {
             for token in normalized_promotion_text(&line.text()).split_whitespace() {
                 tokens.push((token.to_owned(), page_index, line_index));
@@ -1440,6 +1490,35 @@ fn strip_trailing_sponsr_navigation(pages: &mut Vec<Vec<StyledLine>>) {
     let (_, page_index, line_index) = tokens[marker_start + marker_tokens.len() - 1];
     pages[page_index].truncate(line_index + 1);
     pages.truncate(page_index + 1);
+    page_images.truncate(page_index + 1);
+}
+
+fn is_newsdesk_endmatter_line(line: &StyledLine, article_body_size: f32) -> bool {
+    let text = line.text();
+    let trimmed = text.trim();
+    let normalized = normalized_promotion_text(trimmed);
+    trimmed.starts_with('[')
+        || is_newsdesk_publication_date(trimmed)
+        || normalized.starts_with("куплено на")
+        || normalized.contains("skladchik org")
+        || normalized.contains("все самые свежие курсы")
+        || line.size >= article_body_size * 1.08
+}
+
+fn is_newsdesk_publication_date(text: &str) -> bool {
+    let parts = text.split_whitespace().collect::<Vec<_>>();
+    parts.windows(3).any(|date| {
+        let day = date[0]
+            .trim_matches(|ch: char| !ch.is_ascii_digit())
+            .parse::<u8>();
+        day.is_ok_and(|day| (1..=31).contains(&day))
+            && is_russian_month(date[1].trim_matches(|ch: char| !ch.is_alphabetic()))
+            && (date[2].contains(':')
+                || date[2]
+                    .trim_matches(|ch: char| !ch.is_ascii_digit())
+                    .parse::<u16>()
+                    .is_ok_and(|year| (1900..=2100).contains(&year)))
+    })
 }
 
 #[cfg(test)]
@@ -2943,6 +3022,133 @@ mod tests {
     }
 
     #[test]
+    fn truncates_newsdesk_navigation_at_article_end_in_both_supplied_layouts() {
+        let marker = line("Пропуск на новостной деск", 20.0);
+        let teasers = line(
+            "[Кофе с банкиром] Article one [Новостной деск] Article two",
+            14.0,
+        );
+        let layouts = [
+            vec![
+                vec![line("Article body and ending remain.", 12.0)],
+                vec![marker.clone(), teasers.clone(), line("21 февр 12:00", 10.0)],
+                vec![line("Куплено на сайте", 12.0), line("skladchik.ORG", 12.0)],
+            ],
+            vec![
+                vec![line("Article body and ending remain.", 12.0)],
+                vec![
+                    marker,
+                    teasers,
+                    line("Куплено на сайте", 12.0),
+                    line("skladchik.ORG", 12.0),
+                    line("Все самые свежие курсы по лучшей цене!", 12.0),
+                    line("21 февр 12:00", 10.0),
+                ],
+            ],
+        ];
+
+        for pages in layouts {
+            let extracted = finalize_pages(pages, 3).expect("article text should remain");
+            for content in [&extracted.full_text, &extracted.html, &extracted.markdown] {
+                assert!(
+                    content.contains("Article body and ending remain."),
+                    "{content}"
+                );
+                assert!(!content.contains("Пропуск на новостной деск"), "{content}");
+                assert!(!content.contains("Article one"), "{content}");
+                assert!(!content.contains("Article two"), "{content}");
+                assert!(!content.contains("Куплено на сайте"), "{content}");
+                assert!(!content.contains("skladchik.ORG"), "{content}");
+                assert!(!content.contains("Все самые свежие курсы"), "{content}");
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_newsdesk_marker_when_article_prose_continues_after_it() {
+        let extracted = finalize_pages(
+            vec![
+                vec![line("Earlier article content.", 12.0)],
+                vec![
+                    line("Пропуск на новостной деск", 20.0),
+                    line("[Кофе с банкиром] Teaser [Новостной деск] Teaser", 14.0),
+                    line("The article continues with substantive prose.", 12.0),
+                    line("21 февр 12:00", 10.0),
+                ],
+            ],
+            2,
+        )
+        .expect("article text should remain");
+
+        assert!(extracted.full_text.contains("Пропуск на новостной деск"));
+        assert!(extracted.full_text.contains("Teaser"));
+        assert!(
+            extracted
+                .full_text
+                .contains("The article continues with substantive prose.")
+        );
+        assert!(
+            extracted
+                .html
+                .contains("The article continues with substantive prose.")
+        );
+    }
+
+    #[test]
+    fn newsdesk_cutoff_keeps_only_images_before_the_marker_across_outputs() {
+        let mut article_end = line("Article ending remains.", 12.0);
+        article_end.y = 130.0;
+        let mut marker = line("Пропуск на новостной деск", 20.0);
+        marker.y = 100.0;
+        let mut teasers = line(
+            "[Кофе с банкиром] Article one [Новостной деск] Article two",
+            14.0,
+        );
+        teasers.y = 80.0;
+        let mut teaser_date = line("21 февр 12:00", 10.0);
+        teaser_date.y = 70.0;
+        let images = vec![
+            vec![PositionedImage {
+                y: Some(100.0),
+                html: "<img src=\"data:image/jpeg;base64,QUJD\" alt=\"\" width=\"1\" height=\"1\">".into(),
+            }],
+            vec![
+                PositionedImage {
+                    y: Some(110.0),
+                    html: "<img src=\"data:image/jpeg;base64,REVGRw==\" alt=\"\" width=\"1\" height=\"1\">".into(),
+                },
+                PositionedImage {
+                    y: Some(90.0),
+                    html: "<img src=\"data:image/jpeg;base64,SElKSg==\" alt=\"\" width=\"1\" height=\"1\">".into(),
+                },
+            ],
+            vec![PositionedImage {
+                y: Some(90.0),
+                html: "<img src=\"data:image/jpeg;base64,TEVUVVI=\" alt=\"\" width=\"1\" height=\"1\">".into(),
+            }],
+        ];
+        let pages = vec![
+            vec![article_end],
+            vec![marker, teasers, teaser_date],
+            vec![line("02 мар 00:47", 10.0)],
+        ];
+
+        let extracted =
+            finalize_pages_with_images(pages, images, 3).expect("article text should remain");
+
+        for content in [&extracted.html, &extracted.markdown] {
+            assert!(content.contains("QUJD"), "{content}");
+            assert!(content.contains("REVGRw=="), "{content}");
+            assert!(!content.contains("SElKSg=="), "{content}");
+            assert!(!content.contains("TEVUVVI="), "{content}");
+            assert!(!content.contains("Пропуск на новостной деск"), "{content}");
+            assert!(!content.contains("02 мар 00:47"), "{content}");
+        }
+        assert!(extracted.full_text.contains("Article ending remains."));
+        assert!(!extracted.full_text.contains("02 мар 00:47"));
+    }
+
+    #[test]
     fn strips_sponsr_chrome_before_identifiable_article_title() {
         let mut page = vec![
             line("sponsr", 24.0),
@@ -3895,7 +4101,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v48:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v45:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v44:pdf_oxide:{source}"));
