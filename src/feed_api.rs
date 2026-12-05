@@ -1042,7 +1042,7 @@ mod tests {
         let refreshed_fingerprint = format!("{:x}", Sha256::digest(&refreshed_pdf));
         let stale_corrected_html =
             "<p>по-своему [исправлено: посвоему]</p><p>success [corrected from: sucess]</p>";
-        let stale_revision_key = format!("pdf-text-v35:pdf_oxide:{refreshed_fingerprint}");
+        let stale_revision_key = format!("pdf-text-v47:pdf_oxide:{refreshed_fingerprint}");
         sqlx::query(
             "UPDATE source_documents SET content_fingerprint=?, size_bytes=? WHERE id='doc'",
         )

@@ -897,8 +897,8 @@ pub fn remove_snmi_publication_timestamp(filename: &str, extracted: &mut Extract
         return;
     }
 
-    extracted.full_text = remove_leading_timestamp_line(&extracted.full_text);
-    extracted.first_page = remove_leading_timestamp_line(&extracted.first_page);
+    extracted.full_text = remove_leading_timestamp(&extracted.full_text);
+    extracted.first_page = remove_leading_timestamp(&extracted.first_page);
 
     let mut lines = extracted.html.lines().collect::<Vec<_>>();
     let first_text_line = lines
@@ -909,9 +909,9 @@ pub fn remove_snmi_publication_timestamp(filename: &str, extracted: &mut Extract
         if is_timestamp {
             lines.remove(index);
             extracted.html = lines.join("\n").trim_start().to_owned();
-            extracted.markdown = html_to_markdown(&extracted.html);
         }
     }
+    extracted.markdown = remove_leading_timestamp(&html_to_markdown(&extracted.html));
 }
 
 fn is_snmi_filename(filename: &str) -> bool {
@@ -922,20 +922,25 @@ fn is_snmi_filename(filename: &str) -> bool {
     date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
 }
 
-fn remove_leading_timestamp_line(text: &str) -> String {
+fn remove_leading_timestamp(text: &str) -> String {
     let trimmed = text.trim_start();
-    let Some((first_line, remaining)) = trimmed.split_once('\n') else {
-        return if is_publication_timestamp(trimmed) {
-            String::new()
-        } else {
-            text.to_owned()
-        };
+    let Some(timestamp) = trimmed.get(..16) else {
+        return text.to_owned();
     };
-    if is_publication_timestamp(first_line.trim()) {
-        remaining.trim_start().to_owned()
-    } else {
-        text.to_owned()
+    if !is_publication_timestamp(timestamp) {
+        return text.to_owned();
     }
+
+    let remainder = &trimmed[16..];
+    if remainder
+        .chars()
+        .next()
+        .is_some_and(|character| !character.is_whitespace())
+    {
+        return text.to_owned();
+    }
+
+    remainder.trim_start().to_owned()
 }
 
 fn is_publication_timestamp(text: &str) -> bool {
@@ -2928,6 +2933,30 @@ mod tests {
         assert!(!is_skladchik_purchase_promotion(
             "КУПЛЕНО НА another.example"
         ));
+    }
+
+    #[test]
+    fn removes_skladchik_boundary_ad_pages_and_preserves_article_content() {
+        let article = vec![
+            line("Article title", 24.0),
+            line("Article body remains.", 12.0),
+        ];
+        let purchase_ad = vec![line("КУПЛЕНО НА", 12.0), line("skladchik.ORG", 12.0)];
+        let club_ad = AD.lines().map(|text| line(text, 12.0)).collect();
+
+        let first_page_ad = finalize_pages(vec![purchase_ad, article.clone()], 2)
+            .expect("article with a leading purchase ad should be extracted");
+        assert!(first_page_ad.full_text.contains("Article title"));
+        assert!(first_page_ad.full_text.contains("Article body remains."));
+        assert!(!first_page_ad.full_text.contains("КУПЛЕНО НА"));
+        assert!(!first_page_ad.html.contains("skladchik.ORG"));
+
+        let final_page_ad = finalize_pages(vec![article, club_ad], 2)
+            .expect("article with a trailing Club ad should be extracted");
+        assert!(final_page_ad.full_text.contains("Article title"));
+        assert!(final_page_ad.full_text.contains("Article body remains."));
+        assert!(!final_page_ad.full_text.contains("Ты еще"));
+        assert!(!final_page_ad.html.contains("Клуб «Складчик»"));
     }
 
     #[test]
