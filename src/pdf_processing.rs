@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 49;
+const EXTRACTION_PIPELINE_REVISION: u32 = 50;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -2007,6 +2007,28 @@ fn has_unclosed_parenthesis(text: &str) -> bool {
     depth > 0
 }
 
+fn has_unclosed_guillemet(text: &str) -> bool {
+    let mut depth = 0usize;
+    for character in text.chars() {
+        match character {
+            '«' => depth += 1,
+            '»' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
+fn ends_with_genitive_modifier(text: &str) -> bool {
+    let last_word = text
+        .split_whitespace()
+        .next_back()
+        .unwrap_or_default()
+        .trim_matches(|character: char| !character.is_alphabetic())
+        .to_lowercase();
+    last_word.ends_with("ого") || last_word.ends_with("его")
+}
+
 fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
     let previous_text = previous.text();
     let next_text = next.text();
@@ -2039,8 +2061,10 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
         opening_quote_uppercase_continues_unfinished_text(&previous_text, &next_text);
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
+            || has_unclosed_guillemet(&previous_text)
             || previous_end.to_lowercase().ends_with("группы")
-            || previous_end.to_lowercase().ends_with("бояться"));
+            || previous_end.to_lowercase().ends_with("бояться")
+            || ends_with_genitive_modifier(previous_end));
     if (!lowercase_continuation
         && !uppercase_continuation
         && !abbreviation_continuation
@@ -4194,8 +4218,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
-        assert_ne!(processed, format!("pdf-text-v48:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v50:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v45:pdf_oxide:{source}"));
@@ -5335,6 +5359,18 @@ mod tests {
             (
                 "... случае реализации конкретных действий или бездействий в адрес Пекина (Москвы,",
                 "Тегерана и т. д., причём нужно ещё понимать...",
+            ),
+            (
+                "... ибо если вы помогаете Его",
+                "Превосходительству Генерал-Адмиралу Аладдину",
+            ),
+            (
+                "... «самое безопасное место для форсирования",
+                "Мары» (спойлер — это участок на границе Кении и Танзании",
+            ),
+            (
+                "... в интернете наш король контента — не ежегодные послания покойного",
+                "Баффетта акционерам и не уроки китайского",
             ),
         ];
 
