@@ -188,6 +188,18 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **WHEN** a page ends with `Конечно, на Балтике давненько не видали цунами. Конечно, бояться` and the next page begins `Фукусимы-на-Одере примерно то же, что бояться крокодилов в Енисее.`, with compatible body-text styling and alignment
 - **THEN** the page boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
 
+#### Scenario: An uppercase honorific continues a sentence across a page boundary
+- **WHEN** a page ends with `... ибо если вы помогаете Его` and the next page begins `Превосходительству Генерал-Адмиралу Аладдину`, with compatible body-text styling and alignment
+- **THEN** the boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
+
+#### Scenario: An uppercase word closes a quoted phrase across a page boundary
+- **WHEN** a page ends with `... «самое безопасное место для форсирования` and the next page begins `Мары» (спойлер — это участок на границе Кении и Танзании`, with compatible body-text styling and alignment
+- **THEN** the boundary is joined with a space and the quoted sentence remains in one paragraph in extracted text and published HTML
+
+#### Scenario: An uppercase surname completes an unfinished phrase across a page boundary
+- **WHEN** a page ends with `... в интернете наш король контента — не ежегодные послания покойного` and the next page begins `Баффетта акционерам и не уроки китайского`, with compatible body-text styling and alignment
+- **THEN** the boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
+
 #### Scenario: An uppercase paragraph follows a completed sentence at a page boundary
 - **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an uppercase word, without other continuation evidence
 - **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML
