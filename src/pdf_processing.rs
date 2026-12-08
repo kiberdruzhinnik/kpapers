@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 50;
+const EXTRACTION_PIPELINE_REVISION: u32 = 51;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -711,20 +711,7 @@ fn finalize_pages_with_images(
 ) -> Result<ExtractedText, String> {
     page_images.resize_with(pages.len(), Vec::new);
     page_images.truncate(pages.len());
-    if pages
-        .last()
-        .is_some_and(|lines| is_skladchik_boundary_ad(lines))
-    {
-        pages.pop();
-        page_images.pop();
-    }
-    if pages
-        .first()
-        .is_some_and(|lines| is_skladchik_boundary_ad(lines))
-    {
-        pages.remove(0);
-        page_images.remove(0);
-    }
+    remove_skladchik_ad_pages(&mut pages, &mut page_images);
     strip_trailing_sponsr_navigation(&mut pages, &mut page_images);
     page_images.truncate(pages.len());
     // Printed page numbering normally starts at 1 on the first content page, so
@@ -1466,6 +1453,21 @@ fn is_skladchik_boundary_ad(lines: &[StyledLine]) -> bool {
         .collect::<Vec<_>>()
         .join("\n");
     is_skladchik_promotion(&text) || is_skladchik_purchase_promotion(&text)
+}
+
+fn remove_skladchik_ad_pages(
+    pages: &mut Vec<Vec<StyledLine>>,
+    page_images: &mut Vec<Vec<PositionedImage>>,
+) {
+    let mut page_index = 0;
+    while page_index < pages.len() {
+        if is_skladchik_boundary_ad(&pages[page_index]) {
+            pages.remove(page_index);
+            page_images.remove(page_index);
+        } else {
+            page_index += 1;
+        }
+    }
 }
 
 fn strip_trailing_sponsr_navigation(
@@ -2425,11 +2427,6 @@ fn lines_and_images_to_html(
     heading_sizes.sort_by(|a, b| b.total_cmp(a));
     heading_sizes.dedup_by(|a, b| (*a - *b).abs() < 0.5);
 
-    let base_left = all_lines
-        .iter()
-        .map(|line| line.left)
-        .min_by(f32::total_cmp)
-        .unwrap_or(0.0);
     let mut blocks: Vec<(String, Vec<StyledRun>, bool)> = Vec::new();
     let mut paragraph = Vec::<StyledRun>::new();
     let mut paragraph_quote = false;
@@ -2449,6 +2446,11 @@ fn lines_and_images_to_html(
             .iter()
             .filter(|line| !line.text().trim().is_empty())
             .collect::<Vec<_>>();
+        let page_base_left = lines
+            .iter()
+            .map(|line| line.left)
+            .min_by(f32::total_cmp)
+            .unwrap_or(0.0);
         let Some(first_line) = lines.first() else {
             if !paragraph.is_empty() {
                 blocks.push((
@@ -2507,7 +2509,7 @@ fn lines_and_images_to_html(
                 ));
                 next_image += 1;
             }
-            if line.left >= base_left + 5.0 {
+            if line.left >= page_base_left + 5.0 {
                 quote_left = Some(line.left);
             } else if quote_left.is_some_and(|left| line.left < left - 2.0) {
                 quote_left = None;
@@ -4218,7 +4220,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v50:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v51:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
