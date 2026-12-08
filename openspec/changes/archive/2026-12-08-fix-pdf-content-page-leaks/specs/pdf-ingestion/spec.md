@@ -58,4 +58,3 @@ The system SHALL omit standalone numeric page labels that match each content pag
 #### Scenario: A number appears in page content
 - **WHEN** a number appears as part of a line with other content or does not match the document's printed page-number sequence
 - **THEN** the number is preserved
-
