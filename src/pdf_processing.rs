@@ -2046,8 +2046,7 @@ fn ends_with_honorific_modifier_phrase(text: &str) -> bool {
     let honorific = words[words.len() - 2]
         .trim_matches(|character: char| !character.is_alphabetic())
         .to_lowercase();
-    let name = words[words.len() - 1]
-        .trim_matches(|character: char| !character.is_alphabetic());
+    let name = words[words.len() - 1].trim_matches(|character: char| !character.is_alphabetic());
     let name_first = name.chars().next();
     let name = name.to_lowercase();
 
