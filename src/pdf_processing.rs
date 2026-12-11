@@ -4551,7 +4551,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v52:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v53:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
