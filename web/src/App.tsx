@@ -319,6 +319,9 @@ function AppContent() {
   const updateReviewQueue = useCallback((mode: ReviewQueueMode | null) => {
     navigate(mode ? `/manage/pdf-review?queue=${mode}` : "/manage/pdf-review")
   }, [navigate])
+  const handleInvalidReviewSelection = useCallback(() => {
+    navigate("/manage/pdf-review", { replace: true })
+  }, [navigate])
 
   const restoreSession = useCallback(async () => {
     try {
@@ -440,7 +443,7 @@ function AppContent() {
                 ? <CreateFeed onCancel={() => navigate("/manage/feeds")} onCreated={(feed) => { setFeeds((current) => [...current, feed]); navigate(feedPath(feed.id)) }} />
                 : <FeedManagement onCreate={() => navigate("/manage/feeds/new")} feeds={feeds} onFeedsChange={setFeeds} onReviewMonth={(month) => navigate(reviewPath({ feedId: month.feed_id, year: month.year, monthId: month.id }))} onSelectFeed={(feedId) => navigate(feedPath(feedId))} selectedFeedId={route.feedId ?? null} />
               : section === "PDF review"
-                ? <PdfReview feeds={feeds} initialQueueMode={reviewQueueMode} initialSelection={reviewSelection} key={location.pathname} onInvalidSelection={() => navigate("/manage/pdf-review", { replace: true })} onQueueModeChange={updateReviewQueue} onSelectionChange={updateReviewSelection} />
+                ? <PdfReview feeds={feeds} initialQueueMode={reviewQueueMode} initialSelection={reviewSelection} key={location.pathname} onInvalidSelection={handleInvalidReviewSelection} onQueueModeChange={updateReviewQueue} onSelectionChange={updateReviewSelection} />
                 : section === "Searches"
                   ? <SearchManagement feeds={feeds} />
                   : <ProxySettingsPage />}
