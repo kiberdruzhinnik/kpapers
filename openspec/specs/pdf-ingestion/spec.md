@@ -208,6 +208,10 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **WHEN** a page ends with `... в интернете наш король контента — не ежегодные послания покойного` and the next page begins `Баффетта акционерам и не уроки китайского`, with compatible body-text styling and alignment
 - **THEN** the boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
 
+#### Scenario: An uppercase place name completes a modifier phrase across a page boundary
+- **WHEN** a page ends with `...что в упомянутом ув. Петром` and the next page begins `Риме. Речь, естественно, об Акта Диурна`, with compatible body-text styling and alignment
+- **THEN** the boundary is joined with a space so `...что в упомянутом ув. Петром Риме.` remains in one paragraph in extracted text and published HTML
+
 #### Scenario: An uppercase paragraph follows a completed sentence at a page boundary
 - **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an uppercase word, without other continuation evidence
 - **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML

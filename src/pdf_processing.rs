@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 51;
+const EXTRACTION_PIPELINE_REVISION: u32 = 52;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -2031,6 +2031,31 @@ fn ends_with_genitive_modifier(text: &str) -> bool {
     last_word.ends_with("ого") || last_word.ends_with("его")
 }
 
+/// A page ending in a masculine modifier, an honorific abbreviation, and an
+/// instrumental personal name is still waiting for its noun (for example,
+/// "в упомянутом ув. Петром Риме").
+fn ends_with_honorific_modifier_phrase(text: &str) -> bool {
+    let words = text.split_whitespace().collect::<Vec<_>>();
+    if words.len() < 3 {
+        return false;
+    }
+
+    let modifier = words[words.len() - 3]
+        .trim_matches(|character: char| !character.is_alphabetic())
+        .to_lowercase();
+    let honorific = words[words.len() - 2]
+        .trim_matches(|character: char| !character.is_alphabetic())
+        .to_lowercase();
+    let name = words[words.len() - 1].trim_matches(|character: char| !character.is_alphabetic());
+    let name_first = name.chars().next();
+    let name = name.to_lowercase();
+
+    honorific == "ув"
+        && (modifier.ends_with("ом") || modifier.ends_with("ем"))
+        && name_first.is_some_and(char::is_uppercase)
+        && (name.ends_with("ом") || name.ends_with("ем"))
+}
+
 fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
     let previous_text = previous.text();
     let next_text = next.text();
@@ -2066,7 +2091,8 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
             || has_unclosed_guillemet(&previous_text)
             || previous_end.to_lowercase().ends_with("группы")
             || previous_end.to_lowercase().ends_with("бояться")
-            || ends_with_genitive_modifier(previous_end));
+            || ends_with_genitive_modifier(previous_end)
+            || ends_with_honorific_modifier_phrase(previous_end));
     if (!lowercase_continuation
         && !uppercase_continuation
         && !abbreviation_continuation
@@ -4220,7 +4246,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v51:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v52:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
@@ -5373,6 +5399,10 @@ mod tests {
             (
                 "... в интернете наш король контента — не ежегодные послания покойного",
                 "Баффетта акционерам и не уроки китайского",
+            ),
+            (
+                "...что в упомянутом ув. Петром",
+                "Риме. Речь, естественно, об Акта Диурна",
             ),
         ];
 
