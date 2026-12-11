@@ -31,7 +31,7 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 
 #### Scenario: An uppercase word closes a quoted phrase across a page boundary
 - **WHEN** a page ends with `... «самое безопасное место для форсирования` and the next page begins `Мары» (спойлер — это участок на границе Кении и Танзании`, with compatible body-text styling and alignment
-- **THEN** the page boundary is joined with a space and the quoted sentence remains in one paragraph in extracted text and published HTML
+- **THEN** the boundary is joined with a space and the quoted sentence remains in one paragraph in extracted text and published HTML
 
 #### Scenario: An uppercase surname completes an unfinished phrase across a page boundary
 - **WHEN** a page ends with `... в интернете наш король контента — не ежегодные послания покойного` and the next page begins `Баффетта акционерам и не уроки китайского`, with compatible body-text styling and alignment
