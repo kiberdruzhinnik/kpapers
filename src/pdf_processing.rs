@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 52;
+const EXTRACTION_PIPELINE_REVISION: u32 = 53;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -51,17 +51,42 @@ struct StyledLine {
     gap_before: f32,
     left: f32,
     y: f32,
+    quote_member: bool,
 }
 
 #[derive(Clone, Debug)]
 struct PositionedImage {
     y: Option<f32>,
     html: String,
+    quote_member: bool,
 }
 
 impl StyledLine {
     fn text(&self) -> String {
         self.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+}
+
+fn is_orange_quote_rule(path: &pdf_oxide::elements::PathContent) -> bool {
+    let bbox = path.rendered_bbox();
+    let color = path.fill_color.or(path.stroke_color);
+    bbox.width >= 1.0
+        && bbox.width <= 5.0
+        && bbox.height >= 12.0
+        && bbox.height >= bbox.width * 3.0
+        && color.is_some_and(|color| {
+            color.r >= 0.9 && (0.45..=0.75).contains(&color.g) && (0.25..=0.65).contains(&color.b)
+        })
+}
+
+fn mark_lines_with_quote_rules(lines: &mut [StyledLine], rules: &[Rect]) {
+    for line in lines {
+        let line_top = line.y + line.size;
+        line.quote_member = rules.iter().any(|rule| {
+            line.left >= rule.x + rule.width - 1.0
+                && line.y <= rule.y + rule.height
+                && line_top >= rule.y
+        });
     }
 }
 
@@ -98,7 +123,16 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                 page_index + 1
             )
         })?;
-        pages.push(text_lines_to_styled_lines(lines));
+        let mut styled_lines = text_lines_to_styled_lines(lines);
+        if let Ok(paths) = document.extract_paths(page_index) {
+            let quote_rules = paths
+                .iter()
+                .filter(|path| is_orange_quote_rule(path))
+                .map(|path| path.rendered_bbox())
+                .collect::<Vec<_>>();
+            mark_lines_with_quote_rules(&mut styled_lines, &quote_rules);
+        }
+        pages.push(styled_lines);
 
         let mut positioned_images = Vec::new();
         match document.extract_images(page_index) {
@@ -160,6 +194,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                             positioned_images.push(PositionedImage {
                                 y: image.bbox().map(|bbox| bbox.y + bbox.height / 2.0),
                                 html: image_html,
+                                quote_member: false,
                             });
                         }
                         Ok(None) => {
@@ -230,6 +265,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
                         positioned_images.push(PositionedImage {
                             y: Some(bbox.y + bbox.height / 2.0),
                             html: image_html,
+                            quote_member: false,
                         });
                     }
                     Err(error) => {
@@ -599,6 +635,8 @@ fn text_lines_to_styled_lines(lines: Vec<TextLine>) -> Vec<StyledLine> {
             gap_before,
             left: line.bbox.x,
             y: line.bbox.y,
+
+            quote_member: false,
         });
     }
     styled
@@ -723,6 +761,7 @@ fn finalize_pages_with_images(
     }
     strip_sponsr_branding(&mut pages);
     strip_images_above_first_content_line(&pages, &mut page_images);
+    expand_quote_spans(&mut pages, &mut page_images);
 
     let first_page = pages
         .first()
@@ -2057,6 +2096,19 @@ fn ends_with_honorific_modifier_phrase(text: &str) -> bool {
 }
 
 fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
+    page_boundary_continues_with_position(previous, next, body_size, true)
+}
+
+fn page_boundary_quote_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
+    page_boundary_continues_with_position(previous, next, body_size, false)
+}
+
+fn page_boundary_continues_with_position(
+    previous: &StyledLine,
+    next: &StyledLine,
+    body_size: f32,
+    require_compatible_position: bool,
+) -> bool {
     let previous_text = previous.text();
     let next_text = next.text();
     let previous_end = previous_text.trim_end_matches(|ch: char| {
@@ -2117,7 +2169,7 @@ fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: 
                 .any(|run| (run.bold, run.italic) == before)
     });
     let compatible_position = (previous.left - next.left).abs() <= previous.size * 0.5;
-    similar_size && matching_style && compatible_position
+    similar_size && matching_style && (!require_compatible_position || compatible_position)
 }
 
 fn abbreviation_continues(previous: &str, next: &str) -> bool {
@@ -2296,6 +2348,7 @@ fn merge_wrapped_title_lines(pages: &mut [Vec<StyledLine>]) {
             push_line_separator(&mut previous.runs, &next.runs);
             append_runs(&mut previous.runs, &next.runs);
             previous.size = previous.size.max(next.size);
+            previous.quote_member |= next.quote_member;
         }
     }
 }
@@ -2404,6 +2457,103 @@ fn lines_to_html(pages: &[Vec<StyledLine>]) -> String {
     lines_and_images_to_html(pages, &page_images)
 }
 
+#[derive(Clone, Copy)]
+enum QuoteSpanEvent {
+    Line { page: usize, line: usize },
+    Image { page: usize, image: usize },
+}
+
+fn expand_quote_spans(pages: &mut [Vec<StyledLine>], page_images: &mut [Vec<PositionedImage>]) {
+    let mut events = Vec::new();
+    for (page_index, page) in pages.iter().enumerate() {
+        let mut images = (0..page_images[page_index].len()).collect::<Vec<_>>();
+        images.sort_by(|left, right| {
+            match (
+                page_images[page_index][*left].y,
+                page_images[page_index][*right].y,
+            ) {
+                (Some(left_y), Some(right_y)) => right_y.total_cmp(&left_y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        });
+        let mut next_image = 0;
+        for (line_index, line) in page
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.text().trim().is_empty())
+        {
+            while images
+                .get(next_image)
+                .and_then(|image| page_images[page_index][*image].y)
+                .is_some_and(|image_y| image_y >= line.y)
+            {
+                events.push(QuoteSpanEvent::Image {
+                    page: page_index,
+                    image: images[next_image],
+                });
+                next_image += 1;
+            }
+            events.push(QuoteSpanEvent::Line {
+                page: page_index,
+                line: line_index,
+            });
+        }
+        while next_image < images.len() {
+            events.push(QuoteSpanEvent::Image {
+                page: page_index,
+                image: images[next_image],
+            });
+            next_image += 1;
+        }
+    }
+
+    let marker_events = events
+        .iter()
+        .enumerate()
+        .filter_map(|(event_index, event)| match *event {
+            QuoteSpanEvent::Line { page, line } if pages[page][line].quote_member => {
+                Some(event_index)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if marker_events.is_empty() {
+        return;
+    }
+
+    let mut spans = Vec::new();
+    let mut span_start = marker_events[0];
+    let mut previous_marker = marker_events[0];
+    for &marker in &marker_events[1..] {
+        let intervening_text_lines = events[previous_marker + 1..marker]
+            .iter()
+            .filter(|event| match **event {
+                QuoteSpanEvent::Line { page, line } => !pages[page][line].quote_member,
+                QuoteSpanEvent::Image { .. } => false,
+            })
+            .count();
+        if intervening_text_lines > 1 {
+            spans.push((span_start, previous_marker));
+            span_start = marker;
+        }
+        previous_marker = marker;
+    }
+    spans.push((span_start, previous_marker));
+
+    for (start, end) in spans {
+        for event in &events[start..=end] {
+            match *event {
+                QuoteSpanEvent::Line { page, line } => pages[page][line].quote_member = true,
+                QuoteSpanEvent::Image { page, image } => {
+                    page_images[page][image].quote_member = true
+                }
+            }
+        }
+    }
+}
+
 fn lines_and_images_to_html(
     pages: &[Vec<StyledLine>],
     page_images: &[Vec<PositionedImage>],
@@ -2472,6 +2622,8 @@ fn lines_and_images_to_html(
             .iter()
             .filter(|line| !line.text().trim().is_empty())
             .collect::<Vec<_>>();
+        let uses_quote_markers = lines.iter().any(|line| line.quote_member)
+            || images.iter().any(|image| image.quote_member);
         let page_base_left = lines
             .iter()
             .map(|line| line.left)
@@ -2493,14 +2645,22 @@ fn lines_and_images_to_html(
                         bold: false,
                         italic: false,
                     }],
-                    false,
+                    image.quote_member || (!uses_quote_markers && quote_left.is_some()),
                 ));
             }
             previous_page_last = None;
             continue;
         };
+        let quote_page_continues = first_line.left >= page_base_left + 5.0
+            && previous_page_last.is_some_and(|previous| {
+                page_boundary_quote_continues(previous, first_line, body_size)
+            });
         let page_continues = previous_page_last
             .is_some_and(|previous| page_boundary_continues(previous, first_line, body_size));
+        let page_continues = page_continues || quote_page_continues;
+        if quote_page_continues && !paragraph.is_empty() {
+            paragraph_quote = true;
+        }
         if !paragraph.is_empty() && !page_continues {
             blocks.push((
                 "p".to_owned(),
@@ -2510,6 +2670,7 @@ fn lines_and_images_to_html(
         }
         let page_last = lines.last().copied();
         let mut previous_line: Option<&StyledLine> = None;
+        let mut first_line_on_page = true;
         for line in lines {
             while images
                 .get(next_image)
@@ -2531,16 +2692,20 @@ fn lines_and_images_to_html(
                         bold: false,
                         italic: false,
                     }],
-                    false,
+                    image.quote_member || (!uses_quote_markers && quote_left.is_some()),
                 ));
                 next_image += 1;
             }
+            let continues_quote_at_page_start = first_line_on_page && page_continues;
             if line.left >= page_base_left + 5.0 {
                 quote_left = Some(line.left);
-            } else if quote_left.is_some_and(|left| line.left < left - 2.0) {
+            } else if !continues_quote_at_page_start
+                && quote_left.is_some_and(|left| line.left < left - 2.0)
+            {
                 quote_left = None;
             }
-            let in_quote = quote_left.is_some();
+            first_line_on_page = false;
+            let in_quote = line.quote_member || (!uses_quote_markers && quote_left.is_some());
             let line_index = global_index;
             global_index += 1;
             if is_literal_markdown_disclaimer(line) {
@@ -2623,7 +2788,7 @@ fn lines_and_images_to_html(
                     bold: false,
                     italic: false,
                 }],
-                false,
+                image.quote_member || (!uses_quote_markers && quote_left.is_some()),
             ));
             next_image += 1;
         }
@@ -2648,7 +2813,13 @@ fn lines_and_images_to_html(
             let mut quote = Vec::new();
             while index < blocks.len() && blocks[index].2 {
                 let (tag, runs, _) = &blocks[index];
-                quote.push(render_heading_or_block(tag, runs));
+                if tag == "img" {
+                    if let Some(image) = runs.first() {
+                        quote.push(image.text.clone());
+                    }
+                } else {
+                    quote.push(render_heading_or_block(tag, runs));
+                }
                 index += 1;
             }
             output.push(format!("<blockquote>{}</blockquote>", quote.join("\n")));
@@ -2704,7 +2875,7 @@ pub fn classify_promotion(filename: &str, first_page: &str) -> &'static str {
 mod tests {
     use super::{
         PositionedImage, RUSSIAN_AFFIXES, RUSSIAN_DICTIONARY, RUSSIAN_WORDS, STANDARD, StyledLine,
-        StyledRun, cache_fingerprint, discretionary_line_hyphen, extract_pdf,
+        StyledRun, cache_fingerprint, discretionary_line_hyphen, expand_quote_spans, extract_pdf,
         filename_display_title, finalize_pages, finalize_pages_with_images, html_to_markdown,
         inline_jpeg_image_html, is_safe_inline_jpeg_image_markup, is_skladchik_banner,
         is_skladchik_promotion, is_skladchik_purchase_promotion, is_xml_10_char,
@@ -2796,6 +2967,8 @@ mod tests {
             &[vec![PositionedImage {
                 y: Some(150.0),
                 html: "<img src=\"data:image/jpeg;base64,between\" alt=\"\">".into(),
+
+                quote_member: false,
             }]],
         );
         assert!(
@@ -2806,6 +2979,124 @@ mod tests {
     }
 
     #[test]
+    fn keeps_positioned_image_inside_one_blockquote() {
+        let mut body = line("Ordinary text before the quote.", 12.0);
+        body.y = 400.0;
+        let mut quote_start = line("Quoted text before the figure,", 12.0);
+        quote_start.left = 60.0;
+        quote_start.y = 300.0;
+        let mut quote_end = line("and quoted text after it.", 12.0);
+        quote_end.left = 60.0;
+        quote_end.y = 100.0;
+        let html = lines_and_images_to_html(
+            &[vec![body, quote_start, quote_end]],
+            &[vec![PositionedImage {
+                y: Some(200.0),
+                html: "<img src=\"data:image/jpeg;base64,quoted\" alt=\"\">".into(),
+
+                quote_member: false,
+            }]],
+        );
+
+        assert!(
+            html.contains(
+                "<blockquote><p>Quoted text before the figure,</p>\n<img src=\"data:image/jpeg;base64,quoted\" alt=\"\">\n<p>and quoted text after it.</p></blockquote>"
+            ),
+            "{html}"
+        );
+        assert!(html.find("Ordinary text before").unwrap() < html.find("<blockquote>").unwrap());
+    }
+
+    #[test]
+    fn expands_orange_quote_markers_over_intervening_paragraphs_and_images() {
+        let mut quote_start = line("Goldman Sachs: We expect prices to rise,", 12.0);
+        quote_start.left = 75.0;
+        quote_start.y = 400.0;
+        quote_start.quote_member = true;
+        let mut intervening_first = line("The first ordinary-aligned paragraph.", 12.0);
+        intervening_first.left = 75.0;
+        intervening_first.y = 350.0;
+        intervening_first.gap_before = 32.0;
+        let mut quote_end = line("continuing to the final quoted sentence.", 12.0);
+        quote_end.left = 75.0;
+        quote_end.y = 300.0;
+        quote_end.gap_before = 32.0;
+        quote_end.quote_member = true;
+        let mut body_after = line("Ordinary text after the quote.", 12.0);
+        body_after.y = 250.0;
+        body_after.gap_before = 32.0;
+        let mut pages = vec![vec![quote_start, intervening_first, quote_end, body_after]];
+        let mut page_images = vec![vec![PositionedImage {
+            y: Some(325.0),
+            html: "<img src=\"data:image/jpeg;base64,chart\" alt=\"\">".into(),
+            quote_member: false,
+        }]];
+
+        expand_quote_spans(&mut pages, &mut page_images);
+        let html = lines_and_images_to_html(&pages, &page_images);
+
+        assert!(
+            html.contains(
+                "<blockquote><p>Goldman Sachs: We expect prices to rise,</p>\n<p>The first ordinary-aligned paragraph.</p>\n<img src=\"data:image/jpeg;base64,chart\" alt=\"\">\n<p>continuing to the final quoted sentence.</p></blockquote>"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("</blockquote>\n<p>Ordinary text after the quote.</p>"));
+    }
+
+    #[test]
+    fn preserves_quote_across_page_continuation_and_closes_at_body_alignment() {
+        let mut body_before = line("Ordinary text before the quote.", 12.0);
+        body_before.y = 400.0;
+        let mut quote_before_page_break = line("Quoted passage begins,", 12.0);
+        quote_before_page_break.left = 60.0;
+        quote_before_page_break.y = 300.0;
+        let mut quote_after_page_break = line("continues on the next page.", 12.0);
+        quote_after_page_break.left = 54.0;
+        quote_after_page_break.y = 400.0;
+        let mut body_after = line("Ordinary text after the quote.", 12.0);
+        body_after.y = 300.0;
+        let html = lines_to_html(&[
+            vec![body_before, quote_before_page_break],
+            vec![quote_after_page_break, body_after],
+        ]);
+
+        assert!(
+            html.contains(
+                "<blockquote><p>Quoted passage begins, continues on the next page.</p></blockquote>"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("</blockquote>\n<p>Ordinary text after the quote.</p>"));
+    }
+
+    #[test]
+    fn backfills_quote_to_unindented_text_before_indented_page_continuation() {
+        let mut quote_before_page_break = line("Поддержав рост", 12.0);
+        quote_before_page_break.y = 100.0;
+        let mut quote_after_page_break = line(
+            "до 5600 долларов за унцию к концу 2028 года (рис. 1).",
+            12.0,
+        );
+        quote_after_page_break.left = 70.0;
+        quote_after_page_break.y = 400.0;
+        let mut body_after = line("Выводы — самостоятельно.", 12.0);
+        body_after.y = 300.0;
+        let html = lines_to_html(&[
+            vec![quote_before_page_break],
+            vec![quote_after_page_break, body_after],
+        ]);
+
+        assert!(
+            html.contains(
+                "<blockquote><p>Поддержав рост до 5600 долларов за унцию к концу 2028 года (рис. 1).</p></blockquote>"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("</blockquote>\n<p>Выводы — самостоятельно.</p>"));
+    }
+
+    #[test]
     fn positions_images_without_bounds_after_their_page_text() {
         let pages = vec![vec![line("Page text", 12.0)]];
         let html = lines_and_images_to_html(
@@ -2813,6 +3104,8 @@ mod tests {
             &[vec![PositionedImage {
                 y: None,
                 html: "<img src=\"data:image/jpeg;base64,unpositioned\" alt=\"\">".into(),
+
+                quote_member: false,
             }]],
         );
         assert!(
@@ -2899,6 +3192,8 @@ mod tests {
             .map(|(uri, width, height)| PositionedImage {
                 y: Some(50.0),
                 html: inline_jpeg_image_html(&uri, width, height).unwrap(),
+
+                quote_member: false,
             })
             .into_iter()
             .collect::<Vec<_>>();
@@ -3256,21 +3551,27 @@ mod tests {
             vec![PositionedImage {
                 y: Some(100.0),
                 html: "<img src=\"data:image/jpeg;base64,QUJD\" alt=\"\" width=\"1\" height=\"1\">".into(),
-            }],
+
+
+                quote_member: false,}],
             vec![
                 PositionedImage {
                     y: Some(110.0),
                     html: "<img src=\"data:image/jpeg;base64,REVGRw==\" alt=\"\" width=\"1\" height=\"1\">".into(),
-                },
+
+                    quote_member: false,},
                 PositionedImage {
                     y: Some(90.0),
                     html: "<img src=\"data:image/jpeg;base64,SElKSg==\" alt=\"\" width=\"1\" height=\"1\">".into(),
-                },
+
+                    quote_member: false,},
             ],
             vec![PositionedImage {
                 y: Some(90.0),
                 html: "<img src=\"data:image/jpeg;base64,TEVUVVI=\" alt=\"\" width=\"1\" height=\"1\">".into(),
-            }],
+
+
+                quote_member: false,}],
         ];
         let pages = vec![
             vec![article_end],
@@ -3417,6 +3718,8 @@ mod tests {
                     gap_before: 0.0,
                     left: 50.0,
                     y: 0.0,
+
+                    quote_member: false,
                 },
                 line("Article after branding.", 12.0),
                 line("CrimsonAlter – Analytics", 9.0),
@@ -3482,6 +3785,8 @@ mod tests {
             gap_before: 0.0,
             left: 50.0,
             y: 0.0,
+
+            quote_member: false,
         }
     }
 
@@ -5234,6 +5539,8 @@ mod tests {
             gap_before: 0.0,
             left: 50.0,
             y: 0.0,
+
+            quote_member: false,
         };
         let second = StyledLine {
             runs: vec![
@@ -5252,6 +5559,8 @@ mod tests {
             gap_before: 0.0,
             left: 50.0,
             y: 0.0,
+
+            quote_member: false,
         };
         let pages = vec![vec![first], vec![second]];
 
@@ -5299,6 +5608,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             }],
         ];
         let expected = "уже отвечалось, потому что любой вопрос есть вопрос добра и зла.";
@@ -5669,6 +5980,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5680,6 +5993,8 @@ mod tests {
                 gap_before: 32.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![
@@ -5698,6 +6013,8 @@ mod tests {
                 gap_before: 16.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5709,6 +6026,8 @@ mod tests {
                 gap_before: 32.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
         ];
         assert_eq!(
@@ -5730,6 +6049,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5741,6 +6062,8 @@ mod tests {
                 gap_before: 27.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5752,6 +6075,8 @@ mod tests {
                 gap_before: 40.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
         ];
         let html = lines_to_html(&[page]);
@@ -5823,6 +6148,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5834,6 +6161,8 @@ mod tests {
                 gap_before: 35.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5845,6 +6174,8 @@ mod tests {
                 gap_before: 26.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5856,6 +6187,8 @@ mod tests {
                 gap_before: 26.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5867,6 +6200,8 @@ mod tests {
                 gap_before: 40.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5878,6 +6213,8 @@ mod tests {
                 gap_before: 36.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
         ];
         let html = lines_to_html(&[page]);
@@ -5905,6 +6242,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5916,6 +6255,8 @@ mod tests {
                 gap_before: 16.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -5927,6 +6268,8 @@ mod tests {
                 gap_before: 16.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
         ];
         let html = lines_to_html(&[page]);
@@ -5951,7 +6294,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
             y: 0.0,
-            },
+
+                quote_member: false,},
             line("Ordinary body text establishes the common font size.", 12.0),
             StyledLine {
                 runs: vec![StyledRun {
@@ -5963,7 +6307,8 @@ mod tests {
                 gap_before: 36.0,
                 left: 50.0,
             y: 0.0,
-            },
+
+                quote_member: false,},
             line("More ordinary body text follows the prominent paragraph.", 12.0),
         ];
 
@@ -6081,6 +6426,8 @@ mod tests {
                 gap_before: 0.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -6092,6 +6439,8 @@ mod tests {
                 gap_before: 16.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -6103,6 +6452,8 @@ mod tests {
                 gap_before: 16.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -6114,6 +6465,8 @@ mod tests {
                 gap_before: 32.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
             StyledLine {
                 runs: vec![StyledRun {
@@ -6125,6 +6478,8 @@ mod tests {
                 gap_before: 32.0,
                 left: 50.0,
                 y: 0.0,
+
+                quote_member: false,
             },
         ];
         let html = lines_to_html(&[page]);
