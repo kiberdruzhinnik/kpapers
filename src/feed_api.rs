@@ -1069,7 +1069,7 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(cache_key, stale_revision_key);
-        assert!(cache_key.starts_with("pdf-text-v52:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v53:pdf_oxide:"));
         assert_ne!(
             text,
             "по-своему [исправлено: посвоему] success [corrected from: sucess]"
@@ -1110,7 +1110,7 @@ mod tests {
         .unwrap();
         let page_two_bold = "В случае мискастинга фильм проваливается в прокате, а история заканчивается не новой эпохой, а пробуксовыванием или фейлом. Или вообще коллапсом";
         let normal_text = "Сегодня для нас нет ничего актуальней философий.";
-        assert!(cache_key.starts_with("pdf-text-v52:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v53:pdf_oxide:"));
         assert!(reference_text.contains(page_two_bold));
         assert!(reference_html.contains(&format!("<strong>{page_two_bold}</strong>")));
         assert!(reference_html.contains(normal_text));
