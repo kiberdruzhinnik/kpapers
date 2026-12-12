@@ -2527,14 +2527,18 @@ fn expand_quote_spans(pages: &mut [Vec<StyledLine>], page_images: &mut [Vec<Posi
     let mut span_start = marker_events[0];
     let mut previous_marker = marker_events[0];
     for &marker in &marker_events[1..] {
-        let intervening_text_lines = events[previous_marker + 1..marker]
+        let between_markers = &events[previous_marker + 1..marker];
+        let intervening_text_lines = between_markers
             .iter()
             .filter(|event| match **event {
                 QuoteSpanEvent::Line { page, line } => !pages[page][line].quote_member,
                 QuoteSpanEvent::Image { .. } => false,
             })
             .count();
-        if intervening_text_lines > 1 {
+        let has_intervening_image = between_markers
+            .iter()
+            .any(|event| matches!(event, QuoteSpanEvent::Image { .. }));
+        if intervening_text_lines > 1 || (intervening_text_lines == 1 && !has_intervening_image) {
             spans.push((span_start, previous_marker));
             span_start = marker;
         }
@@ -2622,8 +2626,6 @@ fn lines_and_images_to_html(
             .iter()
             .filter(|line| !line.text().trim().is_empty())
             .collect::<Vec<_>>();
-        let uses_quote_markers = lines.iter().any(|line| line.quote_member)
-            || images.iter().any(|image| image.quote_member);
         let page_base_left = lines
             .iter()
             .map(|line| line.left)
@@ -2645,7 +2647,7 @@ fn lines_and_images_to_html(
                         bold: false,
                         italic: false,
                     }],
-                    image.quote_member || (!uses_quote_markers && quote_left.is_some()),
+                    image.quote_member || quote_left.is_some(),
                 ));
             }
             previous_page_last = None;
@@ -2692,7 +2694,7 @@ fn lines_and_images_to_html(
                         bold: false,
                         italic: false,
                     }],
-                    image.quote_member || (!uses_quote_markers && quote_left.is_some()),
+                    image.quote_member || quote_left.is_some(),
                 ));
                 next_image += 1;
             }
@@ -2705,7 +2707,7 @@ fn lines_and_images_to_html(
                 quote_left = None;
             }
             first_line_on_page = false;
-            let in_quote = line.quote_member || (!uses_quote_markers && quote_left.is_some());
+            let in_quote = line.quote_member || quote_left.is_some();
             let line_index = global_index;
             global_index += 1;
             if is_literal_markdown_disclaimer(line) {
@@ -2788,7 +2790,7 @@ fn lines_and_images_to_html(
                     bold: false,
                     italic: false,
                 }],
-                image.quote_member || (!uses_quote_markers && quote_left.is_some()),
+                image.quote_member || quote_left.is_some(),
             ));
             next_image += 1;
         }
