@@ -2322,6 +2322,8 @@ fn merge_wrapped_title_lines(pages: &mut [Vec<StyledLine>]) {
             let previous = &page[line_index];
             let next = &page[line_index + 1];
             let title_continuation = previous.text().trim_start().starts_with('[');
+            let opening_title_continuation =
+                line_index == 0 && is_opening_title_candidate(previous, body_size, line_index);
             let is_heading_sized = |line: &StyledLine| {
                 (line.text().chars().count() <= 160
                     || (title_continuation && line.text().chars().count() <= 500))
@@ -2337,7 +2339,7 @@ fn merge_wrapped_title_lines(pages: &mut [Vec<StyledLine>]) {
                 && is_heading_sized(next)
                 && similar_size
                 && tight_leading
-                && (matching_style || title_continuation))
+                && (matching_style || title_continuation || opening_title_continuation))
             {
                 line_index += 1;
                 continue;
@@ -6091,6 +6093,47 @@ mod tests {
         assert!(!html.contains("<h2><strong>выборам"), "{html}");
         assert!(
             html.contains("<p>Сегодня для нас нет ничего актуальней сдвигов.</p>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn opening_title_merges_bold_continuation_and_keeps_lead_separate() {
+        let mut bold_title_line = line("Трамп", 36.0);
+        bold_title_line.runs[0].bold = true;
+        bold_title_line.gap_before = 44.0;
+        let mut lead = line("Сегодня для нас нет ничего актуальней судеб.", 23.0);
+        lead.gap_before = 62.0;
+        let html = lines_to_html(&[vec![
+            line("Рухнувшие империи объясняют, зачем нужен", 36.0),
+            bold_title_line,
+            lead,
+        ]]);
+
+        assert_eq!(
+            html,
+            "<h2>Рухнувшие империи объясняют, зачем нужен <strong>Трамп</strong></h2>\n<p>Сегодня для нас нет ничего актуальней судеб.</p>"
+        );
+    }
+
+    #[test]
+    fn opening_title_does_not_merge_bold_block_after_large_gap() {
+        let mut separate_block = line("Трамп", 36.0);
+        separate_block.runs[0].bold = true;
+        separate_block.gap_before = 70.0;
+        let html = lines_to_html(&[vec![
+            line("Рухнувшие империи объясняют, зачем нужен", 36.0),
+            separate_block,
+            line("Сегодня для нас нет ничего актуальней судеб.", 23.0),
+        ]]);
+
+        assert!(
+            html.starts_with("<h2>Рухнувшие империи объясняют, зачем нужен</h2>"),
+            "{html}"
+        );
+        assert!(html.contains("<h3><strong>Трамп</strong></h3>"), "{html}");
+        assert!(
+            html.contains("<p>Сегодня для нас нет ничего актуальней судеб.</p>"),
             "{html}"
         );
     }
