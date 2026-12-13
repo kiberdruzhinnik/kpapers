@@ -106,15 +106,15 @@ async fn document_redirect(pool: SqlitePool, document_id: String, public_only: b
     let files = if row.1.starts_with("fixture://") {
         crate::providers::local_fixtures::list_root_pdfs(&row.1)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|_| ())
     } else {
         match row.0.as_str() {
             "yandex_disk" => crate::providers::yandex_disk::list_root_pdfs(&row.1, &proxy)
                 .await
-                .map_err(|e| e.to_string()),
+                .map_err(|_| ()),
             "mail_cloud" => crate::providers::mail_cloud::list_root_pdfs(&row.1, &proxy)
                 .await
-                .map_err(|e| e.to_string()),
+                .map_err(|_| ()),
             _ => return StatusCode::BAD_GATEWAY.into_response(),
         }
     };

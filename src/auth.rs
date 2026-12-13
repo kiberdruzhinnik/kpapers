@@ -45,10 +45,12 @@ impl AuthConfig {
             secure_cookie,
         })
     }
-    fn sign(&self, bytes: &[u8]) -> Vec<u8> {
-        let mut mac = HmacSha256::new_from_slice(&self.signing_key).expect("HMAC accepts any key");
+    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let Ok(mut mac) = HmacSha256::new_from_slice(&self.signing_key) else {
+            return None;
+        };
         mac.update(bytes);
-        mac.finalize().into_bytes().to_vec()
+        Some(mac.finalize().into_bytes().to_vec())
     }
     fn valid_session(&self, headers: &HeaderMap) -> bool {
         let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) else {
@@ -91,11 +93,10 @@ pub(crate) fn valid_session_cookie(cookie: &str, signing_key: &[u8], now: u64) -
 #[doc(hidden)]
 pub fn test_auth_config(username: &str, password: &str) -> AuthConfig {
     use argon2::password_hash::{PasswordHasher, SaltString};
-    let salt = SaltString::from_b64("c2FsdHNhbHQ").unwrap();
+    let salt = SaltString::generate(&mut OsRng);
     let password_hash = Argon2::default()
         .hash_password(password.as_bytes(), &salt)
-        .unwrap()
-        .to_string();
+        .map_or_else(|_| String::new(), |hash| hash.to_string());
     AuthConfig {
         username: username.into(),
         password_hash: password_hash.into(),
@@ -135,8 +136,10 @@ pub async fn login(
         now() + SESSION_SECONDS,
         URL_SAFE_NO_PAD.encode(nonce)
     );
-    let token = URL_SAFE_NO_PAD
-        .encode([payload.as_bytes(), auth.sign(payload.as_bytes()).as_slice()].concat());
+    let Some(signature) = auth.sign(payload.as_bytes()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let token = URL_SAFE_NO_PAD.encode([payload.as_bytes(), signature.as_slice()].concat());
     let secure = if auth.secure_cookie { "; Secure" } else { "" };
     let cookie = format!(
         "{COOKIE}={token}; Path=/api/management; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}{secure}"
@@ -194,7 +197,9 @@ mod tests {
 
     fn session_cookie(config: &AuthConfig, expiry: u64) -> String {
         let payload = format!("{expiry}:nonce");
-        let signature = config.sign(payload.as_bytes());
+        let signature = config
+            .sign(payload.as_bytes())
+            .expect("test signing key is valid");
         let token = URL_SAFE_NO_PAD.encode([payload.as_bytes(), signature.as_slice()].concat());
         format!("{COOKIE}={token}")
     }

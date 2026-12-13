@@ -7,6 +7,13 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+[package.metadata.cargo-machete]
+ignored = [
+    "argon2", "axum", "base64", "chrono", "hmac", "image", "ipnet",
+    "libcaesium", "pdf_oxide", "percent-encoding", "rand", "reqwest",
+    "serde", "sha2", "spellbook", "sqlx", "tokio", "tracing", "uuid",
+]
+
 [dependencies]
 argon2 = "0.5"
 axum = "0.8"

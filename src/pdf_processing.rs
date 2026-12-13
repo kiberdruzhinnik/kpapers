@@ -32,7 +32,7 @@ const LITERAL_MARKDOWN_DISCLAIMER: &str = "**это не инвестицион�
 const INVESTMENT_DISCLAIMER_END: &str =
     "данный документ не является личной инвестиционной рекомендацией";
 static VECTOR_RENDER_TEMP_ID: AtomicU64 = AtomicU64::new(0);
-static RUSSIAN_DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
+static RUSSIAN_DICTIONARY: OnceLock<Option<Dictionary>> = OnceLock::new();
 
 const RUSSIAN_AFFIXES: &str = include_str!("../data/russian-hunspell/ru_RU.aff");
 const RUSSIAN_WORDS: &str = include_str!("../data/russian-hunspell/ru_RU.dic");
@@ -113,171 +113,250 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
 
     let mut pages = Vec::with_capacity(page_count);
     let mut page_images = Vec::with_capacity(page_count);
-    let mut image_count = 0usize;
-    let mut total_image_pixels = 0u64;
-    let mut total_inline_bytes = 0usize;
+    let mut budget = ImageBudget::default();
     for page_index in 0..page_count {
-        let lines = document.extract_text_lines(page_index).map_err(|error| {
-            format!(
-                "PDF text extraction failed on page {}: {error}",
-                page_index + 1
-            )
-        })?;
-        let mut styled_lines = text_lines_to_styled_lines(lines);
-        if let Ok(paths) = document.extract_paths(page_index) {
-            let quote_rules = paths
-                .iter()
-                .filter(|path| is_orange_quote_rule(path))
-                .map(|path| path.rendered_bbox())
-                .collect::<Vec<_>>();
-            mark_lines_with_quote_rules(&mut styled_lines, &quote_rules);
-        }
-        pages.push(styled_lines);
-
-        let mut positioned_images = Vec::new();
-        match document.extract_images(page_index) {
-            Ok(images) => {
-                for (image_index, image) in images.into_iter().enumerate() {
-                    if image_count >= MAX_PDF_IMAGE_COUNT {
-                        tracing::warn!(
-                            page = page_index + 1,
-                            "PDF image count limit reached; later images are omitted"
-                        );
-                        break;
-                    }
-                    image_count += 1;
-                    let width = image.width();
-                    let height = image.height();
-                    let pixels = u64::from(width).saturating_mul(u64::from(height));
-                    if width == 0
-                        || height == 0
-                        || width > MAX_PDF_IMAGE_DIMENSION
-                        || height > MAX_PDF_IMAGE_DIMENSION
-                        || pixels > MAX_PDF_IMAGE_PIXELS
-                        || total_image_pixels.saturating_add(pixels) > MAX_PDF_TOTAL_IMAGE_PIXELS
-                    {
-                        tracing::warn!(
-                            page = page_index + 1,
-                            image = image_index + 1,
-                            width,
-                            height,
-                            "PDF image exceeds decoding limits; image omitted"
-                        );
-                        continue;
-                    }
-                    total_image_pixels = total_image_pixels.saturating_add(pixels);
-                    match optimize_pdf_image(&image) {
-                        Ok(Some((uri, output_width, output_height))) => {
-                            let Some(image_html) =
-                                inline_jpeg_image_html(&uri, output_width, output_height)
-                            else {
-                                tracing::warn!(
-                                    page = page_index + 1,
-                                    image = image_index + 1,
-                                    "PDF image did not match the safe inline markup policy; image omitted"
-                                );
-                                continue;
-                            };
-                            let inline_size = image_html.len();
-                            if total_inline_bytes.saturating_add(inline_size)
-                                > MAX_PDF_INLINE_IMAGE_BYTES
-                            {
-                                tracing::warn!(
-                                    page = page_index + 1,
-                                    image = image_index + 1,
-                                    inline_size,
-                                    "PDF inline image byte limit reached; image omitted"
-                                );
-                                continue;
-                            }
-                            total_inline_bytes += inline_size;
-                            positioned_images.push(PositionedImage {
-                                y: image.bbox().map(|bbox| bbox.y + bbox.height / 2.0),
-                                html: image_html,
-                                quote_member: false,
-                            });
-                        }
-                        Ok(None) => {
-                            tracing::debug!(
-                                page = page_index + 1,
-                                image = image_index + 1,
-                                "Recognized Skladchik promotional image omitted"
-                            );
-                        }
-                        Err(error) => {
-                            tracing::warn!(page = page_index + 1, image = image_index + 1, %error, "PDF image processing failed; image omitted")
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::warn!(page = page_index + 1, %error, "PDF page image extraction failed; continuing with text")
-            }
-        }
-        if positioned_images.is_empty() {
-            for (figure_index, (bbox, image)) in
-                extract_vector_figures(bytes, &document, page_index, &pages[page_index])
-                    .into_iter()
-                    .enumerate()
-            {
-                if image_count >= MAX_PDF_IMAGE_COUNT {
-                    tracing::warn!(
-                        page = page_index + 1,
-                        "PDF image count limit reached; later images are omitted"
-                    );
-                    break;
-                }
-                image_count += 1;
-                let pixels = u64::from(image.width()).saturating_mul(u64::from(image.height()));
-                if image.width() == 0
-                    || image.height() == 0
-                    || image.width() > MAX_PDF_IMAGE_DIMENSION
-                    || image.height() > MAX_PDF_IMAGE_DIMENSION
-                    || pixels > MAX_PDF_IMAGE_PIXELS
-                    || total_image_pixels.saturating_add(pixels) > MAX_PDF_TOTAL_IMAGE_PIXELS
-                {
-                    tracing::warn!(
-                        page = page_index + 1,
-                        image = figure_index + 1,
-                        "Rendered PDF figure exceeds decoding limits; image omitted"
-                    );
-                    continue;
-                }
-                total_image_pixels = total_image_pixels.saturating_add(pixels);
-                match optimize_decoded_image(image) {
-                    Ok((uri, width, height)) => {
-                        let Some(image_html) = inline_jpeg_image_html(&uri, width, height) else {
-                            continue;
-                        };
-                        let inline_size = image_html.len();
-                        if total_inline_bytes.saturating_add(inline_size)
-                            > MAX_PDF_INLINE_IMAGE_BYTES
-                        {
-                            tracing::warn!(
-                                page = page_index + 1,
-                                image = figure_index + 1,
-                                inline_size,
-                                "PDF inline image byte limit reached; rendered figure omitted"
-                            );
-                            continue;
-                        }
-                        total_inline_bytes += inline_size;
-                        positioned_images.push(PositionedImage {
-                            y: Some(bbox.y + bbox.height / 2.0),
-                            html: image_html,
-                            quote_member: false,
-                        });
-                    }
-                    Err(error) => {
-                        tracing::warn!(page = page_index + 1, image = figure_index + 1, %error, "PDF vector figure rendering failed; figure omitted")
-                    }
-                }
-            }
-        }
-        page_images.push(positioned_images);
+        let (lines, images) = extract_pdf_page(bytes, &document, page_index, &mut budget)?;
+        pages.push(lines);
+        page_images.push(images);
     }
 
     finalize_pages_with_images(pages, page_images, page_count)
+}
+
+#[derive(Default)]
+struct ImageBudget {
+    count: usize,
+    pixels: u64,
+    inline_bytes: usize,
+}
+
+fn extract_pdf_page(
+    bytes: &[u8],
+    document: &PdfDocument,
+    page_index: usize,
+    budget: &mut ImageBudget,
+) -> Result<(Vec<StyledLine>, Vec<PositionedImage>), String> {
+    let lines = document.extract_text_lines(page_index).map_err(|error| {
+        format!(
+            "PDF text extraction failed on page {}: {error}",
+            page_index + 1
+        )
+    })?;
+    let mut lines = text_lines_to_styled_lines(lines);
+    if let Ok(paths) = document.extract_paths(page_index) {
+        let rules = paths
+            .iter()
+            .filter(|path| is_orange_quote_rule(path))
+            .map(|path| path.rendered_bbox())
+            .collect::<Vec<_>>();
+        mark_lines_with_quote_rules(&mut lines, &rules);
+    }
+    let mut images = extract_pdf_page_images(document, page_index, budget);
+    if images.is_empty() {
+        images = extract_vector_page_images(bytes, document, page_index, &lines, budget);
+    }
+    Ok((lines, images))
+}
+
+fn image_within_budget(width: u32, height: u32, budget: &mut ImageBudget) -> bool {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width == 0
+        || height == 0
+        || width > MAX_PDF_IMAGE_DIMENSION
+        || height > MAX_PDF_IMAGE_DIMENSION
+        || pixels > MAX_PDF_IMAGE_PIXELS
+        || budget.pixels.saturating_add(pixels) > MAX_PDF_TOTAL_IMAGE_PIXELS
+    {
+        return false;
+    }
+    budget.pixels = budget.pixels.saturating_add(pixels);
+    true
+}
+
+fn inline_image_within_budget(html: &str, budget: &mut ImageBudget) -> bool {
+    if budget.inline_bytes.saturating_add(html.len()) > MAX_PDF_INLINE_IMAGE_BYTES {
+        return false;
+    }
+    budget.inline_bytes += html.len();
+    true
+}
+
+fn extract_pdf_page_images(
+    document: &PdfDocument,
+    page_index: usize,
+    budget: &mut ImageBudget,
+) -> Vec<PositionedImage> {
+    let mut positioned = Vec::new();
+    let images = match document.extract_images(page_index) {
+        Ok(images) => images,
+        Err(error) => {
+            tracing::warn!(page = page_index + 1, %error, "PDF page image extraction failed; continuing with text");
+            return positioned;
+        }
+    };
+    for (index, image) in images.into_iter().enumerate() {
+        if budget.count >= MAX_PDF_IMAGE_COUNT {
+            tracing::warn!(
+                page = page_index + 1,
+                "PDF image count limit reached; later images are omitted"
+            );
+            break;
+        }
+        budget.count += 1;
+        if let Some(image) = process_pdf_page_image(image, page_index, index, budget) {
+            positioned.push(image);
+        }
+    }
+    positioned
+}
+
+fn process_pdf_page_image(
+    image: PdfImage,
+    page_index: usize,
+    index: usize,
+    budget: &mut ImageBudget,
+) -> Option<PositionedImage> {
+    if !check_image_dimensions(
+        image.width(),
+        image.height(),
+        budget,
+        page_index,
+        index,
+        "PDF image exceeds decoding limits; image omitted",
+    ) {
+        return None;
+    }
+    let (uri, width, height) = optimized_pdf_image(&image, page_index, index)?;
+    positioned_inline_image(
+        &uri,
+        width,
+        height,
+        image.bbox().map(|bbox| bbox.y + bbox.height / 2.0),
+        budget,
+        page_index,
+        index,
+    )
+}
+
+fn optimized_pdf_image(
+    image: &PdfImage,
+    page_index: usize,
+    index: usize,
+) -> Option<(String, u32, u32)> {
+    match optimize_pdf_image(image) {
+        Ok(Some(image)) => Some(image),
+        Ok(None) => {
+            tracing::debug!(
+                page = page_index + 1,
+                image = index + 1,
+                "Recognized Skladchik promotional image omitted"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::warn!(page = page_index + 1, image = index + 1, %error, "PDF image processing failed; image omitted");
+            None
+        }
+    }
+}
+
+fn extract_vector_page_images(
+    bytes: &[u8],
+    document: &PdfDocument,
+    page_index: usize,
+    lines: &[StyledLine],
+    budget: &mut ImageBudget,
+) -> Vec<PositionedImage> {
+    let mut positioned = Vec::new();
+    for (index, (bbox, image)) in extract_vector_figures(bytes, document, page_index, lines)
+        .into_iter()
+        .enumerate()
+    {
+        if budget.count >= MAX_PDF_IMAGE_COUNT {
+            tracing::warn!(
+                page = page_index + 1,
+                "PDF image count limit reached; later images are omitted"
+            );
+            break;
+        }
+        budget.count += 1;
+        if let Some(image) = process_vector_figure(image, bbox, page_index, index, budget) {
+            positioned.push(image);
+        }
+    }
+    positioned
+}
+
+fn process_vector_figure(
+    image: DynamicImage,
+    bbox: Rect,
+    page_index: usize,
+    index: usize,
+    budget: &mut ImageBudget,
+) -> Option<PositionedImage> {
+    if !check_image_dimensions(
+        image.width(),
+        image.height(),
+        budget,
+        page_index,
+        index,
+        "Rendered PDF figure exceeds decoding limits; image omitted",
+    ) {
+        return None;
+    }
+    let (uri, width, height) = optimize_decoded_image(image).map_err(|error| {
+        tracing::warn!(page = page_index + 1, image = index + 1, %error, "PDF vector figure rendering failed; figure omitted");
+    }).ok()?;
+    positioned_inline_image(
+        &uri,
+        width,
+        height,
+        Some(bbox.y + bbox.height / 2.0),
+        budget,
+        page_index,
+        index,
+    )
+}
+
+fn check_image_dimensions(
+    width: u32,
+    height: u32,
+    budget: &mut ImageBudget,
+    page: usize,
+    index: usize,
+    message: &str,
+) -> bool {
+    if image_within_budget(width, height, budget) {
+        return true;
+    }
+    tracing::warn!(page = page + 1, image = index + 1, message);
+    false
+}
+
+fn positioned_inline_image(
+    uri: &str,
+    width: u32,
+    height: u32,
+    y: Option<f32>,
+    budget: &mut ImageBudget,
+    page: usize,
+    index: usize,
+) -> Option<PositionedImage> {
+    let html = inline_jpeg_image_html(uri, width, height)?;
+    if !inline_image_within_budget(&html, budget) {
+        tracing::warn!(
+            page = page + 1,
+            image = index + 1,
+            inline_size = html.len(),
+            "PDF inline image byte limit reached; image omitted"
+        );
+        return None;
+    }
+    Some(PositionedImage {
+        y,
+        html,
+        quote_member: false,
+    })
 }
 
 fn optimize_pdf_image(image: &PdfImage) -> Result<Option<(String, u32, u32)>, String> {
@@ -810,51 +889,10 @@ fn strip_images_above_first_content_line(
 }
 
 pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut ExtractedText) {
-    let Some(stem) = filename
-        .strip_suffix(".pdf")
-        .or_else(|| filename.strip_suffix(".PDF"))
-    else {
+    let Some(mut title) = sponsr_title_from_filename(filename) else {
         return;
     };
-    let stem = stem
-        .strip_suffix(" [skladchik.org]")
-        .or_else(|| stem.strip_suffix(" [sklad"))
-        .unwrap_or(stem);
-    let title = stem
-        .find('[')
-        .map(|index| &stem[index..])
-        .unwrap_or(stem)
-        .replace("FAQ_", "FAQ:");
-    let mut title = normalize_title_for_comparison(&title);
-    if !title.starts_with('[') {
-        return;
-    }
-
-    let mut blocks = extracted.html.lines().collect::<Vec<_>>();
-    while blocks
-        .first()
-        .is_some_and(|block| is_sponsr_publication_metadata(block))
-    {
-        blocks.remove(0);
-    }
-    if blocks.is_empty() {
-        blocks = vec![];
-    }
-    let recovered_title_block = blocks.first().is_some_and(|block| {
-        let recovered_title = strip_html_tags(block);
-        recovered_title.trim_start().starts_with("[Философское]")
-            || normalize_title_for_comparison(&recovered_title)
-                == normalize_title_for_comparison(&title)
-    });
-    if recovered_title_block {
-        blocks.remove(0);
-    }
-    while blocks
-        .first()
-        .is_some_and(|block| is_sponsr_publication_metadata(block))
-    {
-        blocks.remove(0);
-    }
+    let mut blocks = sponsr_body_blocks(&extracted.html, &title);
     let expanded_title_markup = blocks.first().and_then(|block| {
         let expanded_title = normalize_title_for_comparison(&strip_html_tags(block));
         is_expanded_article_title(&title, &expanded_title)
@@ -867,16 +905,63 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
     } else {
         format!("<h2><strong>{}</strong></h2>", escape_html(&title))
     };
-    let mut html = heading;
+    let html = render_sponsr_body(&heading, &blocks);
+    extracted.html = html;
+    extracted.markdown = html_to_markdown(&extracted.html);
+    extracted.first_page = rebase_text_on_article_title(&extracted.first_page, &title, "\n");
+    extracted.full_text = rebase_text_on_article_title(&extracted.full_text, &title, "\n\n");
+}
+
+fn sponsr_title_from_filename(filename: &str) -> Option<String> {
+    let stem = filename
+        .strip_suffix(".pdf")
+        .or_else(|| filename.strip_suffix(".PDF"))?;
+    let stem = stem
+        .strip_suffix(" [skladchik.org]")
+        .or_else(|| stem.strip_suffix(" [sklad"))
+        .unwrap_or(stem);
+    let title = stem
+        .find('[')
+        .map(|index| &stem[index..])
+        .unwrap_or(stem)
+        .replace("FAQ_", "FAQ:");
+    let title = normalize_title_for_comparison(&title);
+    title.starts_with('[').then_some(title)
+}
+
+fn sponsr_body_blocks<'a>(html: &'a str, title: &str) -> Vec<&'a str> {
+    let mut blocks = html.lines().collect::<Vec<_>>();
+    while blocks
+        .first()
+        .is_some_and(|block| is_sponsr_publication_metadata(block))
+    {
+        blocks.remove(0);
+    }
+    let recovered = blocks.first().is_some_and(|block| {
+        let recovered = strip_html_tags(block);
+        recovered.trim_start().starts_with("[Философское]")
+            || normalize_title_for_comparison(&recovered) == normalize_title_for_comparison(title)
+    });
+    if recovered {
+        blocks.remove(0);
+    }
+    while blocks
+        .first()
+        .is_some_and(|block| is_sponsr_publication_metadata(block))
+    {
+        blocks.remove(0);
+    }
+    blocks
+}
+
+fn render_sponsr_body(heading: &str, blocks: &[&str]) -> String {
+    let mut html = heading.to_owned();
     let mut inside_quote = false;
     for block in blocks {
         html.push('\n');
         inside_quote |= block.contains("<blockquote>");
-        // Filename-recovered Sponsr titles are authoritative. Keep only short,
-        // explicitly bold section headings; font-size-only candidates become
-        // paragraphs, and notice contents stay paragraphs inside the quote.
-        let block_text = strip_html_tags(block);
-        let block = if inside_quote {
+        let text = strip_html_tags(block);
+        let rendered = if inside_quote {
             block
                 .replace("<h1>", "<p>")
                 .replace("</h1>", "</p>")
@@ -884,38 +969,33 @@ pub fn repair_sponsr_title_from_filename(filename: &str, extracted: &mut Extract
                 .replace("</h2>", "</p>")
                 .replace("<h3>", "<p>")
                 .replace("</h3>", "</p>")
-        } else if (block.starts_with("<h2>") || block.starts_with("<h3>"))
-            && block.contains("<strong>")
-            && block_text.trim() != "это не инвестиционные рекомендации"
-            && block_text.chars().count() <= 100
-        {
-            block.to_owned()
+        } else if is_bold_sponsr_section(block, &text) {
+            (*block).to_owned()
         } else {
-            block
-                .strip_prefix("<h1>")
-                .and_then(|rest| rest.strip_suffix("</h1>"))
-                .or_else(|| {
-                    block
-                        .strip_prefix("<h2>")
-                        .and_then(|rest| rest.strip_suffix("</h2>"))
-                })
-                .or_else(|| {
-                    block
-                        .strip_prefix("<h3>")
-                        .and_then(|rest| rest.strip_suffix("</h3>"))
-                })
-                .map(|body| format!("<p>{body}</p>"))
-                .unwrap_or_else(|| block.to_owned())
+            sponsr_heading_as_paragraph(block).unwrap_or_else(|| (*block).to_owned())
         };
-        html.push_str(&block);
-        if block.contains("</blockquote>") {
+        html.push_str(&rendered);
+        if rendered.contains("</blockquote>") {
             inside_quote = false;
         }
     }
-    extracted.html = html;
-    extracted.markdown = html_to_markdown(&extracted.html);
-    extracted.first_page = rebase_text_on_article_title(&extracted.first_page, &title, "\n");
-    extracted.full_text = rebase_text_on_article_title(&extracted.full_text, &title, "\n\n");
+    html
+}
+
+fn is_bold_sponsr_section(block: &str, text: &str) -> bool {
+    (block.starts_with("<h2>") || block.starts_with("<h3>"))
+        && block.contains("<strong>")
+        && text.trim() != "это не инвестиционные рекомендации"
+        && text.chars().count() <= 100
+}
+
+fn sponsr_heading_as_paragraph(block: &str) -> Option<String> {
+    ["h1", "h2", "h3"].iter().find_map(|tag| {
+        block
+            .strip_prefix(&format!("<{tag}>"))
+            .and_then(|rest| rest.strip_suffix(&format!("</{tag}>")))
+            .map(|body| format!("<p>{body}</p>"))
+    })
 }
 
 pub fn remove_snmi_publication_timestamp(filename: &str, extracted: &mut ExtractedText) {
@@ -1345,7 +1425,9 @@ fn html_inline_to_markdown(input: &str) -> String {
         } else if remaining.starts_with("&gt;") {
             ("&gt;", Some(">"), false)
         } else {
-            let ch = remaining.chars().next().expect("cursor is within input");
+            let Some(ch) = remaining.chars().next() else {
+                break;
+            };
             push_markdown_text(&mut output, ch);
             cursor += ch.len_utf8();
             continue;
@@ -1691,17 +1773,14 @@ fn styled_runs_html(runs: &[StyledRun]) -> String {
                 last.bold == runs[index + 1].bold && last.italic == runs[index + 1].italic
             })
         {
-            coalesced
-                .last_mut()
-                .expect("checked above")
-                .text
-                .push_str(&run.text);
-            coalesced
-                .last_mut()
-                .expect("checked above")
-                .text
-                .push_str(&runs[index + 1].text);
-            index += 2;
+            if let Some(previous) = coalesced.last_mut() {
+                previous.text.push_str(&run.text);
+                previous.text.push_str(&runs[index + 1].text);
+                index += 2;
+            } else {
+                append_runs(&mut coalesced, std::slice::from_ref(run));
+                index += 1;
+            }
             continue;
         }
         append_runs(&mut coalesced, std::slice::from_ref(run));
@@ -1868,10 +1947,11 @@ fn lexical_line_hyphen(previous: &str, next: &str) -> bool {
 
     let joined = format!("{left}{right}").to_lowercase();
     let hyphenated = format!("{left}-{right}").to_lowercase();
-    let dictionary = RUSSIAN_DICTIONARY.get_or_init(|| {
-        Dictionary::new(RUSSIAN_AFFIXES, RUSSIAN_WORDS)
-            .expect("bundled Russian Hunspell dictionary must parse")
-    });
+    let dictionary =
+        RUSSIAN_DICTIONARY.get_or_init(|| Dictionary::new(RUSSIAN_AFFIXES, RUSSIAN_WORDS).ok());
+    let Some(dictionary) = dictionary.as_ref() else {
+        return true;
+    };
     let joined_is_word = dictionary.check(&joined);
     let hyphenated_is_word = dictionary.check(&hyphenated);
 
@@ -2577,262 +2657,285 @@ fn lines_and_images_to_html(
     }
 
     let body_size = body_text_size(pages);
-    let heading_candidates = all_lines
-        .iter()
-        .enumerate()
-        .filter(|(index, line)| {
-            let continues_prose = index
-                .checked_sub(1)
-                .and_then(|previous_index| all_lines.get(previous_index))
-                .is_some_and(|previous| {
-                    !is_heading_candidate(previous, body_size)
-                        && lowercase_prose_continuation_shape(previous, line)
-                });
-            !is_literal_markdown_disclaimer(line)
-                && !continues_prose
-                && (is_heading_candidate(line, body_size)
-                    || is_opening_title_candidate(line, body_size, *index))
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let title_index = heading_candidates.first().copied();
-    let mut heading_sizes = heading_candidates
-        .iter()
-        .filter_map(|index| {
-            if Some(*index) == title_index {
-                None
-            } else {
-                Some(all_lines[*index].size)
-            }
-        })
-        .collect::<Vec<_>>();
-    heading_sizes.sort_by(|a, b| b.total_cmp(a));
-    heading_sizes.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    let headings = HeadingInfo::new(&all_lines, body_size);
+    let mut builder = PageBlockBuilder::default();
+    for (index, page) in pages.iter().enumerate() {
+        builder.process_page(
+            page,
+            page_images.get(index).map(Vec::as_slice).unwrap_or(&[]),
+            body_size,
+            &headings,
+        );
+    }
+    builder.flush_paragraph();
+    render_document_blocks(&builder.blocks)
+}
 
-    let mut blocks: Vec<(String, Vec<StyledRun>, bool)> = Vec::new();
-    let mut paragraph = Vec::<StyledRun>::new();
-    let mut paragraph_quote = false;
-    let mut quote_left = None::<f32>;
-    let mut global_index = 0usize;
-    let mut previous_page_last: Option<&StyledLine> = None;
-    for (page_index, page) in pages.iter().enumerate() {
-        let mut images = page_images.get(page_index).cloned().unwrap_or_default();
-        images.sort_by(|left, right| match (left.y, right.y) {
-            (Some(left_y), Some(right_y)) => right_y.total_cmp(&left_y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        });
-        let mut next_image = 0usize;
+type HtmlBlock = (String, Vec<StyledRun>, bool);
+
+struct HeadingInfo {
+    candidates: Vec<usize>,
+    sizes: Vec<f32>,
+    title: Option<usize>,
+}
+
+impl HeadingInfo {
+    fn new(lines: &[&StyledLine], body_size: f32) -> Self {
+        let candidates = lines
+            .iter()
+            .enumerate()
+            .filter(|(index, line)| {
+                let continues_prose = index
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| {
+                        !is_heading_candidate(previous, body_size)
+                            && lowercase_prose_continuation_shape(previous, line)
+                    });
+                !is_literal_markdown_disclaimer(line)
+                    && !continues_prose
+                    && (is_heading_candidate(line, body_size)
+                        || is_opening_title_candidate(line, body_size, *index))
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let title = candidates.first().copied();
+        let mut sizes = candidates
+            .iter()
+            .filter(|index| Some(**index) != title)
+            .map(|index| lines[*index].size)
+            .collect::<Vec<_>>();
+        sizes.sort_by(|a, b| b.total_cmp(a));
+        sizes.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        Self {
+            candidates,
+            sizes,
+            title,
+        }
+    }
+
+    fn tag(&self, index: usize, line: &StyledLine) -> Option<&'static str> {
+        if self.title == Some(index) {
+            return Some("h2");
+        }
+        if !self.candidates.contains(&index) {
+            return None;
+        }
+        match self
+            .sizes
+            .iter()
+            .position(|size| (line.size - *size).abs() < 0.5)
+        {
+            Some(0) => Some("h3"),
+            _ => Some("b"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PageBlockBuilder {
+    blocks: Vec<HtmlBlock>,
+    paragraph: Vec<StyledRun>,
+    paragraph_quote: bool,
+    quote_left: Option<f32>,
+    global_index: usize,
+    previous_page_last: Option<StyledLine>,
+}
+
+impl PageBlockBuilder {
+    fn flush_paragraph(&mut self) {
+        if !self.paragraph.is_empty() {
+            self.blocks.push((
+                "p".to_owned(),
+                std::mem::take(&mut self.paragraph),
+                self.paragraph_quote,
+            ));
+        }
+    }
+
+    fn push_image(&mut self, image: &PositionedImage) {
+        self.blocks.push((
+            "img".to_owned(),
+            vec![StyledRun {
+                text: image.html.clone(),
+                bold: false,
+                italic: false,
+            }],
+            image.quote_member || self.quote_left.is_some(),
+        ));
+    }
+
+    fn process_page(
+        &mut self,
+        page: &[StyledLine],
+        page_images: &[PositionedImage],
+        body_size: f32,
+        headings: &HeadingInfo,
+    ) {
+        let mut images = page_images.to_vec();
+        images.sort_by(|left, right| compare_image_y(left.y, right.y));
         let lines = page
             .iter()
             .filter(|line| !line.text().trim().is_empty())
             .collect::<Vec<_>>();
-        let page_base_left = lines
+        let Some(first) = lines.first() else {
+            self.flush_paragraph();
+            for image in &images {
+                self.push_image(image);
+            }
+            self.previous_page_last = None;
+            return;
+        };
+        let base_left = lines
             .iter()
             .map(|line| line.left)
             .min_by(f32::total_cmp)
             .unwrap_or(0.0);
-        let Some(first_line) = lines.first() else {
-            if !paragraph.is_empty() {
-                blocks.push((
-                    "p".to_owned(),
-                    std::mem::take(&mut paragraph),
-                    paragraph_quote,
-                ));
-            }
-            for image in &images {
-                blocks.push((
-                    "img".to_owned(),
-                    vec![StyledRun {
-                        text: image.html.clone(),
-                        bold: false,
-                        italic: false,
-                    }],
-                    image.quote_member || quote_left.is_some(),
-                ));
-            }
-            previous_page_last = None;
-            continue;
-        };
-        let quote_page_continues = first_line.left >= page_base_left + 5.0
-            && previous_page_last.is_some_and(|previous| {
-                page_boundary_quote_continues(previous, first_line, body_size)
-            });
-        let page_continues = previous_page_last
-            .is_some_and(|previous| page_boundary_continues(previous, first_line, body_size));
-        let page_continues = page_continues || quote_page_continues;
-        if quote_page_continues && !paragraph.is_empty() {
-            paragraph_quote = true;
+        let quote_continues = first.left >= base_left + 5.0
+            && self
+                .previous_page_last
+                .as_ref()
+                .is_some_and(|previous| page_boundary_quote_continues(previous, first, body_size));
+        let continues = quote_continues
+            || self
+                .previous_page_last
+                .as_ref()
+                .is_some_and(|previous| page_boundary_continues(previous, first, body_size));
+        if quote_continues && !self.paragraph.is_empty() {
+            self.paragraph_quote = true;
         }
-        if !paragraph.is_empty() && !page_continues {
-            blocks.push((
-                "p".to_owned(),
-                std::mem::take(&mut paragraph),
-                paragraph_quote,
-            ));
+        if !continues {
+            self.flush_paragraph();
         }
-        let page_last = lines.last().copied();
-        let mut previous_line: Option<&StyledLine> = None;
-        let mut first_line_on_page = true;
-        for line in lines {
+        self.process_page_lines(&lines, &images, base_left, continues, headings);
+        self.previous_page_last = lines.last().map(|line| (*line).clone());
+    }
+
+    fn process_page_lines(
+        &mut self,
+        lines: &[&StyledLine],
+        images: &[PositionedImage],
+        base_left: f32,
+        continues: bool,
+        headings: &HeadingInfo,
+    ) {
+        let mut next_image = 0;
+        let mut previous_line = None;
+        for (position, line) in lines.iter().enumerate() {
             while images
                 .get(next_image)
                 .and_then(|image| image.y)
-                .is_some_and(|image_y| image_y >= line.y)
+                .is_some_and(|y| y >= line.y)
             {
-                if !paragraph.is_empty() {
-                    blocks.push((
-                        "p".to_owned(),
-                        std::mem::take(&mut paragraph),
-                        paragraph_quote,
-                    ));
-                }
-                let image = &images[next_image];
-                blocks.push((
-                    "img".to_owned(),
-                    vec![StyledRun {
-                        text: image.html.clone(),
-                        bold: false,
-                        italic: false,
-                    }],
-                    image.quote_member || quote_left.is_some(),
-                ));
+                self.flush_paragraph();
+                self.push_image(&images[next_image]);
                 next_image += 1;
             }
-            let continues_quote_at_page_start = first_line_on_page && page_continues;
-            if line.left >= page_base_left + 5.0 {
-                quote_left = Some(line.left);
-            } else if !continues_quote_at_page_start
-                && quote_left.is_some_and(|left| line.left < left - 2.0)
-            {
-                quote_left = None;
-            }
-            first_line_on_page = false;
-            let in_quote = line.quote_member || quote_left.is_some();
-            let line_index = global_index;
-            global_index += 1;
-            if is_literal_markdown_disclaimer(line) {
-                if !paragraph.is_empty() {
-                    blocks.push((
-                        "p".to_owned(),
-                        std::mem::take(&mut paragraph),
-                        paragraph_quote,
-                    ));
-                }
-                let mut runs = line.runs.clone();
-                for run in &mut runs {
-                    run.bold = true;
-                }
-                blocks.push(("p".to_owned(), runs, in_quote));
-                previous_line = Some(line);
-                continue;
-            }
-            let heading_tag = if Some(line_index) == title_index {
-                Some("h2")
-            } else if heading_candidates.contains(&line_index) {
-                let level = heading_sizes
-                    .iter()
-                    .position(|size| (line.size - *size).abs() < 0.5)
-                    .unwrap_or(usize::MAX);
-                match level {
-                    0 => Some("h3"),
-                    _ => Some("b"),
-                }
-            } else {
-                None
-            };
-
-            if let Some(tag) = heading_tag {
-                if !paragraph.is_empty() {
-                    blocks.push((
-                        "p".to_owned(),
-                        std::mem::take(&mut paragraph),
-                        paragraph_quote,
-                    ));
-                }
-                blocks.push((tag.to_owned(), line.runs.clone(), in_quote));
-            } else {
-                let hyphenated_continuation = previous_line.is_some_and(|previous| {
-                    hyphenated_line_continuation(&previous.text(), &line.text())
-                });
-                let paragraph_break = previous_line
-                    .is_some_and(|previous| large_gap_starts_paragraph(previous, line))
-                    && !hyphenated_continuation;
-                if (paragraph_break || (!paragraph.is_empty() && paragraph_quote != in_quote))
-                    && !paragraph.is_empty()
-                {
-                    blocks.push((
-                        "p".to_owned(),
-                        std::mem::take(&mut paragraph),
-                        paragraph_quote,
-                    ));
-                }
-                if paragraph.is_empty() {
-                    paragraph_quote = in_quote;
-                }
-                push_line_separator(&mut paragraph, &line.runs);
-                append_runs(&mut paragraph, &line.runs);
-            }
-            previous_line = Some(line);
+            self.process_line(
+                line,
+                position == 0 && continues,
+                base_left,
+                headings,
+                previous_line,
+            );
+            previous_line = Some(*line);
         }
         while next_image < images.len() {
-            if !paragraph.is_empty() {
-                blocks.push((
-                    "p".to_owned(),
-                    std::mem::take(&mut paragraph),
-                    paragraph_quote,
-                ));
-            }
-            let image = &images[next_image];
-            blocks.push((
-                "img".to_owned(),
-                vec![StyledRun {
-                    text: image.html.clone(),
-                    bold: false,
-                    italic: false,
-                }],
-                image.quote_member || quote_left.is_some(),
-            ));
+            self.flush_paragraph();
+            self.push_image(&images[next_image]);
             next_image += 1;
         }
-        previous_page_last = page_last;
-    }
-    if !paragraph.is_empty() {
-        blocks.push(("p".to_owned(), paragraph, paragraph_quote));
     }
 
+    fn process_line(
+        &mut self,
+        line: &StyledLine,
+        continues_quote: bool,
+        base_left: f32,
+        headings: &HeadingInfo,
+        previous: Option<&StyledLine>,
+    ) {
+        if line.left >= base_left + 5.0 {
+            self.quote_left = Some(line.left);
+        } else if !continues_quote && self.quote_left.is_some_and(|left| line.left < left - 2.0) {
+            self.quote_left = None;
+        }
+        let in_quote = line.quote_member || self.quote_left.is_some();
+        let index = self.global_index;
+        self.global_index += 1;
+        if is_literal_markdown_disclaimer(line) {
+            self.flush_paragraph();
+            let mut runs = line.runs.clone();
+            for run in &mut runs {
+                run.bold = true;
+            }
+            self.blocks.push(("p".to_owned(), runs, in_quote));
+            return;
+        }
+        if let Some(tag) = headings.tag(index, line) {
+            self.flush_paragraph();
+            self.blocks
+                .push((tag.to_owned(), line.runs.clone(), in_quote));
+            return;
+        }
+        let hyphenated =
+            previous.is_some_and(|prior| hyphenated_line_continuation(&prior.text(), &line.text()));
+        let paragraph_break =
+            previous.is_some_and(|prior| large_gap_starts_paragraph(prior, line)) && !hyphenated;
+        if !self.paragraph.is_empty() && (paragraph_break || self.paragraph_quote != in_quote) {
+            self.flush_paragraph();
+        }
+        if self.paragraph.is_empty() {
+            self.paragraph_quote = in_quote;
+        }
+        push_line_separator(&mut self.paragraph, &line.runs);
+        append_runs(&mut self.paragraph, &line.runs);
+    }
+}
+
+fn compare_image_y(left: Option<f32>, right: Option<f32>) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => right.total_cmp(&left),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn render_document_blocks(blocks: &[HtmlBlock]) -> String {
     let mut output = Vec::new();
     let mut index = 0;
     while index < blocks.len() {
         let (tag, runs, in_quote) = &blocks[index];
-        if *tag == "img" {
+        if tag == "img" {
             if let Some(image) = runs.first() {
                 output.push(image.text.clone());
             }
             index += 1;
-            continue;
-        }
-        if *in_quote {
-            let mut quote = Vec::new();
-            while index < blocks.len() && blocks[index].2 {
-                let (tag, runs, _) = &blocks[index];
-                if tag == "img" {
-                    if let Some(image) = runs.first() {
-                        quote.push(image.text.clone());
-                    }
-                } else {
-                    quote.push(render_heading_or_block(tag, runs));
-                }
-                index += 1;
-            }
-            output.push(format!("<blockquote>{}</blockquote>", quote.join("\n")));
+        } else if *in_quote {
+            output.push(render_quote_blocks(blocks, &mut index));
         } else {
             output.push(render_heading_or_block(tag, runs));
             index += 1;
         }
     }
     output.join("\n")
+}
+
+fn render_quote_blocks(blocks: &[HtmlBlock], index: &mut usize) -> String {
+    let mut quote = Vec::new();
+    while *index < blocks.len() && blocks[*index].2 {
+        let (tag, runs, _) = &blocks[*index];
+        quote.push(if tag == "img" {
+            runs.first()
+                .map(|image| image.text.clone())
+                .unwrap_or_default()
+        } else {
+            render_heading_or_block(tag, runs)
+        });
+        *index += 1;
+    }
+    format!("<blockquote>{}</blockquote>", quote.join("\n"))
 }
 
 fn render_heading_or_block(tag: &str, runs: &[StyledRun]) -> String {
@@ -5364,10 +5467,11 @@ mod tests {
 
     #[test]
     fn russian_lexicon_classifies_only_confirmed_discretionary_hyphens() {
-        let dictionary = RUSSIAN_DICTIONARY.get_or_init(|| {
-            Dictionary::new(RUSSIAN_AFFIXES, RUSSIAN_WORDS)
-                .expect("bundled Russian Hunspell dictionary must parse")
-        });
+        let dictionary =
+            RUSSIAN_DICTIONARY.get_or_init(|| Dictionary::new(RUSSIAN_AFFIXES, RUSSIAN_WORDS).ok());
+        let Some(dictionary) = dictionary.as_ref() else {
+            panic!("bundled Russian Hunspell dictionary must parse");
+        };
         assert!(dictionary.check("пристрастились"));
         assert!(!dictionary.check("пристрасти-лись"));
         assert!(discretionary_line_hyphen("пристрасти-", "лись"));
