@@ -174,7 +174,7 @@ The system SHALL omit standalone numeric page labels that match each content pag
 - **THEN** the number is preserved
 
 ### Requirement: Join wrapped lines within paragraphs
-The system SHALL join line-wrapped text within a paragraph using spaces while preserving paragraph boundaries, including when a paragraph continues across adjacent PDF pages. A large vertical gap alone SHALL NOT split a sentence when the text and layout indicate that the next line continues it. The system SHALL treat an uppercase word or an opening quote as continuation evidence only when the preceding text is syntactically unfinished and the layout and styling are compatible; capitalization alone SHALL NOT establish a continuation. A recognized prose abbreviation at the end of a line SHALL be treated as continuation evidence when the following text and compatible layout and styling indicate that the same sentence continues. An ordinary sentence-ending period SHALL NOT by itself establish continuation.
+The system SHALL join line-wrapped text within a paragraph using spaces while preserving paragraph boundaries, including when a paragraph continues across adjacent PDF pages. A large vertical gap alone SHALL NOT split a sentence when the text and layout indicate that the next line continues it. The system SHALL treat an uppercase word or an opening quote as continuation evidence only when the preceding text is syntactically unfinished and the layout and styling are compatible; capitalization alone SHALL NOT establish a continuation. A recognized prose abbreviation at the end of a line SHALL be treated as continuation evidence when the following text and compatible layout and styling indicate that the same sentence continues. An em dash at the start of a new page SHALL be treated as continuation evidence only when preceding text is syntactically unfinished and layout and styling are compatible. An ordinary sentence-ending period SHALL NOT by itself establish continuation.
 
 #### Scenario: Prose wraps across extracted lines
 - **WHEN** a paragraph is extracted as multiple lines separated by line breaks
@@ -202,15 +202,15 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 
 #### Scenario: An uppercase word closes a quoted phrase across a page boundary
 - **WHEN** a page ends with `... «самое безопасное место для форсирования` and the next page begins `Мары» (спойлер — это участок на границе Кении и Танзании`, with compatible body-text styling and alignment
-- **THEN** the boundary is joined with a space and the quoted sentence remains in one paragraph in extracted text and published HTML
+- **THEN** the page boundary is joined with a space and the quoted sentence remains in one paragraph in extracted text and published HTML
 
 #### Scenario: An uppercase surname completes an unfinished phrase across a page boundary
 - **WHEN** a page ends with `... в интернете наш король контента — не ежегодные послания покойного` and the next page begins `Баффетта акционерам и не уроки китайского`, with compatible body-text styling and alignment
-- **THEN** the boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
+- **THEN** the page boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
 
 #### Scenario: An uppercase place name completes a modifier phrase across a page boundary
 - **WHEN** a page ends with `...что в упомянутом ув. Петром` and the next page begins `Риме. Речь, естественно, об Акта Диурна`, with compatible body-text styling and alignment
-- **THEN** the boundary is joined with a space so `...что в упомянутом ув. Петром Риме.` remains in one paragraph in extracted text and published HTML
+- **THEN** the page boundary is joined with a space so `...что в упомянутом ув. Петром Риме.` remains in one paragraph in extracted text and published HTML
 
 #### Scenario: An uppercase paragraph follows a completed sentence at a page boundary
 - **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an uppercase word, without other continuation evidence
@@ -268,6 +268,13 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 - **WHEN** a page ends with `потому что` and the next page begins with `любой вопрос есть вопрос добра и зла`, as in the supplied PDF, with layout indicating the same paragraph
 - **THEN** the extracted text and published HTML contain `потому что любой вопрос есть вопрос добра и зла` in one paragraph
 
+#### Scenario: An em dash continues unfinished prose across a page boundary
+- **WHEN** a page ends with `... Копить деньги и бриться` and the next page begins `— вещи в равной степени необходимые`, with compatible body-text styling and alignment
+- **THEN** the em dash and following text continue the same sentence in one paragraph in extracted text and published HTML, with a space before the em dash
+
+#### Scenario: An em dash begins a separate paragraph across a page boundary
+- **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an em dash, with layout indicating a paragraph break
+- **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML
 ### Requirement: Join parenthetical continuations across page boundaries
 The system SHALL keep a prose paragraph continuous across a PDF page boundary when the text continues an open parenthetical and the text and layout indicate that it continues the preceding paragraph, even when the continuation begins with an uppercase word.
 
