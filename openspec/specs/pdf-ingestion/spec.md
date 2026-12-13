@@ -372,7 +372,7 @@ Font size or spacing alone SHALL NOT cause ordinary prose to be classified as a 
 - **THEN** extracted text and published HTML keep the sentence continuous across the page boundary and preserve the source bold styling without introducing a paragraph break
 
 ### Requirement: Combine wrapped heading lines
-Visual continuation lines of one logical heading SHALL be combined with whitespace between words.
+Visual continuation lines of one logical heading SHALL be combined with whitespace between words, including when emphasis changes between adjacent lines, when typography and layout support treating them as one heading. The source emphasis SHALL remain represented within the combined heading.
 
 #### Scenario: Keep a wrapped document title as one heading
 - **WHEN** the document title wraps across multiple PDF lines but remains one logical title
@@ -381,6 +381,10 @@ Visual continuation lines of one logical heading SHALL be combined with whitespa
 #### Scenario: Keep a wrapped section headline as one heading
 - **WHEN** a top-level headline wraps across multiple PDF lines but remains one logical heading
 - **THEN** all heading text is rendered in one `<h3>` with spaces between the wrapped lines
+
+#### Scenario: Preserve a title that changes emphasis across wrapped lines
+- **WHEN** a title line is followed by a visually continuous title line that differs only in bold or italic emphasis, as in “Рухнувшие империи объясняют, зачем нужен” followed by bold “Трамп”
+- **THEN** the complete title is rendered as one `<h2>`, preserving the emphasis on “Трамп”, and the following lead remains a separate paragraph
 
 ### Requirement: Preserve bold and italic PDF styling
 The system SHALL represent bold text with `<strong>` and italic text with `<em>`, including both tags when a text run has both styles, while leaving normally styled text unwrapped. Adjacent text runs with the same style SHALL be merged into continuous semantic tags within a paragraph or heading, including when separated only by a whitespace run; spaces and actual block boundaries SHALL be preserved. For the literal investment disclaimer `**это не инвестиционные рекомендации**`, the marker characters SHALL remain visible inside its generated `<strong>` element.
