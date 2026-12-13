@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic, clippy::cognitive_complexity)]
+
 use kpapers_api::pdf_processing::extract_pdf;
 use pdf_oxide::PdfDocument;
 

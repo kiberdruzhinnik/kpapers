@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use kpapers_api::{pdf_processing, providers, proxy};
 use sha2::{Digest, Sha256};
 use std::{
@@ -126,15 +128,14 @@ async fn run(args: CliArgs) -> Result<bool, String> {
         if let Some(message) = file_failure_message(result) {
             failures += 1;
             eprintln!("{message}");
-        } else {
+        } else if let Some(output_name) = result.output_name.as_deref() {
             successes += 1;
-            println!(
-                "Wrote {} -> {}",
-                result.source_name,
-                result
-                    .output_name
-                    .as_deref()
-                    .expect("successful file has an output name")
+            println!("Wrote {} -> {output_name}", result.source_name);
+        } else {
+            failures += 1;
+            eprintln!(
+                "Failed {}: extraction produced no output filename",
+                result.source_name
             );
         }
     }

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use kpapers_api::pdf_processing::{ExtractedText, extract_pdf, remove_snmi_publication_timestamp};
 
 struct Example {

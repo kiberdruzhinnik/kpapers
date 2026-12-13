@@ -321,7 +321,7 @@ pub async fn extract_document(
             _ => unreachable!(),
         }}?;
         let mut extracted = crate::pdf_processing::extract_pdf(&bytes, maximum)
-            .map_err(|error| format!("PDF extraction failed: {}", safe_error_text(&error.to_string())))?;
+            .map_err(|error| format!("PDF extraction failed: {}", safe_error_text(&error)))?;
         crate::pdf_processing::repair_sponsr_title_from_filename(&row.3, &mut extracted);
         crate::pdf_processing::remove_snmi_publication_timestamp(&row.3, &mut extracted);
         extracted.html = crate::pdf_processing::normalize_article_heading_html(&extracted.html, &row.3);

@@ -1,3 +1,13 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::too_many_lines
+    )
+)]
+
 use axum::{
     Extension, Json, Router, middleware,
     routing::{delete, get, post, put},
@@ -92,7 +102,26 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn app(pool: sqlx::SqlitePool, auth: auth::AuthConfig) -> Router {
-    let management = Router::new()
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/api/login", post(auth::login))
+        .route("/api/management/login", post(auth::login))
+        .route("/feeds/{feed_id}", get(rss::render))
+        .route("/documents/{document_id}/download", get(rss::download))
+        .merge(management_routes())
+        .layer(Extension(auth))
+        .layer(middleware::from_fn(logging::request_log))
+        .with_state(pool)
+}
+
+fn management_routes() -> Router<sqlx::SqlitePool> {
+    management_search_routes()
+        .merge(management_feed_routes())
+        .route_layer(middleware::from_fn(auth::require_session))
+}
+
+fn management_search_routes() -> Router<sqlx::SqlitePool> {
+    Router::new()
         .route(
             "/api/management/session",
             get(management_session).delete(auth::logout),
@@ -122,6 +151,10 @@ fn app(pool: sqlx::SqlitePool, auth: auth::AuthConfig) -> Router {
             "/api/management/settings/forum-discovery",
             get(forum_search::get_settings).put(forum_search::set_settings),
         )
+}
+
+fn management_feed_routes() -> Router<sqlx::SqlitePool> {
+    Router::new()
         .route(
             "/api/management/settings/proxy",
             get(proxy_settings::get_global)
@@ -188,6 +221,11 @@ fn app(pool: sqlx::SqlitePool, auth: auth::AuthConfig) -> Router {
             "/api/management/feeds/{feed_id}/years/{year}/export",
             get(export::export_year),
         )
+        .merge(management_month_routes())
+}
+
+fn management_month_routes() -> Router<sqlx::SqlitePool> {
+    Router::new()
         .route(
             "/api/management/feeds/{feed_id}/years/{year}/months",
             get(feed_api::list_months),
@@ -236,17 +274,6 @@ fn app(pool: sqlx::SqlitePool, auth: auth::AuthConfig) -> Router {
             "/api/management/documents/{document_id}/source",
             get(rss::review_download),
         )
-        .route_layer(middleware::from_fn(auth::require_session));
-    Router::new()
-        .route("/healthz", get(health))
-        .route("/api/login", post(auth::login))
-        .route("/api/management/login", post(auth::login))
-        .route("/feeds/{feed_id}", get(rss::render))
-        .route("/documents/{document_id}/download", get(rss::download))
-        .merge(management)
-        .layer(Extension(auth))
-        .layer(middleware::from_fn(logging::request_log))
-        .with_state(pool)
 }
 
 async fn health() -> Json<HealthResponse> {

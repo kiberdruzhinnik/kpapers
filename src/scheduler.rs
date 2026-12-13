@@ -31,7 +31,20 @@ pub async fn run(pool: SqlitePool) {
 }
 
 async fn run_tick(pool: &SqlitePool) {
-    if let Err(error) = schedule_due(pool).await {
+    log_schedule_result(schedule_due(pool).await);
+    process_pending_jobs(pool).await;
+    if let Err(error) = crate::forum_search::run_due_discovery(pool).await {
+        tracing::error!(
+            event = "scheduler_forum_discovery_failed",
+            operation = "schedule_forum_discovery",
+            error = %error,
+            "forum discovery scheduling failed"
+        );
+    }
+}
+
+fn log_schedule_result(result: Result<(), sqlx::Error>) {
+    if let Err(error) = result {
         tracing::error!(
             event = "scheduler_enqueue_failed",
             operation = "enqueue_due_refreshes",
@@ -39,6 +52,9 @@ async fn run_tick(pool: &SqlitePool) {
             "scheduler enqueue failed"
         );
     }
+}
+
+async fn process_pending_jobs(pool: &SqlitePool) {
     loop {
         match process_one(pool).await {
             Ok(true) => continue,
@@ -53,14 +69,6 @@ async fn run_tick(pool: &SqlitePool) {
                 break;
             }
         }
-    }
-    if let Err(error) = crate::forum_search::run_due_discovery(pool).await {
-        tracing::error!(
-            event = "scheduler_forum_discovery_failed",
-            operation = "schedule_forum_discovery",
-            error = %error,
-            "forum discovery scheduling failed"
-        );
     }
 }
 

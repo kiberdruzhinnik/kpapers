@@ -14,6 +14,7 @@ edition = "2021"
 rust-version = "1.88"
 name = "pdf_oxide"
 version = "0.3.78"
+
 authors = ["Yury Fedoseev <yfedoseev@gmail.com>"]
 build = false
 include = [
@@ -60,6 +61,13 @@ features = [
 rustdoc-args = [
     "--cfg",
     "docsrs",
+]
+
+[package.metadata.cargo-machete]
+ignored = [
+    "crc32fast", "criterion", "jpeg-encoder", "linfa", "linfa-clustering",
+    "getrandom_02", "md-5", "pdfium-render", "pkcs8", "spki", "tempfile",
+    "wasm-bindgen-test", "web-sys",
 ]
 
 [package.metadata.maturin]
@@ -238,51 +246,6 @@ path = "src/bin/validate_dataset.rs"
 [[bin]]
 name = "validate_structured"
 path = "src/bin/validate_structured.rs"
-
-[[bench]]
-name = "cjk_benchmarks"
-path = "benches/cjk_benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "complex_script_benchmarks"
-path = "benches/complex_script_benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "full_pipeline_benchmarks"
-path = "benches/full_pipeline_benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "ligature_benchmarks"
-path = "benches/ligature_benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "pdf_extraction_performance"
-path = "benches/pdf_extraction_performance.rs"
-harness = false
-
-[[bench]]
-name = "rtl_benchmarks"
-path = "benches/rtl_benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "script_detection_benchmarks"
-path = "benches/script_detection_benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "streaming_table_scaling"
-path = "benches/streaming_table_scaling.rs"
-harness = false
-
-[[bench]]
-name = "word_boundary_benchmarks"
-path = "benches/word_boundary_benchmarks.rs"
-harness = false
 
 [dependencies.aes]
 version = "0.9"

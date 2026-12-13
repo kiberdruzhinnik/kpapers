@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use kpapers_api::pdf_processing::extract_pdf;
 
 fn assert_trailing_navigation_is_removed(

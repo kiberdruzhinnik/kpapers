@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use kpapers_api::pdf_processing::{extract_pdf, repair_sponsr_title_from_filename};
 use pdf_oxide::PdfDocument;
 
