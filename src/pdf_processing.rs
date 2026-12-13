@@ -2204,6 +2204,9 @@ fn page_boundary_continues_with_position(
     let Some(first_char) = next_text.trim_start().chars().next() else {
         return false;
     };
+    // A leading em dash can continue unfinished prose across a page break
+    // (for example, an inserted parenthetical or explanatory phrase).
+    let em_dash_continuation = first_char == '—';
     let continuation_char = if first_char == '(' {
         next_text
             .trim_start()
@@ -2228,6 +2231,7 @@ fn page_boundary_continues_with_position(
     if (!lowercase_continuation
         && !uppercase_continuation
         && !abbreviation_continuation
+        && !em_dash_continuation
         && !quoted_continuation
         && !quoted_uppercase_continuation
         && !hyphenated_continuation)
@@ -5587,6 +5591,20 @@ mod tests {
     }
 
     #[test]
+    fn joins_em_dash_continuation_across_pages_in_text_and_html() {
+        let pages = vec![
+            vec![supplied_pdf_body_line("Копить деньги и бриться")],
+            vec![supplied_pdf_body_line(
+                "— вещи в равной степени необходимые",
+            )],
+        ];
+        let expected = "Копить деньги и бриться — вещи в равной степени необходимые";
+
+        assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+        assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+    }
+
+    #[test]
     fn joins_recognized_abbreviation_continuations_across_pages() {
         let cases = [
             (
@@ -5909,6 +5927,25 @@ mod tests {
         assert_eq!(
             lines_to_html(&pages),
             "<p>Предыдущий абзац полностью завершен.</p>\n<p>«Это новая тема.»</p>"
+        );
+    }
+
+    #[test]
+    fn preserves_page_boundary_before_em_dash_paragraph_after_completed_sentence() {
+        let pages = vec![
+            vec![supplied_pdf_body_line(
+                "Предыдущий абзац полностью завершён.",
+            )],
+            vec![supplied_pdf_body_line("— Это новая мысль.")],
+        ];
+
+        assert_eq!(
+            normalize_text(&pages_to_text(&pages)),
+            "Предыдущий абзац полностью завершён.\n\n— Это новая мысль."
+        );
+        assert_eq!(
+            lines_to_html(&pages),
+            "<p>Предыдущий абзац полностью завершён.</p>\n<p>— Это новая мысль.</p>"
         );
     }
 
