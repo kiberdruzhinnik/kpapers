@@ -174,7 +174,7 @@ The system SHALL omit standalone numeric page labels that match each content pag
 - **THEN** the number is preserved
 
 ### Requirement: Join wrapped lines within paragraphs
-The system SHALL join line-wrapped text within a paragraph using spaces while preserving paragraph boundaries, including when a paragraph continues across adjacent PDF pages. A large vertical gap alone SHALL NOT split a sentence when the text and layout indicate that the next line continues it. The system SHALL treat an uppercase word or an opening quote as continuation evidence only when the preceding text is syntactically unfinished and the layout and styling are compatible; capitalization alone SHALL NOT establish a continuation. A recognized prose abbreviation at the end of a line SHALL be treated as continuation evidence when the following text and compatible layout and styling indicate that the same sentence continues. An em dash at the start of a new page SHALL be treated as continuation evidence only when preceding text is syntactically unfinished and layout and styling are compatible. An ordinary sentence-ending period SHALL NOT by itself establish continuation.
+The system SHALL join line-wrapped text within a paragraph using spaces while preserving paragraph boundaries, including when a paragraph continues across adjacent PDF pages. A large vertical gap alone SHALL NOT split a sentence when the text and layout indicate that the next line continues it. The system SHALL treat an uppercase word or an opening quote as continuation evidence only when the preceding text is syntactically unfinished and the layout and styling are compatible; capitalization alone SHALL NOT establish a continuation. A sequence of capitalized name parts spanning a page boundary SHALL count as continuation evidence when the surrounding text forms an unfinished phrase and the layout and styling are compatible. A recognized prose abbreviation at the end of a line SHALL be treated as continuation evidence when the following text and compatible layout and styling indicate that the same sentence continues. An em dash at the start of a new page SHALL be treated as continuation evidence only when preceding text is syntactically unfinished and layout and styling are compatible. An ordinary sentence-ending period SHALL NOT by itself establish continuation.
 
 #### Scenario: Prose wraps across extracted lines
 - **WHEN** a paragraph is extracted as multiple lines separated by line breaks
@@ -211,6 +211,11 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 #### Scenario: An uppercase place name completes a modifier phrase across a page boundary
 - **WHEN** a page ends with `...что в упомянутом ув. Петром` and the next page begins `Риме. Речь, естественно, об Акта Диурна`, with compatible body-text styling and alignment
 - **THEN** the page boundary is joined with a space so `...что в упомянутом ув. Петром Риме.` remains in one paragraph in extracted text and published HTML
+
+
+#### Scenario: A multi-part proper name continues across a page boundary
+- **WHEN** a page ends with `... Гай Юлий Цезарь` and the next begins `Август Германик пришёл к власти`, with compatible body-text styling and alignment
+- **THEN** the boundary is joined with a space and the sentence remains in one paragraph in extracted text and published HTML
 
 #### Scenario: An uppercase paragraph follows a completed sentence at a page boundary
 - **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an uppercase word, without other continuation evidence
