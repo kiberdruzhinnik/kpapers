@@ -20,7 +20,7 @@ pub struct ExtractedText {
     pub page_count: usize,
 }
 
-const EXTRACTION_PIPELINE_REVISION: u32 = 53;
+const EXTRACTION_PIPELINE_REVISION: u32 = 54;
 const PROSE_ABBREVIATIONS: &[&str] = &["ув.", "т. д.", "т. п.", "т. е."];
 const MAX_PDF_IMAGE_COUNT: usize = 100;
 const MAX_PDF_IMAGE_DIMENSION: u32 = 20_000;
@@ -2175,6 +2175,37 @@ fn ends_with_honorific_modifier_phrase(text: &str) -> bool {
         && (name.ends_with("ом") || name.ends_with("ем"))
 }
 
+fn is_capitalized_name_part(token: &str) -> bool {
+    let token = token.trim_matches(|character: char| {
+        !character.is_alphabetic() && !matches!(character, '-' | '\'' | '’')
+    });
+    let mut characters = token.chars();
+    characters.next().is_some_and(char::is_uppercase)
+        && characters.any(char::is_lowercase)
+        && characters
+            .all(|character| character.is_alphabetic() || matches!(character, '-' | '\'' | '’'))
+}
+
+fn capitalized_name_parts_at_end(text: &str) -> usize {
+    text.split_whitespace()
+        .rev()
+        .take_while(|word| is_capitalized_name_part(word))
+        .count()
+}
+
+fn capitalized_name_parts_at_start(text: &str) -> usize {
+    text.split_whitespace()
+        .take_while(|word| is_capitalized_name_part(word))
+        .count()
+}
+
+fn proper_name_continues_across_page(previous: &str, next: &str) -> bool {
+    let trailing_name_parts = capitalized_name_parts_at_end(previous);
+    let leading_name_parts = capitalized_name_parts_at_start(next);
+
+    trailing_name_parts > 0 && leading_name_parts > 0
+}
+
 fn page_boundary_continues(previous: &StyledLine, next: &StyledLine, body_size: f32) -> bool {
     page_boundary_continues_with_position(previous, next, body_size, true)
 }
@@ -2221,13 +2252,15 @@ fn page_boundary_continues_with_position(
     let quoted_continuation = opening_quote_continues_unfinished_text(&previous_text, &next_text);
     let quoted_uppercase_continuation =
         opening_quote_uppercase_continues_unfinished_text(&previous_text, &next_text);
+    let proper_name_continuation = proper_name_continues_across_page(&previous_text, &next_text);
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
             || has_unclosed_guillemet(&previous_text)
             || previous_end.to_lowercase().ends_with("группы")
             || previous_end.to_lowercase().ends_with("бояться")
             || ends_with_genitive_modifier(previous_end)
-            || ends_with_honorific_modifier_phrase(previous_end));
+            || ends_with_honorific_modifier_phrase(previous_end)
+            || proper_name_continuation);
     if (!lowercase_continuation
         && !uppercase_continuation
         && !abbreviation_continuation
@@ -4662,7 +4695,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v53:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v54:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v53:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v46:pdf_oxide:{source}"));
@@ -5853,6 +5887,71 @@ mod tests {
             assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
             assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
         }
+    }
+
+    #[test]
+    fn joins_multi_part_proper_names_across_page_boundaries() {
+        let cases = [
+            (
+                "Как мы знаем из фильма, Гай Юлий Цезарь",
+                "Август Германик пришёл к власти.",
+            ),
+            (
+                "В музыке особенно известен Иоганн Себастьян",
+                "Бах, родившийся в Германии.",
+            ),
+            (
+                "Работы французского художника Пьер",
+                "Огюст Ренуар выставлялись во многих музеях.",
+            ),
+            ("В русской литературе известен поэт Александр", "Пушкин."),
+        ];
+
+        for (first, second) in cases {
+            let pages = vec![
+                vec![supplied_pdf_body_line(first)],
+                vec![supplied_pdf_body_line(second)],
+            ];
+            let expected = format!("{first} {second}");
+
+            assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+            assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+        }
+    }
+
+    #[test]
+    fn keeps_page_boundary_when_capitalized_words_do_not_form_name_sequence() {
+        let cases = [(
+            "Предыдущий абзац завершил Гай Юлий Цезарь.",
+            "Август Германик пришёл к власти.",
+        )];
+
+        for (first, second) in cases {
+            let pages = vec![
+                vec![supplied_pdf_body_line(first)],
+                vec![supplied_pdf_body_line(second)],
+            ];
+            let expected = format!("{first}\n\n{second}");
+
+            assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+            assert_eq!(
+                lines_to_html(&pages),
+                format!("<p>{first}</p>\n<p>{second}</p>")
+            );
+        }
+
+        let previous = supplied_pdf_body_line("Предыдущий рассказчик упомянул Пушкин");
+        let mut next = supplied_pdf_body_line("Но началась новая тема.");
+        next.left += next.size;
+        let pages = vec![vec![previous], vec![next]];
+        assert_eq!(
+            normalize_text(&pages_to_text(&pages)),
+            "Предыдущий рассказчик упомянул Пушкин\n\nНо началась новая тема."
+        );
+        assert_eq!(
+            lines_to_html(&pages),
+            "<p>Предыдущий рассказчик упомянул Пушкин</p>\n<p>Но началась новая тема.</p>"
+        );
     }
 
     #[test]
