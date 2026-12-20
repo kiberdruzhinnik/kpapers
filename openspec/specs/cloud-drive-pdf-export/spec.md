@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lets a user export readable Markdown from PDFs stored directly in a supported public Mail Cloud or Yandex Disk folder, without operating the web application.
+Lets a user export readable Markdown from PDFs in a supported public Mail Cloud or Yandex Disk folder, shared as a specific provider PDF file link, or provided as a local PDF file, without operating the web application.
 
 ## Requirements
 

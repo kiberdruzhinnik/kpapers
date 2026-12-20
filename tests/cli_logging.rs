@@ -127,3 +127,36 @@ fn failing_hash_password_exits_nonzero_with_a_diagnostic() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn extractor_exports_one_provider_fixture_to_the_exact_file() {
+    let root = std::env::temp_dir().join(format!("kpapers-extract-{}", uuid::Uuid::new_v4()));
+    let folder = root.join("fixtures/folder");
+    fs::create_dir_all(&folder).expect("create fixture folder");
+    let pdf = include_bytes!("../fuzz/corpus/pdf_bytes/article-alpha.pdf");
+    fs::write(folder.join("article alpha.pdf"), pdf).expect("write matching fixture");
+    fs::write(folder.join("other.pdf"), pdf).expect("write another PDF in the same folder");
+    let destination = root.join("output/nested/requested.md");
+    let result = Command::new(env!("CARGO_BIN_EXE_kpapers-extract"))
+        .env("E2E_FIXTURE_MODE", "true")
+        .env("E2E_FIXTURE_DIR", root.join("fixtures"))
+        .env_remove("KPAPERS_PROXY_URL")
+        .env_remove("MAX_PDF_BYTES")
+        .arg("fixture://folder/article%20alpha.pdf")
+        .arg(&destination)
+        .output()
+        .expect("run extractor");
+
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        fs::read_to_string(&destination)
+            .unwrap()
+            .contains("Fixture article alpha")
+    );
+    assert_eq!(
+        fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+        1
+    );
+    assert_eq!(fs::read_dir(root.join("output")).unwrap().count(), 1);
+    fs::remove_dir_all(root).expect("remove fixture files");
+}

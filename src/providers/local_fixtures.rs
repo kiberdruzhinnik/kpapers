@@ -105,3 +105,28 @@ pub async fn download(file: &RemotePdf, maximum: u64) -> Result<Vec<u8>, String>
     }
     Ok(bytes)
 }
+
+pub(super) async fn resolve_extractor_source(
+    source_url: &str,
+) -> Result<super::ResolvedProviderSource, String> {
+    let (base, filename) = source_url.rsplit_once('/').ok_or("invalid fixture URL")?;
+    let folder_url = format!("{base}/");
+    let mut files = list_root_pdfs(&folder_url).await?;
+    let kind = if filename.is_empty() {
+        super::SourceKind::Folder
+    } else {
+        let filename = percent_encoding::percent_decode_str(filename)
+            .decode_utf8()
+            .map_err(|_| "invalid fixture filename")?;
+        files.retain(|file| file.filename == filename);
+        if files.len() != 1 {
+            return Err("fixture URL does not name a PDF in the folder".into());
+        }
+        super::SourceKind::SinglePdf
+    };
+    Ok(super::ResolvedProviderSource {
+        provider: "fixture",
+        kind,
+        files,
+    })
+}
