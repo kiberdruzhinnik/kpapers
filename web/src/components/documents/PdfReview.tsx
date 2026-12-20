@@ -75,7 +75,9 @@ export function PdfReview({ feeds, initialSelection, initialQueueMode, onInvalid
     api.months(feedId, year).then((items) => {
       if (!mounted) return
       if (initialSelection?.feedId === feedId && initialSelection.year === year && initialSelection.monthId !== undefined && !items.some((item) => item.id === initialSelection.monthId)) {
-        toast.error("The requested review month is no longer available.")
+        toast.error("The requested review month is no longer available.", {
+          id: `missing-review-month:${feedId}:${year}:${initialSelection.monthId}`,
+        })
         setMonths(items)
         setMonthId("")
         setHierarchyLoading(false)

@@ -16,6 +16,19 @@ pub struct RemotePdf {
     pub public_url: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    Folder,
+    SinglePdf,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResolvedProviderSource {
+    pub provider: &'static str,
+    pub kind: SourceKind,
+    pub files: Vec<RemotePdf>,
+}
+
 const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 
 pub async fn download_from_url(
@@ -293,6 +306,42 @@ pub fn validate_source_url(raw: &str) -> Result<&'static str, &'static str> {
     }
 }
 
+fn validate_extractor_url(raw: &str, host: &str) -> Result<(), &'static str> {
+    let (scheme, rest) = raw.split_once("://").ok_or("invalid provider URL")?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, suffix) = rest.split_at(authority_end);
+    let path = suffix.split(['?', '#']).next().unwrap_or_default();
+    if !scheme.eq_ignore_ascii_case("https")
+        || !authority.eq_ignore_ascii_case(host)
+        || path.contains('\\')
+        || raw.chars().any(char::is_control)
+        || path.split('/').any(|segment| {
+            let decoded = percent_encoding::percent_decode_str(segment).decode_utf8_lossy();
+            matches!(decoded.as_ref(), "." | "..")
+        })
+    {
+        return Err("invalid provider URL authority or path");
+    }
+    Ok(())
+}
+
+pub async fn resolve_extractor_source(
+    source_url: &str,
+    proxy: &EffectiveProxy,
+) -> Result<ResolvedProviderSource, Box<dyn std::error::Error + Send + Sync>> {
+    if source_url.starts_with("fixture:") {
+        return local_fixtures::resolve_extractor_source(source_url)
+            .await
+            .map_err(Into::into);
+    }
+    let parsed = url::Url::parse(source_url)?;
+    match parsed.host_str() {
+        Some("cloud.mail.ru") => mail_cloud::resolve_source(source_url, proxy).await,
+        Some("disk.yandex.ru") => yandex_disk::resolve_source(source_url, proxy).await,
+        _ => Err("unsupported provider URL".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,14 +497,27 @@ mod tests {
             "http://disk.yandex.ru/d/token",
             "https://user@disk.yandex.ru/d/token",
             "https://disk.yandex.ru:444/d/token",
+            "https://disk.yandex.ru/d/token?path=/article.pdf",
             "https://evil.example/d/token",
             "https://disk.yandex.ru/d/",
             "https://cloud.mail.ru/public/owner",
+            "https://cloud.mail.ru/public/owner/token/article.pdf",
             "https://cloud.mail.ru/public/owner/token?download=1",
             "https://cloud.mail.ru/public/owner/token#fragment",
         ] {
             assert!(validate_source_url(input).is_err(), "accepted {input}");
         }
+    }
+
+    #[tokio::test]
+    async fn extractor_resolution_rejects_unsupported_provider_hosts() {
+        let error = resolve_extractor_source(
+            "https://example.com/public/article.pdf",
+            &EffectiveProxy::Direct,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "unsupported provider URL");
     }
 
     #[test]
