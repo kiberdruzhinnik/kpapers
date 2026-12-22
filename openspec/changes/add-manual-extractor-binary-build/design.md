@@ -14,6 +14,7 @@ See proposal.md for motivation. The extractor is the `kpapers-extract` binary in
 - Bundling or fetching `poppler` (cost and GPL redistribution concerns were weighed and deferred).
 - Creating GitHub Releases, checksums, signing, archives with installers, or arm64 builds for Linux/Windows or amd64 for macOS.
 - Cross-compilation or changes to the amd64-only container policy.
+- Statically linking the Windows C runtime or adding a smoke-test step to the workflow.
 
 ## Decisions
 
@@ -29,6 +30,8 @@ See proposal.md for motivation. The extractor is the `kpapers-extract` binary in
 
 - [Dependencies may not build on Windows or macOS (`libcaesium`, `pdf_oxide`, `jpeg2000` feature)] → Treat the first dispatch as the verification; fix per platform in a follow-up. `fail-fast: false` isolates failures.
 - [Binaries without `pdftoppm` silently omit vector regions, producing output that differs from the container] → State this in the CLI guide and spec.
+- [The Windows binary links the C runtime dynamically; a host without the Visual C++ Redistributable cannot start it (`VCRUNTIME140.dll` missing, exit `0xC0000135`), as observed on a clean Windows machine] → Document the prerequisite in the CLI guide. Static linking (`-C target-feature=+crt-static`) would remove it but is deferred as a non-goal here.
+- [The pdftoppm-installed rendering path is not exercised by the build workflow or the manual check] → Accepted; the path is existing application behavior, covered by `tests/pdf_image_examples.rs`.
 - [Artifacts are unsigned and expire] → Acceptable for a manual convenience build; releases and signing are non-goals.
 - [Reintroducing a multi-platform matrix the team previously dropped for images] → Scope is limited to an opt-in workflow with no release commitment.
 
