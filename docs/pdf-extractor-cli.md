@@ -23,6 +23,23 @@ Direct provider links are resolved through the provider APIs before downloading.
 
 String inputs that begin with a URL scheme (`scheme://`) are interpreted as provider links; other strings are treated as local filesystem paths.
 
+## Download a prebuilt binary
+
+Maintainers can build standalone binaries by manually running the **Build extractor binaries** GitHub Actions workflow (`.github/workflows/build-extractor-binaries.yml`) from the Actions tab. The workflow never runs automatically and does not create a GitHub Release. Each run attaches one artifact per platform: `kpapers-extract-linux-amd64` (linux amd64), `kpapers-extract-windows-amd64` (windows amd64, containing `kpapers-extract.exe`), and `kpapers-extract-macos-arm64` (macos arm64). Download the artifact, unzip it, and run the binary with the same arguments as the Docker image:
+
+```sh
+# macOS/Linux: make it executable, then run a local PDF
+chmod +x kpapers-extract
+./kpapers-extract ./downloads/article.pdf ./extracted/article.md
+```
+
+```powershell
+# Windows PowerShell
+.\kpapers-extract.exe .\downloads\article.pdf .\extracted\article.md
+```
+
+The binaries do not bundle `poppler`. If `pdftoppm` is on `PATH`, vector-graphic regions are rendered as in the container image; without it, extraction still writes Markdown but skips those rendered regions. Install `poppler-utils` (Linux, or `brew install poppler` on macOS) and add it to `PATH` to get the full output.
+
 ## Run from a Rust checkout
 
 From the repository root, pass a source followed by the output path:

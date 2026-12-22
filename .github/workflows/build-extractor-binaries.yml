@@ -1,0 +1,52 @@
+name: Build extractor binaries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build extractor (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            os: ubuntu-latest
+            binary: kpapers-extract
+          - target: windows-amd64
+            os: windows-latest
+            binary: kpapers-extract.exe
+          - target: macos-arm64
+            os: macos-latest
+            binary: kpapers-extract
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Build extractor binary
+        run: cargo build --release --locked --bin kpapers-extract
+
+      - name: Upload extractor binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: kpapers-extract-${{ matrix.target }}
+          path: target/release/${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 14
