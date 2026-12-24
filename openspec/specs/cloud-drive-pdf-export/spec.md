@@ -175,17 +175,17 @@ The project SHALL provide a GitHub Actions workflow that builds the `kpapers-ext
 - **WHEN** the build for one platform fails
 - **THEN** the remaining platforms still build and upload their artifacts
 
-### Requirement: Run standalone extractor binaries without poppler
-Standalone extractor binaries SHALL NOT bundle `poppler`. When `pdftoppm` is not available on `PATH`, the binary SHALL still extract Markdown from PDFs and SHALL skip only the rendering of vector-graphic regions.
+### Requirement: Render vector-graphic regions in-process
+The extractor SHALL rasterize vector-graphic regions with the PDF renderer compiled into the binary. It SHALL NOT require an external rasterizer on `PATH`, and it SHALL render these regions on every supported platform rather than skipping them when a rendering tool is absent.
 
-#### Scenario: Extract without pdftoppm installed
-- **WHEN** a user runs a standalone binary on a host without `pdftoppm` and passes a supported source and output path
-- **THEN** extraction completes and Markdown is written, without rendered vector-graphic regions
+#### Scenario: Extract on a host with no rendering tools
+- **WHEN** a user runs a standalone binary on a host where no external PDF rasterizer is installed and passes a supported source and output path
+- **THEN** extraction completes and Markdown is written with vector-graphic regions rendered
 
-#### Scenario: Extract with pdftoppm installed
-- **WHEN** a user runs a standalone binary on a host where `pdftoppm` is on `PATH`
-- **THEN** vector-graphic regions are rendered as they are in the container image
+#### Scenario: Vector rendering matches across distributions
+- **WHEN** the same PDF is extracted by the container image and by a standalone binary
+- **THEN** vector-graphic regions are rendered by the same embedded renderer in both cases
 
-#### Scenario: Document the optional dependency
+#### Scenario: Document the rendering behavior
 - **WHEN** a user reads the extractor CLI guide
-- **THEN** it states that the binaries are built manually, are not bundled with `poppler`, and skip vector regions without `pdftoppm`
+- **THEN** it states that vector-graphic regions are rendered in-process and lists no external rasterizer prerequisite
