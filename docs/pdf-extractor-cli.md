@@ -38,9 +38,9 @@ chmod +x kpapers-extract
 .\kpapers-extract.exe .\downloads\article.pdf .\extracted\article.md
 ```
 
-The Windows binary requires the Microsoft Visual C++ Redistributable (x64). Without it, `kpapers-extract.exe` exits immediately with a missing `VCRUNTIME140.dll` error (`0xC0000135`); install the latest "Microsoft Visual C++ Redistributable" from Microsoft and run it again.
+The Windows binary links the C runtime statically, so it runs without the Microsoft Visual C++ Redistributable. Linux builds link the C library statically as well; the binaries are larger than dynamically linked builds because they include libc and the bundled fallback fonts. macOS builds use the system libraries.
 
-The binaries do not bundle `poppler`. If `pdftoppm` is on `PATH`, vector-graphic regions are rendered as in the container image; without it, extraction still writes Markdown but skips those rendered regions. Install `poppler-utils` (Linux, or `brew install poppler` on macOS) and add it to `PATH` to get the full output.
+Vector-graphic regions are rendered in-process by the bundled `pdf_oxide` renderer, so no external PDF renderer (`poppler`/`pdftoppm`) is required.
 
 ## Run from a Rust checkout
 

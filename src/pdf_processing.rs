@@ -5,11 +5,9 @@ use pdf_oxide::PdfDocument;
 use pdf_oxide::extractors::PdfImage;
 use pdf_oxide::geometry::Rect;
 use pdf_oxide::layout::TextLine;
+use pdf_oxide::rendering::{ImageFormat, RenderOptions, render_page_region};
 use spellbook::Dictionary;
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug)]
 pub struct ExtractedText {
@@ -31,7 +29,6 @@ const TRAILING_DISCLAIMER_SEARCH_PAGES: usize = 3;
 const LITERAL_MARKDOWN_DISCLAIMER: &str = "**это не инвестиционные рекомендации**";
 const INVESTMENT_DISCLAIMER_END: &str =
     "данный документ не является личной инвестиционной рекомендацией";
-static VECTOR_RENDER_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 static RUSSIAN_DICTIONARY: OnceLock<Option<Dictionary>> = OnceLock::new();
 
 const RUSSIAN_AFFIXES: &str = include_str!("../data/russian-hunspell/ru_RU.aff");
@@ -115,7 +112,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
     let mut page_images = Vec::with_capacity(page_count);
     let mut budget = ImageBudget::default();
     for page_index in 0..page_count {
-        let (lines, images) = extract_pdf_page(bytes, &document, page_index, &mut budget)?;
+        let (lines, images) = extract_pdf_page(&document, page_index, &mut budget)?;
         pages.push(lines);
         page_images.push(images);
     }
@@ -131,7 +128,6 @@ struct ImageBudget {
 }
 
 fn extract_pdf_page(
-    bytes: &[u8],
     document: &PdfDocument,
     page_index: usize,
     budget: &mut ImageBudget,
@@ -153,7 +149,7 @@ fn extract_pdf_page(
     }
     let mut images = extract_pdf_page_images(document, page_index, budget);
     if images.is_empty() {
-        images = extract_vector_page_images(bytes, document, page_index, &lines, budget);
+        images = extract_vector_page_images(document, page_index, &lines, budget);
     }
     Ok((lines, images))
 }
@@ -261,14 +257,13 @@ fn optimized_pdf_image(
 }
 
 fn extract_vector_page_images(
-    bytes: &[u8],
     document: &PdfDocument,
     page_index: usize,
     lines: &[StyledLine],
     budget: &mut ImageBudget,
 ) -> Vec<PositionedImage> {
     let mut positioned = Vec::new();
-    for (index, (bbox, image)) in extract_vector_figures(bytes, document, page_index, lines)
+    for (index, (bbox, image)) in extract_vector_figures(document, page_index, lines)
         .into_iter()
         .enumerate()
     {
@@ -475,7 +470,6 @@ fn optimize_decoded_image(decoded: DynamicImage) -> Result<(String, u32, u32), S
 }
 
 fn extract_vector_figures(
-    pdf_bytes: &[u8],
     document: &PdfDocument,
     page_index: usize,
     lines: &[StyledLine],
@@ -525,86 +519,59 @@ fn extract_vector_figures(
         let crop_right = (bbox.x + bbox.width + padding).min(media.2);
         let crop_top = (bbox.y + bbox.height + padding).min(media.3);
         let crop = (crop_x, crop_y, crop_right, crop_top);
-        if let Some(image) = render_pdf_region(pdf_bytes, page_index, media, crop) {
+        if let Some(image) = render_pdf_region(document, page_index, media, crop) {
             figures.push((bbox, image));
         }
     }
     figures
 }
 
+const VECTOR_RENDER_DPI: u32 = 150;
+const VECTOR_RENDER_MAX_PIXELS: u64 = 4_000_000;
+
 fn render_pdf_region(
-    pdf_bytes: &[u8],
+    document: &PdfDocument,
     page_index: usize,
     media: (f32, f32, f32, f32),
     crop: (f32, f32, f32, f32),
 ) -> Option<DynamicImage> {
-    const DPI: u32 = 150;
-    let scale = DPI as f32 / 72.0;
-    let page_width = media.2 - media.0;
-    let page_height = media.3 - media.1;
-    let output_pixels = (page_width * scale).ceil() * (page_height * scale).ceil();
-    if !output_pixels.is_finite() || output_pixels > 4_000_000.0 {
+    if !render_budget_allows_page(media) {
         return None;
     }
 
-    let id = VECTOR_RENDER_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-    let temporary_dir =
-        std::env::temp_dir().join(format!("kpapers-vector-{}-{id}", std::process::id()));
-    std::fs::create_dir(&temporary_dir).ok()?;
-    let output_prefix = temporary_dir.join("page");
-    let output_path = output_prefix.with_extension("png");
-    let page_number = (page_index + 1).to_string();
-    let dpi = DPI.to_string();
-    let child_result = Command::new("pdftoppm")
-        .args([
-            "-f",
-            &page_number,
-            "-l",
-            &page_number,
-            "-r",
-            &dpi,
-            "-png",
-            "-singlefile",
-            "-",
-        ])
-        .arg(&output_prefix)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child_result else {
-        let _ = std::fs::remove_dir_all(&temporary_dir);
+    let region = crop_region_pt(media, crop)?;
+    let mut options = RenderOptions::with_dpi(VECTOR_RENDER_DPI);
+    options.format = ImageFormat::Png;
+    options.max_output_pixels = VECTOR_RENDER_MAX_PIXELS;
+    options.render_annotations = false;
+    let Ok(rendered) = render_page_region(document, page_index, region, &options) else {
+        tracing::debug!(page = page_index + 1, "PDF vector figure rendering failed");
         return None;
     };
-    let write_result = child
-        .stdin
-        .take()
-        .ok_or(std::io::ErrorKind::BrokenPipe.into())
-        .and_then(|mut stdin| stdin.write_all(pdf_bytes));
-    if write_result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_dir_all(&temporary_dir);
-        return None;
-    }
-    if !child.wait().ok()?.success() {
-        let _ = std::fs::remove_dir_all(&temporary_dir);
-        return None;
-    }
-    let full_page = image::open(&output_path).ok();
-    let _ = std::fs::remove_dir_all(&temporary_dir);
-    let full_page = full_page?;
+    image::load_from_memory(&rendered.data).ok()
+}
 
-    let x = ((crop.0 - media.0) * scale).round().max(0.0) as u32;
-    let y = ((media.3 - crop.3) * scale).round().max(0.0) as u32;
-    let width = ((crop.2 - crop.0) * scale).round().max(1.0) as u32;
-    let height = ((crop.3 - crop.1) * scale).round().max(1.0) as u32;
-    if x >= full_page.width() || y >= full_page.height() {
+/// Keeps a full-page raster inside the image budget before the renderer allocates it.
+fn render_budget_allows_page(media: (f32, f32, f32, f32)) -> bool {
+    let scale = VECTOR_RENDER_DPI as f32 / 72.0;
+    let width = (media.2 - media.0) * scale;
+    let height = (media.3 - media.1) * scale;
+    let pixels = width.ceil() * height.ceil();
+    pixels.is_finite() && (0.0..=VECTOR_RENDER_MAX_PIXELS as f32).contains(&pixels)
+}
+
+/// Converts a `(left, bottom, right, top)` crop in PDF page points into the
+/// `(x, y, width, height)` rect the renderer expects, relative to the media box.
+fn crop_region_pt(
+    media: (f32, f32, f32, f32),
+    crop: (f32, f32, f32, f32),
+) -> Option<(f32, f32, f32, f32)> {
+    let width = crop.2 - crop.0;
+    let height = crop.3 - crop.1;
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return None;
     }
-    let width = width.min(full_page.width() - x);
-    let height = height.min(full_page.height() - y);
-    Some(full_page.crop_imm(x, y, width, height))
+    Some((crop.0 - media.0, crop.1 - media.1, width, height))
 }
 
 fn inline_jpeg_image_html(data_uri: &str, width: u32, height: u32) -> Option<String> {
@@ -3038,6 +3005,55 @@ mod tests {
     use spellbook::Dictionary;
 
     const AD: &str = "skladchik.ORG\nТы еще\nне в Клубе?\nЧто такое Клуб «Складчик»?";
+
+    #[test]
+    fn crop_region_maps_to_a_media_relative_rect() {
+        let media = (0.0, 0.0, 595.0, 842.0);
+        assert_eq!(
+            super::crop_region_pt(media, (10.0, 20.0, 110.0, 220.0)),
+            Some((10.0, 20.0, 100.0, 200.0))
+        );
+    }
+
+    #[test]
+    fn crop_region_subtracts_a_shifted_media_origin() {
+        let media = (18.0, 24.0, 577.0, 818.0);
+        assert_eq!(
+            super::crop_region_pt(media, (28.0, 44.0, 128.0, 244.0)),
+            Some((10.0, 20.0, 100.0, 200.0))
+        );
+    }
+
+    #[test]
+    fn crop_region_rejects_empty_inverted_or_non_finite_rects() {
+        let media = (0.0, 0.0, 595.0, 842.0);
+        assert_eq!(
+            super::crop_region_pt(media, (10.0, 20.0, 10.0, 220.0)),
+            None
+        );
+        assert_eq!(
+            super::crop_region_pt(media, (10.0, 220.0, 110.0, 20.0)),
+            None
+        );
+        assert_eq!(
+            super::crop_region_pt(media, (f32::NAN, 20.0, 110.0, 220.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn render_budget_rejects_oversized_and_non_finite_pages() {
+        assert!(super::render_budget_allows_page((0.0, 0.0, 595.0, 842.0)));
+        assert!(!super::render_budget_allows_page((
+            0.0, 0.0, 12_608.0, 16_806.0
+        )));
+        assert!(!super::render_budget_allows_page((
+            f32::NAN,
+            0.0,
+            595.0,
+            842.0
+        )));
+    }
 
     #[test]
     fn removes_only_a_leading_timestamp_from_snmi_named_pdfs() {

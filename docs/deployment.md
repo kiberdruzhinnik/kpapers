@@ -1,6 +1,6 @@
 # Deployment with Docker Compose
 
-The deployment runs one Rust API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. PDF text extraction runs in-process in the Rust API with `pdf_oxide`.
+The deployment runs one Rust API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. The API runtime image is `scratch`: it contains only a statically linked (`musl`, static-pie) `kpapers-api` binary, with no shell, package manager, C library, or PDF utilities. PDF text extraction and vector-region rendering run in-process in the Rust API with `pdf_oxide`.
 
 ## Configure and start
 
@@ -27,7 +27,7 @@ Generate the Argon2 hash without echoing the password in the terminal:
 
 ```sh
 read -r -s -p 'Operator password: ' operator_password; printf '\n'
-printf '%s\n' "$operator_password" | docker compose run --rm --no-deps -T -i api --hash-password
+printf '%s\n' "$operator_password" | docker compose run --rm --no-deps -T -i api /usr/local/bin/kpapers-api --hash-password
 unset operator_password
 ```
 
@@ -56,6 +56,10 @@ The script generates and prints a random operator password, binds the web servic
 ./scripts/quickstart-down.sh
 ```
 
+## Self-contained runtime image
+
+The API image contains only the static `kpapers-api` binary and the `/data` mount point. There is no shell, package manager, `/etc/passwd`, `/tmp`, or system timezone data, and TLS roots are embedded in the binary. SQLite stores everything under `/data`; do not mount only a single file path over `/data` unless you preserve directory ownership for UID:GID `568:568`. For diagnostics, use the `--healthcheck` subcommand, structured container logs, and `docker cp`/`kubectl debug` to inspect the container; interactive shell access is intentionally unavailable. Name resolution reads `/etc/resolv.conf` injected by the container runtime and does not load host NSS plugins.
+
 ## Optional fetch proxy
 
 Set `KPAPERS_PROXY_URL` in `.env` to route inherited feeds through a deployment-wide HTTP or SOCKS5 proxy, for example `KPAPERS_PROXY_URL=socks5://proxy.example:1080` or `KPAPERS_PROXY_URL=http://user:password@proxy.example:8080`. The application validates this value at startup and rejects unsupported schemes or malformed URLs without printing credentials. Omit it to use a direct connection when no GUI proxy is set.
@@ -64,7 +68,7 @@ Per-feed custom proxy settings take precedence, followed by the global GUI setti
 
 ## PDF text extraction
 
-The API extracts each PDF page with the default plain-text API in `pdf_oxide`. Extraction runs in-process, without OCR or an auxiliary worker. Scanned-only PDFs without an extractable text layer are reported as failures; the last successful cached content remains available.
+The API extracts each PDF page with the default plain-text API in `pdf_oxide`. Vector-graphic regions without an embedded image XObject are rasterized in-process by the bundled `pdf_oxide` renderer, so no `poppler`/`pdftoppm` binary or runtime package is installed. Extraction runs in-process, without OCR or an auxiliary worker. Scanned-only PDFs without an extractable text layer are reported as failures; the last successful cached content remains available.
 
 ## Backup
 

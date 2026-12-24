@@ -6,9 +6,9 @@ This document records the pull request check map, branch-protection migration, a
 
 | Trigger | Workflow | Jobs / suites | Behavior |
 | --- | --- | --- | --- |
-| Pull request to `main` | `ci.yml` | `Rust checks`, `Frontend lint and unit checks`, `Browser and RSS integration` | Jobs start independently. The integration job builds both production images and runs the browser and RSS suites. |
+| Pull request to `main` | `ci.yml` | `Rust checks`, `Frontend lint and unit checks`, `Browser and RSS integration` | Jobs start independently and install no system packages; PDF rendering is in-process. The integration job builds the production API, web, and extractor images, runs `scripts/check-static-binary.sh` on both extracted binaries, and runs the browser and RSS suites. |
 | Pull request to `main` | `code-quality.yml` | `ShellCheck scripts`, `Ruff Python checks`, `Semgrep Community Edition`, `Trivy dependency and configuration scan` | Coverage is unchanged; report artifacts are still uploaded. |
-| Pull request to `main` | `fuzz-smoke.yml` | `Parser and PDF fuzzing` | Smoke duration is 15 seconds per target; crash artifacts are uploaded on failure. |
+| Pull request to `main` | `fuzz-smoke.yml` | `Parser and PDF fuzzing` | Smoke duration is 15 seconds per target; crash artifacts are uploaded on failure. No PDF renderer package is installed. |
 | Weekly schedule and manual dispatch | `fuzz-smoke.yml` | `Parser and PDF fuzzing` | Extended duration is 1800 seconds by default; manual runs may set another duration. |
 | Push to `main` or `v*.*.*` tags | `publish-containers.yml` | `Build and publish api`, `Build and publish web` | Build, scan, and publish behavior is unchanged. |
 
@@ -26,7 +26,7 @@ Required status checks could not be read from this environment because GitHub CL
 
 ## Pull request orchestration
 
-Rust, frontend, and integration validation start at the same time. The integration job builds the API and web images with the production Dockerfiles, then runs `E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh`. This removes the image artifact upload, download, and `docker save`/`docker load` sequence; the local transfer cost was about 11 seconds plus artifact transfer for a 64 MB archive. The Playwright runner is still built inside the integration job.
+Rust, frontend, and integration validation start at the same time. The integration job builds the API, web, and extractor images with the production Dockerfiles, checks the API and extractor binaries with `scripts/check-static-binary.sh`, then runs `E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh`. This removes the image artifact upload, download, and `docker save`/`docker load` sequence; the local transfer cost was about 11 seconds plus artifact transfer for a 64 MB archive. The Playwright runner is still built inside the integration job.
 
 The previous PR commands map to the new jobs as follows. Each command still runs once, and any non-zero exit still fails the workflow.
 
@@ -42,9 +42,11 @@ Superseded pull request runs are canceled for the same pull request in `ci.yml`,
 
 ## Container build caching
 
-### API image
+### API and extractor images
 
-`Dockerfile.api` first copies `Cargo.toml` and `Cargo.lock`, builds a stub binary to compile dependencies, and then copies `src` and `migrations` for the real release build. A source-only change reuses the dependency layer. The build uses Cargo registry and Git cache mounts, and `--locked` keeps the committed lockfile authoritative. The final build touches the copied sources so Cargo cannot treat the stub binary as up-to-date when Docker preserves older source timestamps. The dependency layer is invalidated by `Cargo.toml`, `Cargo.lock`, the `rust:1-bookworm` image, and Dockerfile changes. Source and migration changes run the final release build against the cached dependency artifacts. Changing the pinned Rust image digest invalidates the builder stage, and a different `platforms` value uses a separate BuildKit platform and cache key.
+`Dockerfile.api` first copies `Cargo.toml`, `Cargo.lock`, `.cargo`, and `vendor/pdf_oxide`, builds a stub binary to compile dependencies, and then copies `src` and `migrations` for the real release build. A source-only change reuses the dependency layer. The builder installs `musl-tools`, adds the `x86_64-unknown-linux-musl` target, and builds with `--target x86_64-unknown-linux-musl`; `.cargo/config.toml` enables `+crt-static` and uses `musl-gcc` only for `cc`-built dependencies. The resulting binary is `static-pie` with no `NEEDED` entries, so the runtime stage is `FROM scratch` and copies only the binary (plus the owned `/data` directory). No runtime packages, shell, or `ca-certificates`/`poppler-utils` are installed. The build uses Cargo registry and Git cache mounts, and `--locked` keeps the committed lockfile authoritative. The final build touches the copied sources so Cargo cannot treat the stub binary as up-to-date when Docker preserves older source timestamps. The dependency layer is invalidated by `Cargo.toml`, `Cargo.lock`, `.cargo`, the `rust:1-bookworm` image, and Dockerfile changes. Source and migration changes run the final release build against the cached dependency artifacts. Changing the pinned Rust image digest invalidates the builder stage, and a different `platforms` value uses a separate BuildKit platform and cache key.
+
+`Dockerfile.extractor` follows the same musl builder and `scratch` runtime layout for the `kpapers-extract` binary, owning `/output` as `568:568`. Both images bundle no external PDF renderer because `pdf_oxide` renders vector regions in-process.
 
 Local measurement on 2026-11-12 with Docker 29.9.3 and BuildKit v0.34.2:
 
@@ -72,7 +74,7 @@ The integration job uses BuildKit's GitHub Actions cache with the same `api` and
 
 ### Rust cache
 
-`Swatinem/rust-cache` caches the stable `target` directory. Stable application and fuzz Clippy checks share that directory so compatible dependency artifacts are reused; nightly fuzz testing keeps the separate `fuzz/target` directory used by `fuzz-smoke.yml`. Warm local measurements were:
+`Swatinem/rust-cache` caches the stable `target` directory. The Rust and fuzz jobs need no `apt-get` step because PDF rendering no longer depends on `poppler-utils`. Stable application and fuzz Clippy checks share that directory so compatible dependency artifacts are reused; nightly fuzz testing keeps the separate `fuzz/target` directory used by `fuzz-smoke.yml`. Warm local measurements were:
 
 | Rust check | Separate targets | Shared target |
 | --- | --- | --- |
@@ -84,7 +86,7 @@ All locked checks and 63 Rust tests passed with the shared directory. These are 
 
 ### Image equivalence and publishing
 
-The integration job builds the same `Dockerfile.api` with the repository root context and the same `web/Dockerfile` with the `web` context that `publish-containers.yml` uses, both for `linux/amd64`. The browser and Miniflux suites consume those tagged `kpapers-api:e2e` and `kpapers-web:e2e` images through their isolated Compose projects. `publish-containers.yml` was not changed: it still builds each image, scans it with Trivy, and only publishes when the scan job succeeds.
+The integration job builds the same `Dockerfile.api` and `Dockerfile.extractor` with the repository root context and the same `web/Dockerfile` with the `web` context that `publish-containers.yml` uses, all for `linux/amd64`. The static binary check extracts `/usr/local/bin/kpapers-api` and `/usr/local/bin/kpapers-extract` from the loaded images and fails on any dynamic dependency or on a subprocess spawn in non-test `src/` code. The browser and Miniflux suites consume those tagged `kpapers-api:e2e` and `kpapers-web:e2e` images through their isolated Compose projects. `publish-containers.yml` was not changed: it still builds each image, scans it with Trivy, and only publishes when the scan job succeeds.
 
 ## Verification and evidence
 
