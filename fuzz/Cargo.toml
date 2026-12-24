@@ -25,7 +25,7 @@ ipnet = "2"
 libcaesium = { version = "0.21.2", default-features = false, features = ["jpg"] }
 libfuzzer-sys = "0.4"
 percent-encoding = "2"
-pdf_oxide = { version = "0.3.78", features = ["jpeg2000"] }
+pdf_oxide = { version = "0.3.78", features = ["jpeg2000", "rendering"] }
 
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

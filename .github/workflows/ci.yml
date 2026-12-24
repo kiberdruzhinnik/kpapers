@@ -20,11 +20,6 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install PDF renderer
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils
-
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -93,6 +88,27 @@ jobs:
           tags: kpapers-web:e2e
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web,ignore-error=true
+
+      - name: Build production extractor image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.extractor
+          platforms: linux/amd64
+          load: true
+          tags: kpapers-extractor:e2e
+          cache-from: type=gha,scope=extractor
+          cache-to: type=gha,mode=max,scope=extractor,ignore-error=true
+
+      - name: Check static binaries
+        run: |
+          api_id="$(docker create kpapers-api:e2e)"
+          extractor_id="$(docker create kpapers-extractor:e2e)"
+          trap 'docker rm -f "$api_id" "$extractor_id" >/dev/null 2>&1 || true' EXIT
+          docker cp "$api_id:/usr/local/bin/kpapers-api" ./kpapers-api
+          docker cp "$extractor_id:/usr/local/bin/kpapers-extract" ./kpapers-extract
+          ./scripts/check-static-binary.sh ./kpapers-api ./kpapers-extract
+          rm -f ./kpapers-api ./kpapers-extract
 
       - name: Run browser and RSS integration checks
         run: E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh
