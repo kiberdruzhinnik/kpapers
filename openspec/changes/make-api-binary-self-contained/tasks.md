@@ -23,14 +23,14 @@
 
 ## 4. Windows extractor artifact
 
-- [ ] 4.1 Add `+crt-static` for `x86_64-pc-windows-msvc` to `.github/workflows/build-extractor-binaries.yml`; verify a manual workflow run produces `kpapers-extract.exe` whose `objdump -p` import list contains no `VCRUNTIME140.dll` or `MSVCP140.dll`.
+- [x] 4.1 Add `+crt-static` for `x86_64-pc-windows-msvc` to `.github/workflows/build-extractor-binaries.yml`; verify a manual workflow run produces `kpapers-extract.exe` whose `objdump -p` import list contains no `VCRUNTIME140.dll` or `MSVCP140.dll`. Verified in manual run 51642267367: the Windows artifact imports only system DLLs and passes `scripts/check-static-binary.sh`; the Linux artifact now builds with `x86_64-unknown-linux-musl` too.
 - [x] 4.2 Update the Windows section of `docs/pdf-extractor-cli.md` to remove the Visual C++ Redistributable prerequisite; verify the guide no longer instructs users to install a runtime.
 
 ## 5. Guards and integration
 
 - [x] 5.1 Add `scripts/check-static-binary.sh` that fails when a shipped binary has dynamic dependencies (`readelf -d`/`objdump -p`) or when `src/` outside test modules spawns a subprocess, and wire it into `.github/workflows/ci.yml`; verify it passes on the new artifacts and fails when pointed at a dynamic `kpapers-api` build.
 - [x] 5.2 Run the API image against the fixture PDFs in `docs/examples/pdf-image-extraction` and compare the emitted Markdown with the documented example; verify rendered inline images are present and the structure matches.
-- [ ] 5.3 Run `cargo clippy --all-targets -- -D warnings`, `cargo test`, and a short `FUZZ_SMOKE_SECONDS=60 ./scripts/fuzz-smoke.sh`; verify all pass on the musl release build and the host target.
+- [x] 5.3 Run `cargo clippy --all-targets -- -D warnings`, `cargo test`, and a short `FUZZ_SMOKE_SECONDS=60 ./scripts/fuzz-smoke.sh`; verify all pass on the musl release build and the host target. Verified by PR #75 CI (`Rust checks`, `Parser and PDF fuzzing`, and the musl release image builds in `Browser and RSS integration`).
 - [x] 5.4 Run `openspec validate make-api-binary-self-contained --strict` and verify it passes.
 
 ## Workflow follow-up
