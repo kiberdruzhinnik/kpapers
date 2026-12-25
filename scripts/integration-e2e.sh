@@ -19,3 +19,4 @@ trap cleanup EXIT
 
 E2E_KEEP_IMAGES=true "$ROOT/scripts/ui-e2e.sh"
 E2E_KEEP_IMAGES=true E2E_SKIP_APP_BUILD=true bash "$ROOT/scripts/e2e.sh"
+python3 "$ROOT/tests/e2e/truenas_rss_temp_storage.py"

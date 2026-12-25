@@ -35,6 +35,7 @@ COPY --from=builder /app/target/x86_64-unknown-linux-musl/release/kpapers-api /u
 COPY --from=builder --chown=568:568 /app/data-dir /data
 USER 568:568
 ENV DATABASE_URL=sqlite:///data/kpapers.sqlite?mode=rwc
+ENV SQLITE_TMPDIR=/data
 VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/usr/local/bin/kpapers-api", "--healthcheck"]
