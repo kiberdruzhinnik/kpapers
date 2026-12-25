@@ -44,12 +44,9 @@ fn view(raw: Option<String>) -> ProxySettingsView {
 pub async fn get_global(
     State(pool): State<SqlitePool>,
 ) -> Result<Json<ProxySettingsView>, StatusCode> {
-    let raw = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM application_settings WHERE key='proxy_url'",
-    )
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let raw = crate::repositories::settings::get(&pool, "proxy_url")
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(view(raw)))
 }
 
@@ -58,20 +55,14 @@ pub async fn set_global(
     Json(input): Json<ProxyUrlInput>,
 ) -> Result<Json<ProxySettingsView>, StatusCode> {
     let proxy = ProxyUrl::parse(&input.proxy_url).map_err(|_| StatusCode::BAD_REQUEST)?;
-    sqlx::query(
-        "INSERT INTO application_settings (key, value) VALUES ('proxy_url', ?) \
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
-    )
-    .bind(proxy.as_url().as_str())
-    .execute(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    crate::repositories::settings::set(&pool, "proxy_url", proxy.as_url().as_str())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(view(Some(proxy.as_url().to_string()))))
 }
 
 pub async fn clear_global(State(pool): State<SqlitePool>) -> Result<StatusCode, StatusCode> {
-    sqlx::query("DELETE FROM application_settings WHERE key='proxy_url'")
-        .execute(&pool)
+    crate::repositories::settings::delete(&pool, "proxy_url")
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::NO_CONTENT)
@@ -81,17 +72,13 @@ pub async fn get_feed(
     Path(feed_id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<FeedProxySettingsView>, StatusCode> {
-    let row = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT proxy_mode, proxy_url FROM feeds WHERE id=?",
-    )
-    .bind(feed_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::NOT_FOUND)?;
-    let proxy = view(row.1);
+    let (mode, raw) = crate::repositories::feeds::proxy_config(&pool, &feed_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let proxy = view(raw);
     Ok(Json(FeedProxySettingsView {
-        mode: row.0,
+        mode,
         configured: proxy.configured,
         endpoint: proxy.endpoint,
     }))
@@ -112,16 +99,10 @@ pub async fn set_feed(
         _ => return Err(StatusCode::BAD_REQUEST),
     };
     let raw = proxy_url.as_ref().map(|proxy| proxy.as_url().as_str());
-    let result = sqlx::query(
-        "UPDATE feeds SET proxy_mode=?, proxy_url=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-    )
-    .bind(&input.mode)
-    .bind(raw)
-    .bind(&feed_id)
-    .execute(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if result.rows_affected() == 0 {
+    let updated = crate::repositories::feeds::set_proxy(&pool, &feed_id, &input.mode, raw)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !updated {
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(Json(FeedProxySettingsView {

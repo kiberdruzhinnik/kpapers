@@ -27,6 +27,15 @@ pub fn initialization_failed(error: &(dyn std::error::Error + 'static)) {
     );
 }
 
+pub(crate) fn service_failed(operation: &'static str, error: &str) {
+    tracing::error!(
+        event = "service_operation_failed",
+        operation,
+        error = %safe_error_summary(error),
+        "service operation failed"
+    );
+}
+
 pub fn refresh_failed(job_id: &str, scope: &str, feed_id: &str, month_id: &str, error: &str) {
     tracing::error!(
         event = "refresh_month_failed",
@@ -190,5 +199,25 @@ mod tests {
             safe_error_summary("Cookie: session=abc; other=def"),
             "provider operation failed"
         );
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    #[tokio::test]
+    async fn service_failures_emit_safe_structured_details() {
+        let (_, logs) = crate::test_support::capture_logs(async {
+            super::service_failed(
+                "extract_document",
+                "request failed https://files.example/a?token=signed-value http://user:proxy-password@proxy.example",
+            );
+        }).await;
+        let events = crate::test_support::json_events(&logs);
+        let fields = &events[0]["fields"];
+        assert_eq!(fields["event"], "service_operation_failed");
+        assert_eq!(fields["operation"], "extract_document");
+        assert_eq!(fields["error"], "request failed");
+        assert!(!logs.contains("signed-value"));
+        assert!(!logs.contains("proxy-password"));
     }
 }

@@ -3,54 +3,29 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
-use std::{
-    collections::HashSet,
-    sync::{Mutex, OnceLock},
-    time::Duration,
+use sqlx::SqlitePool;
+use std::{collections::HashSet, time::Duration};
+
+use crate::repositories::forum_searches;
+pub use crate::repositories::forum_searches::{DiscoveredThread, Search};
+use crate::repositories::settings;
+use crate::services::forum_discovery::{INTERVAL_SETTING, discovery_interval};
+pub use crate::services::forum_discovery::{
+    persist_discovery, run_due_discovery, run_search_discovery,
 };
 
 /// The public Skladchik origin is adapter configuration so a hostname change
 /// does not require rewriting saved searches.
 const FORUM_ORIGIN: &str = "https://hq017.skladchik.org";
-const DEFAULT_DISCOVERY_INTERVAL_SECONDS: i64 = 3600;
-const MIN_DISCOVERY_INTERVAL_SECONDS: i64 = 60;
-const MAX_DISCOVERY_INTERVAL_SECONDS: i64 = 7 * 24 * 60 * 60;
 const MAX_RESULT_PAGES: usize = 10;
 const REQUEST_TIMEOUT_SECONDS: u64 = 15;
-const SEARCH_TIMEOUT_SECONDS: u64 = 90;
-const INTERVAL_SETTING: &str = "forum_discovery_interval_seconds";
-const LAST_DISCOVERY_SETTING: &str = "forum_discovery_last_attempt_at";
-
-#[derive(Serialize, FromRow, Clone)]
-pub struct Search {
-    pub id: String,
-    pub feed_id: String,
-    pub feed_name: String,
-    pub term: String,
-    pub year: i64,
-    pub last_attempt_at: Option<String>,
-    pub last_result: Option<String>,
-    pub last_error: Option<String>,
-}
 
 #[derive(Deserialize)]
 pub struct SearchInput {
     pub feed_id: String,
     pub term: String,
     pub year: i64,
-}
-
-#[derive(Serialize, FromRow)]
-pub struct DiscoveredThread {
-    pub id: String,
-    pub title: String,
-    pub canonical_url: String,
-    pub month: i64,
-    pub first_seen_at: String,
-    pub last_seen_at: String,
 }
 
 #[derive(Serialize)]
@@ -84,35 +59,18 @@ pub struct ForumDiscoverySettings {
 }
 
 fn valid_search_input(input: &SearchInput) -> bool {
-    !input.term.trim().is_empty() && (1..=9999).contains(&input.year)
+    crate::domain::valid_search_input(&input.term, input.year)
 }
 
 fn valid_interval(seconds: i64) -> bool {
-    (MIN_DISCOVERY_INTERVAL_SECONDS..=MAX_DISCOVERY_INTERVAL_SECONDS).contains(&seconds)
-}
-
-async fn load_search(pool: &SqlitePool, id: &str) -> Result<Option<Search>, sqlx::Error> {
-    sqlx::query_as::<_, Search>(
-        "SELECT s.id, s.feed_id, f.display_name AS feed_name, s.term, s.year, \
-                s.last_attempt_at, s.last_result, s.last_error \
-         FROM feed_searches s JOIN feeds f ON f.id=s.feed_id WHERE s.id=?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
+    crate::domain::valid_discovery_interval(seconds)
 }
 
 pub async fn list(State(pool): State<SqlitePool>) -> Result<Json<Vec<Search>>, StatusCode> {
-    sqlx::query_as::<_, Search>(
-        "SELECT s.id, s.feed_id, f.display_name AS feed_name, s.term, s.year, \
-                s.last_attempt_at, s.last_result, s.last_error \
-         FROM feed_searches s JOIN feeds f ON f.id=s.feed_id \
-         ORDER BY f.display_name, s.created_at",
-    )
-    .fetch_all(&pool)
-    .await
-    .map(Json)
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    forum_searches::list(&pool)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn create(
@@ -122,31 +80,29 @@ pub async fn create(
     if !valid_search_input(&input) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let feed_active: Option<i64> = sqlx::query_scalar("SELECT active FROM feeds WHERE id=?")
-        .bind(input.feed_id.trim())
-        .fetch_optional(&pool)
+    match crate::repositories::feeds::active_status(&pool, input.feed_id.trim())
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    match feed_active {
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
         None => return Err(StatusCode::NOT_FOUND),
-        Some(0) => return Err(StatusCode::BAD_REQUEST),
-        Some(_) => {}
+        Some(false) => return Err(StatusCode::BAD_REQUEST),
+        Some(true) => {}
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let result =
-        sqlx::query("INSERT INTO feed_searches (id, feed_id, term, year) VALUES (?, ?, ?, ?)")
-            .bind(&id)
-            .bind(input.feed_id.trim())
-            .bind(input.term.trim())
-            .bind(input.year)
-            .execute(&pool)
-            .await;
+    let result = forum_searches::create(
+        &pool,
+        &id,
+        input.feed_id.trim(),
+        input.term.trim(),
+        input.year,
+    )
+    .await;
     match result {
-        Ok(_) => {}
+        Ok(()) => {}
         Err(error) if is_unique_violation(&error) => return Err(StatusCode::CONFLICT),
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
-    let search = load_search(&pool, &id)
+    let search = forum_searches::get(&pool, &id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -161,32 +117,21 @@ pub async fn update(
     if !valid_search_input(&input) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let current: Option<(String, String, i64)> =
-        sqlx::query_as("SELECT feed_id, term, year FROM feed_searches WHERE id=?")
-            .bind(&id)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let current = forum_searches::current_criteria(&pool, &id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let Some((current_feed, current_term, current_year)) = current else {
         return Err(StatusCode::NOT_FOUND);
     };
-    let feed_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM feeds WHERE id=?)")
-        .bind(input.feed_id.trim())
-        .fetch_one(&pool)
+    let feed_exists = crate::repositories::feeds::exists(&pool, input.feed_id.trim())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !feed_exists {
         return Err(StatusCode::NOT_FOUND);
     }
-    let conflicting: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM feed_searches WHERE feed_id=? AND year=? AND id<>?)",
-    )
-    .bind(input.feed_id.trim())
-    .bind(input.year)
-    .bind(&id)
-    .fetch_one(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let conflicting = forum_searches::has_conflict(&pool, input.feed_id.trim(), input.year, &id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if conflicting {
         return Err(StatusCode::CONFLICT);
     }
@@ -194,44 +139,13 @@ pub async fn update(
     let term = input.term.trim();
     let criteria_changed =
         current_feed != feed_id || current_term != term || current_year != input.year;
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let result = sqlx::query(
-        "UPDATE feed_searches SET feed_id=?, term=?, year=?, \
-            last_attempt_at=CASE WHEN ? THEN NULL ELSE last_attempt_at END, \
-            last_result=CASE WHEN ? THEN NULL ELSE last_result END, \
-            last_error=CASE WHEN ? THEN NULL ELSE last_error END, \
-            updated_at=CURRENT_TIMESTAMP WHERE id=?",
-    )
-    .bind(feed_id)
-    .bind(term)
-    .bind(input.year)
-    .bind(criteria_changed)
-    .bind(criteria_changed)
-    .bind(criteria_changed)
-    .bind(&id)
-    .execute(&mut *transaction)
-    .await;
-    match result {
-        Ok(done) if done.rows_affected() > 0 => {}
-        Ok(_) => return Err(StatusCode::NOT_FOUND),
+    match forum_searches::update(&pool, &id, feed_id, term, input.year, criteria_changed).await {
+        Ok(true) => {}
+        Ok(false) => return Err(StatusCode::NOT_FOUND),
         Err(error) if is_unique_violation(&error) => return Err(StatusCode::CONFLICT),
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
-    if criteria_changed {
-        sqlx::query("DELETE FROM discovered_threads WHERE search_id=?")
-            .bind(&id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    transaction
-        .commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    load_search(&pool, &id)
+    forum_searches::get(&pool, &id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map(Json)
@@ -239,13 +153,9 @@ pub async fn update(
 }
 
 pub async fn remove(Path(id): Path<String>, State(pool): State<SqlitePool>) -> StatusCode {
-    match sqlx::query("DELETE FROM feed_searches WHERE id=?")
-        .bind(id)
-        .execute(&pool)
-        .await
-    {
-        Ok(done) if done.rows_affected() > 0 => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
+    match forum_searches::delete(&pool, &id).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -254,19 +164,13 @@ pub async fn results(
     Path(id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<SearchResults>, StatusCode> {
-    let search = load_search(&pool, &id)
+    let search = forum_searches::get(&pool, &id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let threads = sqlx::query_as::<_, DiscoveredThread>(
-        "SELECT id, title, canonical_url, month, first_seen_at, last_seen_at \
-         FROM discovered_threads WHERE search_id=? \
-         ORDER BY month, last_seen_at DESC, title",
-    )
-    .bind(&id)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let threads = forum_searches::threads(&pool, &id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut months = (1..=12)
         .map(|month| MonthThreads {
             month,
@@ -276,10 +180,7 @@ pub async fn results(
         })
         .collect::<Vec<_>>();
     let linked_months =
-        sqlx::query_scalar::<_, i64>("SELECT month FROM feed_months WHERE feed_id=? AND year=?")
-            .bind(&search.feed_id)
-            .bind(search.year)
-            .fetch_all(&pool)
+        crate::repositories::months::linked_months(&pool, &search.feed_id, search.year)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     for month in linked_months {
@@ -287,13 +188,9 @@ pub async fn results(
             bucket.source_linked = true;
         }
     }
-    let manual_urls = sqlx::query_as::<_, (i64, String)>(
-        "SELECT month, url FROM manual_search_month_urls WHERE search_id=?",
-    )
-    .bind(&id)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let manual_urls = forum_searches::manual_urls(&pool, &id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     for (month, url) in manual_urls {
         if let Some(bucket) = months.get_mut((month - 1) as usize) {
             bucket.manual_thread_url = Some(url);
@@ -315,23 +212,16 @@ pub async fn set_manual_thread_url(
     if !(1..=12).contains(&month) || !valid_manual_thread_url(&input.url) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let result = sqlx::query(
-        "INSERT INTO manual_search_month_urls (search_id, month, url) VALUES (?, ?, ?) \
-         ON CONFLICT(search_id, month) DO UPDATE SET url=excluded.url, updated_at=CURRENT_TIMESTAMP",
-    )
-    .bind(id)
-    .bind(month)
-    .bind(input.url.trim())
-    .execute(&pool)
-    .await
-    .map_err(|error| {
-        if matches!(error, sqlx::Error::Database(_)) {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
-    })?;
-    if result.rows_affected() == 1 {
+    let rows_affected = forum_searches::set_manual_url(&pool, &id, month, input.url.trim())
+        .await
+        .map_err(|error| {
+            if matches!(error, sqlx::Error::Database(_)) {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        })?;
+    if rows_affected == 1 {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(StatusCode::NOT_FOUND)
@@ -345,13 +235,10 @@ pub async fn remove_manual_thread_url(
     if !(1..=12).contains(&month) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let result = sqlx::query("DELETE FROM manual_search_month_urls WHERE search_id=? AND month=?")
-        .bind(id)
-        .bind(month)
-        .execute(&pool)
+    let removed = forum_searches::remove_manual_url(&pool, &id, month)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if result.rows_affected() > 0 {
+    if removed {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(StatusCode::NOT_FOUND)
@@ -359,31 +246,14 @@ pub async fn remove_manual_thread_url(
 }
 
 fn valid_manual_thread_url(value: &str) -> bool {
-    let Ok(url) = url::Url::parse(value.trim()) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let mut path_segments = url.path_segments().into_iter().flatten();
-    let is_thread_path = path_segments.next() == Some("threads")
-        && path_segments
-            .next()
-            .is_some_and(|segment| !segment.is_empty());
-    url.scheme() == "https"
-        && (host == "skladchik.org" || host.ends_with(".skladchik.org"))
-        && is_thread_path
-        && url.username().is_empty()
-        && url.password().is_none()
+    crate::domain::valid_manual_thread_url(value)
 }
 
 pub async fn discover(
     Path(id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<DiscoverySummary>, StatusCode> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM feed_searches WHERE id=?)")
-        .bind(&id)
-        .fetch_one(&pool)
+    let exists = forum_searches::exists(&pool, &id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !exists {
@@ -392,7 +262,7 @@ pub async fn discover(
     let discovered_threads = run_search_discovery(&pool, &id)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let search = load_search(&pool, &id)
+    let search = forum_searches::get(&pool, &id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -418,92 +288,10 @@ pub async fn set_settings(
     if !valid_interval(input.interval_seconds) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    write_setting(&pool, INTERVAL_SETTING, &input.interval_seconds.to_string())
+    settings::set(&pool, INTERVAL_SETTING, &input.interval_seconds.to_string())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(input))
-}
-
-async fn read_setting(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM application_settings WHERE key=?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-}
-
-async fn write_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO application_settings (key, value) VALUES (?, ?) \
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(pool)
-    .await
-    .map(|_| ())
-}
-
-async fn discovery_interval(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    let raw = read_setting(pool, INTERVAL_SETTING).await?;
-    Ok(raw
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| valid_interval(*value))
-        .unwrap_or(DEFAULT_DISCOVERY_INTERVAL_SECONDS))
-}
-
-fn discovery_due(last_attempt: Option<DateTime<Utc>>, now: DateTime<Utc>, interval: i64) -> bool {
-    last_attempt.is_none_or(|last| now >= last + ChronoDuration::seconds(interval))
-}
-
-/// Claim one global discovery run when the configured interval has elapsed.
-///
-/// The global last-attempt marker is written only when at least one configured
-/// search is due, so an empty workspace does not record meaningless runs.
-async fn claim_due_discovery(
-    pool: &SqlitePool,
-    now: DateTime<Utc>,
-    interval: i64,
-) -> Result<Vec<String>, sqlx::Error> {
-    let last_attempt = read_setting(pool, LAST_DISCOVERY_SETTING)
-        .await?
-        .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
-        .map(|value| value.with_timezone(&Utc));
-    if !discovery_due(last_attempt, now, interval) {
-        return Ok(Vec::new());
-    }
-    let search_ids = sqlx::query_scalar::<_, String>(
-        "SELECT s.id FROM feed_searches s JOIN feeds f ON f.id=s.feed_id \
-         WHERE f.active=1 AND length(trim(s.term))>0 AND s.year BETWEEN 1 AND 9999 \
-         ORDER BY s.created_at, s.id",
-    )
-    .fetch_all(pool)
-    .await?;
-    if search_ids.is_empty() {
-        return Ok(search_ids);
-    }
-    write_setting(pool, LAST_DISCOVERY_SETTING, &now.to_rfc3339()).await?;
-    Ok(search_ids)
-}
-
-/// Run every due search sequentially. Cloud-folder refresh jobs are handled by
-/// the same scheduler tick but remain completely independent.
-pub async fn run_due_discovery(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
-    let interval = discovery_interval(pool).await?;
-    let search_ids = claim_due_discovery(pool, Utc::now(), interval).await?;
-    let mut completed = 0;
-    for search_id in search_ids {
-        match run_search_discovery(pool, &search_id).await {
-            Ok(_) => completed += 1,
-            Err(error) => tracing::error!(
-                event = "forum_search_discovery_failed",
-                operation = "discover_forum_search",
-                search_id = %search_id,
-                error = %error,
-                "forum search discovery failed"
-            ),
-        }
-    }
-    Ok(completed)
 }
 
 #[derive(Clone, Debug)]
@@ -592,7 +380,7 @@ async fn fetch_first_page(
             proxy.redact_text(&format!("could not read forum search fixture: {error}"))
         });
     }
-    if std::env::var("E2E_FIXTURE_MODE").ok().as_deref() == Some("true") {
+    if crate::config::AppConfig::runtime().e2e_fixture_mode {
         return Err("forum search fixture is not available".to_owned());
     }
     let body = search_form_body(term, year);
@@ -628,11 +416,12 @@ fn search_form_body(term: &str, year: i64) -> String {
 }
 
 fn forum_fixture_path() -> Option<std::path::PathBuf> {
-    if std::env::var("E2E_FIXTURE_MODE").ok().as_deref() != Some("true") {
+    let config = crate::config::AppConfig::runtime();
+    if !config.e2e_fixture_mode {
         return None;
     }
-    let directory = std::env::var("E2E_FIXTURE_DIR").ok()?;
-    let path = std::path::Path::new(&directory).join("forum-search.html");
+    let directory = config.e2e_fixture_dir.as_deref()?.to_str()?;
+    let path = std::path::Path::new(directory).join("forum-search.html");
     path.is_file().then_some(path)
 }
 
@@ -875,146 +664,12 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
 }
 
-struct RunningGuard(String);
-
-impl RunningGuard {
-    fn acquire(search_id: &str) -> Option<Self> {
-        let mut running = running_searches()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        running
-            .insert(search_id.to_owned())
-            .then(|| Self(search_id.to_owned()))
-    }
-}
-
-impl Drop for RunningGuard {
-    fn drop(&mut self) {
-        let mut running = running_searches()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        running.remove(&self.0);
-    }
-}
-
-fn running_searches() -> &'static Mutex<HashSet<String>> {
-    static RUNNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    RUNNING.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-/// Discover one saved search, persist new threads idempotently, and record the
-/// outcome. A failed fetch or parse leaves previously stored threads intact.
-pub async fn run_search_discovery(pool: &SqlitePool, search_id: &str) -> Result<usize, String> {
-    let Some(guard) = RunningGuard::acquire(search_id) else {
-        return Ok(0);
-    };
-    let target = sqlx::query_as::<_, (String, String, i64)>(
-        "SELECT s.term, s.feed_id, s.year FROM feed_searches s JOIN feeds f ON f.id=s.feed_id WHERE s.id=?",
-    )
-    .bind(search_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("could not load forum search: {error}"))?
-    .ok_or_else(|| "forum search no longer exists".to_owned())?;
-    let proxy = match crate::proxy::resolve_for_feed(pool, &target.1).await {
-        Ok(proxy) => proxy,
-        Err(error) => {
-            let error = error.to_string();
-            record_failure(pool, search_id, &error).await;
-            return Err(error);
-        }
-    };
-    let fetched = tokio::time::timeout(
-        Duration::from_secs(SEARCH_TIMEOUT_SECONDS),
-        fetch_search(&target.0, target.2, &proxy),
-    )
-    .await;
-    let threads = match fetched {
-        Ok(Ok(threads)) => threads,
-        Ok(Err(error)) => {
-            let error = proxy.redact_text(&truncate_error(error));
-            record_failure(pool, search_id, &error).await;
-            return Err(error);
-        }
-        Err(_) => {
-            let error = "forum search timed out".to_owned();
-            record_failure(pool, search_id, &error).await;
-            return Err(error);
-        }
-    };
-    let count = threads.len();
-    if let Err(error) = persist_discovery(pool, search_id, &threads).await {
-        let message = format!("could not save discovered threads: {error}");
-        record_failure(pool, search_id, &message).await;
-        return Err(message);
-    }
-    drop(guard);
-    Ok(count)
-}
-
-/// Upsert newly parsed results by canonical URL. Existing rows are never
-/// deleted, so an empty or failed later check cannot erase tracking history.
-pub async fn persist_discovery(
-    pool: &SqlitePool,
-    search_id: &str,
-    threads: &[ParsedThread],
-) -> Result<(), sqlx::Error> {
-    let mut transaction = pool.begin().await?;
-    let now = Utc::now().to_rfc3339();
-    for thread in threads {
-        sqlx::query(
-            "INSERT INTO discovered_threads \
-                (id, search_id, title, canonical_url, month, first_seen_at, last_seen_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(search_id, canonical_url) DO UPDATE SET \
-                title=excluded.title, month=excluded.month, last_seen_at=excluded.last_seen_at",
-        )
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(search_id)
-        .bind(&thread.title)
-        .bind(&thread.canonical_url)
-        .bind(thread.month)
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *transaction)
-        .await?;
-    }
-    sqlx::query(
-        "UPDATE feed_searches SET last_attempt_at=?, last_result='success', \
-            last_error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-    )
-    .bind(&now)
-    .bind(search_id)
-    .execute(&mut *transaction)
-    .await?;
-    transaction.commit().await
-}
-
-async fn record_failure(pool: &SqlitePool, search_id: &str, error: &str) {
-    let now = Utc::now().to_rfc3339();
-    let _ = sqlx::query(
-        "UPDATE feed_searches SET last_attempt_at=?, last_result='failure', \
-            last_error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-    )
-    .bind(now)
-    .bind(truncate_error(error.to_owned()))
-    .bind(search_id)
-    .execute(pool)
-    .await;
-}
-
-fn truncate_error(mut error: String) -> String {
-    const MAX_ERROR_CHARS: usize = 500;
-    if error.chars().count() > MAX_ERROR_CHARS {
-        error = error.chars().take(MAX_ERROR_CHARS - 3).collect();
-        error.push_str("...");
-    }
-    error
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::MAX_DISCOVERY_INTERVAL_SECONDS;
+    use crate::services::forum_discovery::{claim_due_discovery, record_failure};
+    use chrono::{Duration as ChronoDuration, Utc};
 
     async fn insert_feed(pool: &SqlitePool, id: &str, name: &str, active: bool) {
         sqlx::query("INSERT INTO feeds (id, slug, display_name, active) VALUES (?, ?, ?, ?)")

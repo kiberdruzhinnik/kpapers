@@ -11,7 +11,7 @@ cargo-fuzz = true
 ignored = [
     "argon2", "axum", "base64", "chrono", "hmac", "image", "ipnet",
     "libcaesium", "pdf_oxide", "percent-encoding", "rand", "reqwest",
-    "serde", "sha2", "spellbook", "sqlx", "tokio", "tracing", "uuid",
+    "serde", "sha2", "spellbook", "sqlx", "tokio", "tracing", "tracing-subscriber", "uuid", "zip",
 ]
 
 [dependencies]
@@ -37,8 +37,10 @@ spellbook = "0.4.2"
 sqlx = { version = "0.8", features = ["macros", "migrate", "runtime-tokio-rustls", "sqlite"] }
 tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 
 [[bin]]
 name = "pdf_bytes"

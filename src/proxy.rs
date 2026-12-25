@@ -66,18 +66,22 @@ impl ProxyUrl {
     }
 }
 
-pub fn validate_environment() -> Result<(), ProxyUrlError> {
-    let value = match std::env::var("KPAPERS_PROXY_URL") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return Ok(()),
-        Err(std::env::VarError::NotUnicode(_)) => {
+pub fn validate_setting(value: &crate::config::EnvValue) -> Result<(), ProxyUrlError> {
+    let value = match value {
+        crate::config::EnvValue::Value(value) => value,
+        crate::config::EnvValue::NotPresent => return Ok(()),
+        crate::config::EnvValue::NotUnicode => {
             return Err(ProxyUrlError("proxy URL must be valid UTF-8"));
         }
     };
     if value.trim().is_empty() {
         return Ok(());
     }
-    ProxyUrl::parse(&value).map(|_| ())
+    ProxyUrl::parse(value).map(|_| ())
+}
+
+pub fn validate_environment() -> Result<(), ProxyUrlError> {
+    validate_setting(&crate::config::AppConfig::runtime().proxy_url)
 }
 
 impl fmt::Debug for ProxyUrl {
@@ -137,35 +141,32 @@ pub async fn resolve_for_feed(
     pool: &SqlitePool,
     feed_id: &str,
 ) -> Result<EffectiveProxy, ProxyResolveError> {
-    let row = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT proxy_mode, proxy_url FROM feeds WHERE id=?",
-    )
-    .bind(feed_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| ProxyResolveError("could not load feed proxy configuration"))?
-    .ok_or(ProxyResolveError("feed proxy configuration is unavailable"))?;
-    let global_url = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM application_settings WHERE key='proxy_url'",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| ProxyResolveError("could not load global proxy configuration"))?;
-    let environment = match std::env::var("KPAPERS_PROXY_URL") {
-        Ok(value) if !value.trim().is_empty() => Some(value),
-        Ok(_) | Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(ProxyResolveError(
-                "environment proxy configuration is invalid",
-            ));
-        }
-    };
+    let row = crate::repositories::feeds::proxy_config(pool, feed_id)
+        .await
+        .map_err(|_| ProxyResolveError("could not load feed proxy configuration"))?
+        .ok_or(ProxyResolveError("feed proxy configuration is unavailable"))?;
+    let global_url = crate::repositories::settings::get(pool, "proxy_url")
+        .await
+        .map_err(|_| ProxyResolveError("could not load global proxy configuration"))?;
+    let environment = environment_proxy(&crate::config::AppConfig::runtime().proxy_url)?;
     resolve(
         &row.0,
         row.1.as_deref(),
         global_url.as_deref(),
         environment.as_deref(),
     )
+}
+
+fn environment_proxy(value: &crate::config::EnvValue) -> Result<Option<String>, ProxyResolveError> {
+    match value {
+        crate::config::EnvValue::Value(value) if !value.trim().is_empty() => {
+            Ok(Some(value.clone()))
+        }
+        crate::config::EnvValue::Value(_) | crate::config::EnvValue::NotPresent => Ok(None),
+        crate::config::EnvValue::NotUnicode => Err(ProxyResolveError(
+            "environment proxy configuration is invalid",
+        )),
+    }
 }
 
 impl EffectiveProxy {

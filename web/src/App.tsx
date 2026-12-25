@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { BookOpenText, CheckCircle2, ChevronDown, Command, Files, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rss, Search as SearchIcon, Settings as SettingsIcon, ShieldCheck } from "lucide-react"
 import { BrowserRouter, Link, useLocation, useNavigate } from "react-router-dom"
-import { ApiError, api, type Feed, type OverviewSummary, type ReviewQueueMode } from "@/lib/api"
+import type { OverviewSummary, ReviewQueueMode } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -15,10 +15,12 @@ import { ProxySettingsPage } from "@/components/settings/ProxySettings"
 import { cn } from "@/lib/utils"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "sonner"
+import { feedPath, reviewPath, routeFromPath, sectionPath, storedSidebarState, storeSidebarState, type ReviewSelection, type Section } from "@/lib/routing"
 
-type SessionState = "checking" | "signed-out" | "signed-in"
-export type Section = "Overview" | "Feeds" | "Searches" | "PDF review" | "Settings"
-const SIDEBAR_STORAGE_KEY = "kpapers.sidebar.collapsed.v1"
+import { useOperatorSession } from "@/lib/use-operator-session"
+import { useOverviewSummary } from "@/lib/use-overview-summary"
+
+export type { Section } from "@/lib/routing"
 
 const navItems: { label: Section; description: string; icon: typeof LayoutDashboard }[] = [
   { label: "Overview", description: "Workspace summary", icon: LayoutDashboard },
@@ -40,64 +42,6 @@ function Brand({ compact = false }: { compact?: boolean }) {
       </div>}
     </div>
   )
-}
-
-type ReviewSelection = { feedId: string; year?: number; monthId?: string }
-type DashboardRoute = { creating?: boolean; section: Section; feedId?: string; reviewSelection?: ReviewSelection; reviewQueueMode?: ReviewQueueMode } | null
-
-function routeFromPath(pathname: string, search = ""): DashboardRoute {
-  if (["/", "/manage", "/manage/"].includes(pathname)) return { section: "Overview" }
-  if (pathname === "/manage/settings") return { section: "Settings" }
-  if (pathname === "/manage/searches") return { section: "Searches" }
-  if (pathname === "/manage/feeds/new") return { section: "Feeds", creating: true }
-  if (pathname === "/manage/feeds") return { section: "Feeds" }
-  if (pathname === "/manage/pdf-review") {
-    const queue = new URLSearchParams(search).get("queue")
-    const reviewQueueMode = queue === "needs-review" || queue === "archived" ? queue : undefined
-    return { section: "PDF review", reviewQueueMode }
-  }
-
-  const feedMatch = pathname.match(/^\/manage\/feeds\/([^/]+)$/)
-  if (feedMatch) {
-    try { return { section: "Feeds", feedId: decodeURIComponent(feedMatch[1]) } } catch { return null }
-  }
-
-  const reviewMatch = pathname.match(/^\/manage\/pdf-review\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/)
-  if (reviewMatch) {
-    const year = reviewMatch[2] === undefined ? undefined : Number(reviewMatch[2])
-    if (year !== undefined && (!Number.isInteger(year) || year < 1 || year > 9999)) return null
-    try {
-      return {
-        section: "PDF review",
-        reviewSelection: {
-          feedId: decodeURIComponent(reviewMatch[1]),
-          ...(year === undefined ? {} : { year }),
-          ...(reviewMatch[3] === undefined ? {} : { monthId: decodeURIComponent(reviewMatch[3]) }),
-        },
-      }
-    } catch { return null }
-  }
-
-  return null
-}
-
-function sectionPath(section: Section) {
-  return section === "Overview" ? "/manage/" : section === "Feeds" ? "/manage/feeds" : section === "Searches" ? "/manage/searches" : section === "PDF review" ? "/manage/pdf-review" : "/manage/settings"
-}
-
-function feedPath(feedId?: string | null) {
-  return feedId ? `/manage/feeds/${encodeURIComponent(feedId)}` : sectionPath("Feeds")
-}
-
-function storedSidebarState() {
-  try { return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "collapsed" } catch { return false }
-}
-
-function reviewPath(selection: ReviewSelection) {
-  const feedPath = `/manage/pdf-review/${encodeURIComponent(selection.feedId)}`
-  if (selection.year === undefined) return feedPath
-  if (selection.monthId === undefined) return `${feedPath}/${selection.year}`
-  return `${feedPath}/${selection.year}/${encodeURIComponent(selection.monthId)}`
 }
 
 export function SignInPanel({ onSubmit, error, pending }: {
@@ -188,7 +132,7 @@ export function DashboardShell({ children, onLogout, section, onSectionChange, b
   const [sidebarCollapsed, setSidebarCollapsed] = useState(storedSidebarState)
 
   useEffect(() => {
-    try { window.localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? "collapsed" : "expanded") } catch { /* Storage may be unavailable in restricted browsers. */ }
+    storeSidebarState(sidebarCollapsed)
   }, [sidebarCollapsed])
 
   return (
@@ -301,15 +245,11 @@ function Overview({ feedCount, onNavigate, onCreate, onReviewQueue, summary, sum
 function AppContent() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [session, setSession] = useState<SessionState>("checking")
-  const [authError, setAuthError] = useState<string | null>(null)
-  const [loginPending, setLoginPending] = useState(false)
-  const [feeds, setFeeds] = useState<Feed[]>([])
-  const [summary, setSummary] = useState<OverviewSummary | null>(null)
-  const [summaryLoading, setSummaryLoading] = useState(true)
-  const [summaryError, setSummaryError] = useState<string | null>(null)
+  const { session, authError, loginPending, feeds, setFeeds, signIn, signOut } =
+    useOperatorSession(() => navigate("/manage/", { replace: true }))
   const route = useMemo(() => routeFromPath(location.pathname, location.search), [location.pathname, location.search])
   const section = route?.section ?? "Overview"
+  const { summary, summaryLoading, summaryError } = useOverviewSummary(session === "signed-in" && section === "Overview")
   const reviewSelection = route?.reviewSelection ?? null
   const reviewQueueMode = route?.reviewQueueMode ?? null
   const requestedFeedId = route?.feedId ?? reviewSelection?.feedId
@@ -322,26 +262,6 @@ function AppContent() {
   const handleInvalidReviewSelection = useCallback(() => {
     navigate("/manage/pdf-review", { replace: true })
   }, [navigate])
-
-  const restoreSession = useCallback(async () => {
-    try {
-      await api.session()
-      const loadedFeeds = await api.feeds()
-      setFeeds(loadedFeeds)
-      setSession("signed-in")
-      setAuthError(null)
-      return true
-    } catch (error) {
-      setFeeds([])
-      if (error instanceof ApiError && error.status === 401) {
-        setSession("signed-out")
-        return false
-      }
-      setSession("signed-out")
-      setAuthError("Kpapers is temporarily unavailable. Please try again.")
-      return false
-    }
-  }, [])
 
   useEffect(() => {
     if (location.pathname === "/" || location.pathname === "/manage") navigate("/manage/", { replace: true })
@@ -360,71 +280,6 @@ function AppContent() {
     toast.error("That feed is no longer available.")
     navigate(section === "PDF review" ? "/manage/pdf-review" : "/manage/feeds", { replace: true })
   }, [feeds, navigate, requestedFeedId, section, session])
-
-  useEffect(() => {
-    if (session !== "signed-in" || section !== "Overview") return
-    let mounted = true
-    setSummaryLoading(true)
-    setSummaryError(null)
-    api.overview().then((result) => {
-      if (mounted) setSummary(result)
-    }).catch(() => {
-      if (mounted) setSummaryError("Overview counts could not be loaded.")
-    }).finally(() => {
-      if (mounted) setSummaryLoading(false)
-    })
-    return () => { mounted = false }
-  }, [section, session])
-
-  useEffect(() => {
-    let mounted = true
-    async function restore() {
-      try {
-        await api.session()
-        const loadedFeeds = await api.feeds()
-        if (!mounted) return
-        setFeeds(loadedFeeds)
-        setSession("signed-in")
-      } catch (error) {
-        if (!mounted) return
-        setFeeds([])
-        setSession("signed-out")
-        if (!(error instanceof ApiError && error.status === 401)) {
-          setAuthError("Kpapers is temporarily unavailable. Please try again.")
-        }
-      }
-    }
-    void restore()
-    return () => { mounted = false }
-  }, [])
-
-  async function signIn(username: string, password: string) {
-    setLoginPending(true)
-    setAuthError(null)
-    try {
-      await api.login(username, password)
-      if (!await restoreSession()) throw new Error("Kpapers could not restore your session. Please try again.")
-      setSession("signed-in")
-      toast.success("Signed in", { description: "Your publishing workspace is ready." })
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) setAuthError("The username or password is incorrect.")
-      else setAuthError(error instanceof Error ? error.message : "Sign in failed. Please try again.")
-    } finally {
-      setLoginPending(false)
-    }
-  }
-
-  async function signOut() {
-    try {
-      await api.logout()
-      setFeeds([])
-      setSession("signed-out")
-      navigate("/manage/", { replace: true })
-      toast.success("Signed out")
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not sign out. Please try again.")
-    }
-  }
 
   if (session === "checking") return <div aria-label="Loading workspace" className="flex min-h-svh items-center justify-center bg-muted/30"><div className="flex items-center gap-3 text-sm text-muted-foreground"><span className="size-4 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-primary" />Loading your workspace…</div></div>
 

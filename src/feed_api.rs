@@ -1,3 +1,4 @@
+use crate::{error::AppError, services::management};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -7,14 +8,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-#[derive(Serialize, sqlx::FromRow)]
-pub struct Feed {
-    pub id: String,
-    pub display_name: String,
-    pub description: String,
-    pub active: bool,
-    pub refresh_interval_seconds: Option<i64>,
-}
+pub use crate::repositories::documents::SourceDocument;
+pub use crate::repositories::feeds::Feed;
+pub use crate::repositories::months::Month;
+pub use crate::repositories::overview::OverviewSummary;
+pub use crate::repositories::review_queue::ReviewQueueDocument;
+pub use crate::repositories::years::Year;
+
 #[derive(Deserialize)]
 pub struct FeedInput {
     pub display_name: String,
@@ -23,84 +23,21 @@ pub struct FeedInput {
     pub refresh_interval_seconds: Option<i64>,
 }
 
-fn valid_feed_input(input: &FeedInput) -> bool {
-    !input.display_name.trim().is_empty()
-        && input
-            .refresh_interval_seconds
-            .is_none_or(|seconds| seconds > 0)
-}
+#[cfg(test)]
+use crate::services::management::valid_feed_input;
 
-fn valid_year(year: i64) -> bool {
-    (1..=9999).contains(&year)
-}
+#[cfg(test)]
+use crate::domain::{valid_month, valid_year};
 
-fn valid_month(month: i64) -> bool {
-    (1..=12).contains(&month)
-}
-
-#[derive(Serialize, sqlx::FromRow)]
-pub struct Year {
-    pub feed_id: String,
-    pub year: i64,
-    pub active: bool,
-}
 #[derive(Deserialize)]
 pub struct MonthInput {
     pub source_url: String,
 }
-#[derive(Serialize, sqlx::FromRow)]
-pub struct Month {
-    pub id: String,
-    pub feed_id: String,
-    pub year: i64,
-    pub month: i64,
-    pub provider: String,
-    pub source_url: String,
-    pub active: bool,
-    pub last_attempt_at: Option<String>,
-    pub next_refresh_at: Option<String>,
-    pub last_result: Option<String>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Serialize, sqlx::FromRow)]
-pub struct SourceDocument {
-    pub id: String,
-    pub filename: String,
-    pub source_url: String,
-    pub promotional_classification: String,
-    pub promotional_override: Option<String>,
-    pub extraction_status: String,
-    pub last_error: Option<String>,
-}
-
-#[derive(Serialize, sqlx::FromRow)]
-pub struct OverviewSummary {
-    pub source_folder_count: i64,
-    pub needs_review_count: i64,
-}
-
-const NEEDS_REVIEW_PREDICATE: &str = "sd.extraction_status IN ('pending', 'failure') OR sd.promotional_classification NOT IN ('publish', 'promotional')";
 
 pub async fn overview_summary(
     State(pool): State<SqlitePool>,
 ) -> Result<Json<OverviewSummary>, StatusCode> {
-    let query = format!(
-        "SELECT \
-            (SELECT COUNT(*) FROM feed_months fm \
-             JOIN feed_years fy ON fy.feed_id = fm.feed_id AND fy.year = fm.year \
-             JOIN feeds f ON f.id = fm.feed_id \
-             WHERE fm.active = 1 AND fy.active = 1 AND f.active = 1) AS source_folder_count, \
-            (SELECT COUNT(*) FROM source_documents sd \
-             JOIN feed_months fm ON fm.id = sd.month_id \
-             JOIN feed_years fy ON fy.feed_id = fm.feed_id AND fy.year = fm.year \
-             JOIN feeds f ON f.id = fm.feed_id \
-             WHERE fm.active = 1 AND fy.active = 1 AND f.active = 1 \
-               AND ({NEEDS_REVIEW_PREDICATE})) \
-             AS needs_review_count",
-    );
-    sqlx::query_as::<_, OverviewSummary>(&query)
-        .fetch_one(&pool)
+    crate::repositories::overview::summary(&pool)
         .await
         .map(Json)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
@@ -112,46 +49,11 @@ pub struct ReviewQueueFilter {
     pub archived: bool,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
-pub struct ReviewQueueDocument {
-    pub id: String,
-    pub filename: String,
-    pub source_url: String,
-    pub promotional_classification: String,
-    pub promotional_override: Option<String>,
-    pub extraction_status: String,
-    pub last_error: Option<String>,
-    pub feed_id: String,
-    pub feed_name: String,
-    pub year: i64,
-    pub month: i64,
-    pub month_id: String,
-    pub archived: bool,
-}
-
 pub async fn list_review_queue(
     State(pool): State<SqlitePool>,
     Query(filter): Query<ReviewQueueFilter>,
 ) -> Result<Json<Vec<ReviewQueueDocument>>, StatusCode> {
-    let query = format!(
-        "SELECT sd.id, sd.filename, sd.source_url, sd.promotional_classification, \
-                sd.promotional_override, sd.extraction_status, sd.last_error, \
-                f.id AS feed_id, f.display_name AS feed_name, fy.year, fm.month, \
-                fm.id AS month_id, \
-                CASE WHEN f.active = 0 OR fy.active = 0 OR fm.active = 0 \
-                     THEN 1 ELSE 0 END AS archived \
-         FROM source_documents sd \
-         JOIN feed_months fm ON fm.id = sd.month_id \
-         JOIN feed_years fy ON fy.feed_id = fm.feed_id AND fy.year = fm.year \
-         JOIN feeds f ON f.id = fm.feed_id \
-         WHERE ({NEEDS_REVIEW_PREDICATE}) \
-           AND CASE WHEN f.active = 0 OR fy.active = 0 OR fm.active = 0 \
-                    THEN 1 ELSE 0 END = ? \
-         ORDER BY f.display_name, fy.year DESC, fm.month, sd.filename",
-    );
-    sqlx::query_as::<_, ReviewQueueDocument>(&query)
-        .bind(filter.archived)
-        .fetch_all(&pool)
+    crate::repositories::review_queue::list(&pool, filter.archived)
         .await
         .map(Json)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
@@ -166,8 +68,10 @@ pub async fn list_documents(
     Path(month_id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<Vec<SourceDocument>>, StatusCode> {
-    sqlx::query_as::<_, SourceDocument>("SELECT id, filename, source_url, promotional_classification, promotional_override, extraction_status, last_error FROM source_documents WHERE month_id = ? ORDER BY filename")
-        .bind(month_id).fetch_all(&pool).await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    crate::repositories::documents::list_by_month(&pool, &month_id)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn set_promotion_override(
@@ -175,32 +79,18 @@ pub async fn set_promotion_override(
     State(pool): State<SqlitePool>,
     Json(input): Json<PromotionOverride>,
 ) -> Result<StatusCode, StatusCode> {
-    if input
-        .override_value
-        .as_deref()
-        .is_some_and(|v| !matches!(v, "include" | "exclude"))
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let result = sqlx::query("UPDATE source_documents SET promotional_override = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .bind(input.override_value).bind(document_id).execute(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if result.rows_affected() == 0 {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    management::set_promotion_override(&pool, &document_id, input.override_value.as_deref())
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(AppError::status)
 }
 
 #[derive(Serialize)]
 pub struct DiscoveryResult {
     pub discovered_pdfs: usize,
 }
-#[derive(Serialize)]
-pub struct ExtractionResult {
-    pub status: &'static str,
-    pub page_count: usize,
-    pub characters: usize,
-    pub first_page_sample: String,
-}
+pub use crate::services::extraction::ExtractionResult;
+
 #[derive(Deserialize, Default)]
 pub struct ForceQuery {
     pub force: Option<bool>,
@@ -216,54 +106,30 @@ pub async fn force_feed_refresh(
     Path(feed_id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<(StatusCode, Json<QueuedRefresh>), StatusCode> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM feeds WHERE id=? AND active=1)")
-            .bind(&feed_id)
-            .fetch_one(&pool)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !exists {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    queue_force(&pool, "feed", &feed_id, None, None).await
+    management::force_feed_refresh(&pool, &feed_id)
+        .await
+        .map(|queued| (StatusCode::ACCEPTED, Json(queued)))
+        .map_err(AppError::status)
 }
 
 pub async fn force_year_refresh(
     Path((feed_id, year)): Path<(String, i64)>,
     State(pool): State<SqlitePool>,
 ) -> Result<(StatusCode, Json<QueuedRefresh>), StatusCode> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM feed_years y JOIN feeds f ON f.id=y.feed_id WHERE y.feed_id=? AND y.year=? AND y.active=1 AND f.active=1)").bind(&feed_id).bind(year).fetch_one(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !exists {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    queue_force(&pool, "year", &feed_id, Some(year), None).await
+    management::force_year_refresh(&pool, &feed_id, year)
+        .await
+        .map(|queued| (StatusCode::ACCEPTED, Json(queued)))
+        .map_err(AppError::status)
 }
 
 pub async fn force_month_refresh(
     Path(month_id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<(StatusCode, Json<QueuedRefresh>), StatusCode> {
-    let row = sqlx::query_as::<_, (String, i64)>("SELECT m.feed_id,m.year FROM feed_months m JOIN feeds f ON f.id=m.feed_id JOIN feed_years y ON y.feed_id=m.feed_id AND y.year=m.year WHERE m.id=? AND m.active=1 AND y.active=1 AND f.active=1").bind(&month_id).fetch_optional(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
-    queue_force(&pool, "month", &row.0, Some(row.1), Some(&month_id)).await
-}
-
-async fn queue_force(
-    pool: &SqlitePool,
-    scope: &str,
-    feed_id: &str,
-    year: Option<i64>,
-    month_id: Option<&str>,
-) -> Result<(StatusCode, Json<QueuedRefresh>), StatusCode> {
-    let job_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO refresh_jobs (id,scope,feed_id,year,month_id,force,status) VALUES (?,?,?,?,?,1,'queued')")
-        .bind(&job_id).bind(scope).bind(feed_id).bind(year).bind(month_id).execute(pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(QueuedRefresh {
-            job_id,
-            status: "queued",
-        }),
-    ))
+    management::force_month_refresh(&pool, &month_id)
+        .await
+        .map(|queued| (StatusCode::ACCEPTED, Json(queued)))
+        .map_err(AppError::status)
 }
 
 pub async fn extract_document(
@@ -271,146 +137,25 @@ pub async fn extract_document(
     State(pool): State<SqlitePool>,
     Query(query): Query<ForceQuery>,
 ) -> Result<Json<ExtractionResult>, StatusCode> {
-    let row = sqlx::query_as::<_, (String, String, String, String, i64, String, String)>("SELECT fm.provider, fm.source_url, sd.source_path, sd.filename, sd.size_bytes, sd.content_fingerprint, f.id FROM source_documents sd JOIN feed_months fm ON fm.id = sd.month_id JOIN feed_years fy ON fy.feed_id=fm.feed_id AND fy.year=fm.year JOIN feeds f ON f.id=fm.feed_id WHERE sd.id = ? AND fm.active=1 AND fy.active=1 AND f.active=1")
-        .bind(&document_id).fetch_optional(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
-    let cache_fingerprint = crate::pdf_processing::cache_fingerprint(&row.5);
-    let cached_fingerprint = sqlx::query_scalar::<_, String>(
-        "SELECT content_fingerprint FROM cached_content WHERE document_id = ?",
+    crate::services::extraction::extract_document(
+        &pool,
+        &document_id,
+        query.force.unwrap_or(false),
+        &crate::config::AppConfig::runtime(),
     )
-    .bind(&document_id)
-    .fetch_optional(&pool)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !query.force.unwrap_or(false)
-        && cached_fingerprint.as_deref() == Some(cache_fingerprint.as_str())
-    {
-        // A matching cache is the last known-good extraction. Restore the
-        // document's publication/recovery state after a failed reprocess.
-        sqlx::query("UPDATE source_documents SET extraction_status='success', last_error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?")
-            .bind(&document_id).execute(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let (characters, pages, first_page) = sqlx::query_as::<_, (i64, i64, String)>("SELECT length(extracted_text), page_count, first_page_text FROM cached_content WHERE document_id = ?").bind(&document_id).fetch_one(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        return Ok(Json(ExtractionResult {
-            status: "cached",
-            page_count: pages as usize,
-            characters: characters as usize,
-            first_page_sample: first_page.chars().take(500).collect(),
-        }));
-    }
-    let maximum = std::env::var("MAX_PDF_BYTES")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(25 * 1024 * 1024);
-    let proxy = crate::proxy::resolve_for_feed(&pool, &row.6)
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let result = async {
-        let files = if row.1.starts_with("fixture://") {
-            crate::providers::local_fixtures::list_root_pdfs(&row.1).await
-        } else { match row.0.as_str() {
-            "yandex_disk" => crate::providers::yandex_disk::list_root_pdfs(&row.1, &proxy).await.map_err(|e| format!("source listing failed: {}", proxy.redact_text(&safe_error_text(&e.to_string())))),
-            "mail_cloud" => crate::providers::mail_cloud::list_root_pdfs(&row.1, &proxy).await.map_err(|e| format!("source listing failed: {}", proxy.redact_text(&safe_error_text(&e.to_string())))),
-            _ => return Err("unsupported provider".to_owned()),
-        }}?;
-        let file = files.iter().find(|f| f.path == row.2).ok_or_else(|| "source lookup failed: file is no longer present in the public folder".to_owned())?;
-        let bytes = if row.1.starts_with("fixture://") {
-            crate::providers::local_fixtures::download(file, maximum as u64).await
-        } else { match row.0.as_str() {
-            "yandex_disk" => crate::providers::yandex_disk::download(file, maximum as u64, &proxy).await.map_err(|e| format!("download failed: {}", proxy.redact_text(&safe_error_text(&e.to_string())))),
-            "mail_cloud" => crate::providers::mail_cloud::download(file, maximum as u64, &proxy).await.map_err(|e| format!("download failed: {}", proxy.redact_text(&safe_error_text(&e.to_string())))),
-            _ => unreachable!(),
-        }}?;
-        let mut extracted = crate::pdf_processing::extract_pdf(&bytes, maximum)
-            .map_err(|error| format!("PDF extraction failed: {}", safe_error_text(&error)))?;
-        crate::pdf_processing::repair_sponsr_title_from_filename(&row.3, &mut extracted);
-        crate::pdf_processing::remove_snmi_publication_timestamp(&row.3, &mut extracted);
-        extracted.html = crate::pdf_processing::normalize_article_heading_html(&extracted.html, &row.3);
-        extracted.markdown = crate::pdf_processing::html_to_markdown(&extracted.html);
-        let html = extracted.html.clone();
-        let classification = crate::pdf_processing::classify_promotion(&row.3, &extracted.first_page);
-        sqlx::query("INSERT INTO cached_content (document_id, content_fingerprint, extracted_text, first_page_text, sanitized_html, page_count) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(document_id) DO UPDATE SET content_fingerprint=excluded.content_fingerprint, extracted_text=excluded.extracted_text, first_page_text=excluded.first_page_text, sanitized_html=excluded.sanitized_html, page_count=excluded.page_count, processed_at=CURRENT_TIMESTAMP")
-            .bind(&document_id).bind(&cache_fingerprint).bind(&extracted.full_text).bind(&extracted.first_page).bind(html).bind(extracted.page_count as i64).execute(&pool).await.map_err(|_| "cache update failed".to_owned())?;
-        sqlx::query("UPDATE source_documents SET extraction_status='success', promotional_classification=?, last_error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(classification).bind(&document_id).execute(&pool).await.map_err(|_| "document status update failed".to_owned())?;
-        Ok::<_, String>((extracted.page_count, extracted.full_text.chars().count(), extracted.first_page))
-    }.await;
-    match result {
-        Ok((page_count, characters, first_page)) => Ok(Json(ExtractionResult {
-            status: "success",
-            page_count,
-            characters,
-            first_page_sample: first_page.chars().take(500).collect(),
-        })),
-        Err(error) => {
-            let error = proxy.redact_text(&safe_error_text(&error));
-            let _ = sqlx::query("UPDATE source_documents SET extraction_status='failure', last_error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(&error).bind(&document_id).execute(&pool).await;
-            Err(StatusCode::BAD_GATEWAY)
-        }
-    }
-}
-
-fn safe_error_text(error: &str) -> String {
-    error
-        .split_whitespace()
-        .map(|part| {
-            if part.contains("://") {
-                "[URL redacted]"
-            } else {
-                part
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(500)
-        .collect()
-}
-
-#[cfg(test)]
-mod safe_error_tests {
-    use super::safe_error_text;
-
-    #[test]
-    fn redacts_urls_from_stored_document_errors() {
-        let error = safe_error_text(
-            "request failed for https://files.example/a.pdf?signature=secret: timeout",
-        );
-        assert_eq!(error, "request failed for [URL redacted] timeout");
-        assert!(!error.contains("secret"));
-    }
+    .map(Json)
+    .map_err(crate::error::AppError::status)
 }
 
 pub async fn discover_month(
     Path(month_id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<DiscoveryResult>, StatusCode> {
-    let row = sqlx::query_as::<_, (String, String, String)>("SELECT fm.provider, fm.source_url, fm.feed_id FROM feed_months fm JOIN feed_years fy ON fy.feed_id=fm.feed_id AND fy.year=fm.year JOIN feeds f ON f.id=fm.feed_id WHERE fm.id = ? AND fm.active=1 AND fy.active=1 AND f.active=1")
-        .bind(&month_id).fetch_optional(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
-    let proxy = crate::proxy::resolve_for_feed(&pool, &row.2)
+    management::discover_month(&pool, &month_id)
         .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let files = if row.1.starts_with("fixture://") {
-        crate::providers::local_fixtures::list_root_pdfs(&row.1).await
-    } else {
-        match row.0.as_str() {
-            "yandex_disk" => crate::providers::yandex_disk::list_root_pdfs(&row.1, &proxy)
-                .await
-                .map_err(|e| e.to_string()),
-            "mail_cloud" => crate::providers::mail_cloud::list_root_pdfs(&row.1, &proxy)
-                .await
-                .map_err(|e| e.to_string()),
-            _ => return Err(StatusCode::BAD_REQUEST),
-        }
-    }
-    .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    for file in &files {
-        let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO source_documents (id, month_id, provider_file_id, source_path, filename, source_url, content_fingerprint, size_bytes, provider_modified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(month_id, source_path) DO UPDATE SET provider_file_id=excluded.provider_file_id, filename=excluded.filename, source_url=excluded.source_url, content_fingerprint=excluded.content_fingerprint, size_bytes=excluded.size_bytes, provider_modified_at=excluded.provider_modified_at, updated_at=CURRENT_TIMESTAMP")
-            .bind(id).bind(&month_id).bind(&file.provider_id).bind(&file.path).bind(&file.filename).bind(&file.public_url).bind(&file.fingerprint).bind(file.size as i64).bind(&file.modified)
-            .execute(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    Ok(Json(DiscoveryResult {
-        discovered_pdfs: files.len(),
-    }))
+        .map(Json)
+        .map_err(AppError::status)
 }
 
 pub async fn create_year(
@@ -418,22 +163,10 @@ pub async fn create_year(
     State(pool): State<SqlitePool>,
     Json(input): Json<YearInput>,
 ) -> Result<(StatusCode, Json<Year>), StatusCode> {
-    if !valid_year(input.year) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let result = sqlx::query("INSERT INTO feed_years (feed_id, year) SELECT id, ? FROM feeds WHERE id = ? AND active = 1")
-        .bind(input.year).bind(&feed_id).execute(&pool).await.map_err(|_| StatusCode::CONFLICT)?;
-    if result.rows_affected() == 0 {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    Ok((
-        StatusCode::CREATED,
-        Json(Year {
-            feed_id,
-            year: input.year,
-            active: true,
-        }),
-    ))
+    management::create_year(&pool, feed_id, input.year)
+        .await
+        .map(|year| (StatusCode::CREATED, Json(year)))
+        .map_err(AppError::status)
 }
 
 #[derive(Deserialize)]
@@ -446,64 +179,47 @@ pub async fn create_month(
     State(pool): State<SqlitePool>,
     Json(input): Json<MonthInput>,
 ) -> Result<(StatusCode, Json<Month>), StatusCode> {
-    if !valid_month(month) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let provider = crate::providers::validate_source_url(&input.source_url)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let result = sqlx::query("INSERT INTO feed_months (id, feed_id, year, month, provider, source_url) SELECT ?, y.feed_id, y.year, ?, ?, ? FROM feed_years y JOIN feeds f ON f.id=y.feed_id WHERE y.feed_id = ? AND y.year = ? AND y.active=1 AND f.active=1")
-        .bind(&id).bind(month).bind(provider).bind(input.source_url).bind(&feed_id).bind(year)
-        .execute(&pool).await.map_err(|_| StatusCode::CONFLICT)?;
-    if result.rows_affected() == 0 {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let record = sqlx::query_as::<_, Month>("SELECT id, feed_id, year, month, provider, source_url, active, last_attempt_at, next_refresh_at, last_result, last_error FROM feed_months WHERE id = ?")
-        .bind(id).fetch_one(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok((StatusCode::CREATED, Json(record)))
+    management::create_month(&pool, &feed_id, year, month, &input.source_url)
+        .await
+        .map(|month| (StatusCode::CREATED, Json(month)))
+        .map_err(AppError::status)
 }
 
 pub async fn list_years(
     Path(feed_id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<Vec<Year>>, StatusCode> {
-    sqlx::query_as::<_, Year>(
-        "SELECT feed_id, year, active FROM feed_years WHERE feed_id = ? ORDER BY year DESC",
-    )
-    .bind(feed_id)
-    .fetch_all(&pool)
-    .await
-    .map(Json)
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    crate::repositories::years::list(&pool, &feed_id)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn list_months(
     Path((feed_id, year)): Path<(String, i64)>,
     State(pool): State<SqlitePool>,
 ) -> Result<Json<Vec<Month>>, StatusCode> {
-    sqlx::query_as::<_, Month>("SELECT id, feed_id, year, month, provider, source_url, active, last_attempt_at, next_refresh_at, last_result, last_error FROM feed_months WHERE feed_id = ? AND year = ? ORDER BY month")
-        .bind(feed_id).bind(year).fetch_all(&pool).await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    crate::repositories::months::list(&pool, &feed_id, year)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn list(State(pool): State<SqlitePool>) -> Result<Json<Vec<Feed>>, StatusCode> {
-    sqlx::query_as::<_, Feed>("SELECT id, display_name, description, active, refresh_interval_seconds FROM feeds ORDER BY display_name")
-        .fetch_all(&pool).await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    crate::repositories::feeds::list(&pool)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn create(
     State(pool): State<SqlitePool>,
     Json(input): Json<FeedInput>,
 ) -> Result<(StatusCode, Json<Feed>), StatusCode> {
-    if !valid_feed_input(&input) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO feeds (id, slug, display_name, description, refresh_interval_seconds) VALUES (?, ?, ?, ?, ?)")
-        .bind(&id).bind(&id).bind(input.display_name.trim()).bind(input.description.trim()).bind(input.refresh_interval_seconds)
-        .execute(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let feed = sqlx::query_as::<_, Feed>("SELECT id, display_name, description, active, refresh_interval_seconds FROM feeds WHERE id = ?")
-        .bind(id).fetch_one(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok((StatusCode::CREATED, Json(feed)))
+    management::create(&pool, input)
+        .await
+        .map(|feed| (StatusCode::CREATED, Json(feed)))
+        .map_err(AppError::status)
 }
 
 pub async fn update(
@@ -511,33 +227,19 @@ pub async fn update(
     State(pool): State<SqlitePool>,
     Json(input): Json<FeedInput>,
 ) -> Result<Json<Feed>, StatusCode> {
-    if !valid_feed_input(&input) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let result = sqlx::query("UPDATE feeds SET display_name = ?, description = ?, refresh_interval_seconds = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND active = 1")
-        .bind(input.display_name.trim()).bind(input.description.trim()).bind(input.refresh_interval_seconds).bind(&id)
-        .execute(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if result.rows_affected() == 0 {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let feed = sqlx::query_as::<_, Feed>("SELECT id, display_name, description, active, refresh_interval_seconds FROM feeds WHERE id = ?")
-        .bind(id).fetch_one(&pool).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(feed))
+    management::update(&pool, &id, input)
+        .await
+        .map(Json)
+        .map_err(AppError::status)
 }
 
 pub async fn deactivate(
     Path(id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> impl IntoResponse {
-    match sqlx::query(
-        "UPDATE feeds SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND active = 1",
-    )
-    .bind(id)
-    .execute(&pool)
-    .await
-    {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
+    match crate::repositories::feeds::deactivate(&pool, &id).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -551,14 +253,9 @@ pub async fn restore_feed(Path(id): Path<String>, State(pool): State<SqlitePool>
 }
 
 async fn set_feed_active(pool: &SqlitePool, id: &str, active: bool) -> StatusCode {
-    match sqlx::query("UPDATE feeds SET active=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
-        .bind(active)
-        .bind(id)
-        .execute(pool)
-        .await
-    {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
+    match crate::repositories::feeds::set_active(pool, id, active).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -567,7 +264,11 @@ pub async fn permanently_delete_feed(
     Path(id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> StatusCode {
-    delete_scope(&pool, "DELETE FROM feeds WHERE id=?", vec![id]).await
+    match crate::repositories::feeds::delete(&pool, &id).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 pub async fn archive_year(
@@ -585,15 +286,9 @@ pub async fn restore_year(
 }
 
 async fn set_year_active(pool: &SqlitePool, feed_id: &str, year: i64, active: bool) -> StatusCode {
-    match sqlx::query("UPDATE feed_years SET active=? WHERE feed_id=? AND year=?")
-        .bind(active)
-        .bind(feed_id)
-        .bind(year)
-        .execute(pool)
-        .await
-    {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
+    match crate::repositories::years::set_active(pool, feed_id, year, active).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -602,12 +297,11 @@ pub async fn permanently_delete_year(
     Path((feed_id, year)): Path<(String, i64)>,
     State(pool): State<SqlitePool>,
 ) -> StatusCode {
-    delete_scope(
-        &pool,
-        "DELETE FROM feed_years WHERE feed_id=? AND year=?",
-        vec![feed_id, year.to_string()],
-    )
-    .await
+    match crate::repositories::years::delete(&pool, &feed_id, year).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 pub async fn archive_month(Path(id): Path<String>, State(pool): State<SqlitePool>) -> StatusCode {
@@ -619,14 +313,9 @@ pub async fn restore_month(Path(id): Path<String>, State(pool): State<SqlitePool
 }
 
 async fn set_month_active(pool: &SqlitePool, id: &str, active: bool) -> StatusCode {
-    match sqlx::query("UPDATE feed_months SET active=? WHERE id=?")
-        .bind(active)
-        .bind(id)
-        .execute(pool)
-        .await
-    {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
+    match crate::repositories::months::set_active(pool, id, active).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -635,17 +324,9 @@ pub async fn permanently_delete_month(
     Path(id): Path<String>,
     State(pool): State<SqlitePool>,
 ) -> StatusCode {
-    delete_scope(&pool, "DELETE FROM feed_months WHERE id=?", vec![id]).await
-}
-
-async fn delete_scope(pool: &SqlitePool, query: &str, values: Vec<String>) -> StatusCode {
-    let mut statement = sqlx::query(query);
-    for value in values {
-        statement = statement.bind(value);
-    }
-    match statement.execute(pool).await {
-        Ok(result) if result.rows_affected() > 0 => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
+    match crate::repositories::months::delete(&pool, &id).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

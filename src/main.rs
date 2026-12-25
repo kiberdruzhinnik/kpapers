@@ -13,7 +13,8 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use kpapers_api::{
-    auth, db, export, feed_api, forum_search, logging, proxy, proxy_settings, rss, scheduler,
+    auth, config::AppConfig, db, export, feed_api, forum_search, logging, proxy, proxy_settings,
+    rss, scheduler,
 };
 use std::{net::SocketAddr, process::ExitCode};
 
@@ -69,8 +70,7 @@ fn hash_password() -> Result<(), String> {
 }
 
 async fn healthcheck() -> Result<(), String> {
-    let url = std::env::var("HEALTHCHECK_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8080/healthz".to_owned());
+    let url = AppConfig::from_env().healthcheck_url;
     let response = reqwest::get(&url)
         .await
         .map_err(|error| format!("health check request failed: {error}"))?;
@@ -84,13 +84,12 @@ async fn healthcheck() -> Result<(), String> {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    proxy::validate_environment()
+    let config = AppConfig::initialize_runtime();
+    proxy::validate_setting(&config.proxy_url)
         .map_err(|error| std::io::Error::other(format!("invalid KPAPERS_PROXY_URL: {error}")))?;
-    let database_url =
-        std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://kpapers.db?mode=rwc".to_owned());
-    let pool = db::connect_and_migrate(&database_url).await?;
+    let pool = db::connect_and_migrate(&config.database_url).await?;
     tokio::spawn(scheduler::run(pool.clone()));
-    let auth = auth::AuthConfig::from_env()?;
+    let auth = auth::AuthConfig::from_config(config)?;
 
     let app = app(pool, auth);
     let address = SocketAddr::from(([0, 0, 0, 0], 8080));
@@ -290,6 +289,9 @@ async fn management_session() -> Json<HealthResponse> {
 struct HealthResponse {
     status: &'static str,
 }
+
+#[cfg(test)]
+mod router_contract;
 
 #[cfg(test)]
 mod test_support;

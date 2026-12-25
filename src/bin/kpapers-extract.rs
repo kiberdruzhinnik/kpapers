@@ -1,6 +1,10 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use kpapers_api::{pdf_processing, providers, proxy};
+use kpapers_api::{
+    config::{AppConfig, EnvValue},
+    providers, proxy,
+    services::extraction::{self, Output},
+};
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -8,7 +12,6 @@ use std::{
     process::ExitCode,
 };
 
-const DEFAULT_MAX_PDF_BYTES: usize = 25 * 1024 * 1024;
 const USAGE: &str = concat!(
     "Usage: kpapers-extract <SOURCE> <OUTPUT>\n",
     "Sources:\n",
@@ -100,9 +103,10 @@ fn has_url_scheme(source: &str) -> bool {
 }
 
 async fn run_provider_source(args: &CliArgs) -> Result<bool, String> {
-    proxy::validate_environment().map_err(|error| error.to_string())?;
-    let proxy = configured_proxy()?;
-    let maximum_bytes = maximum_pdf_bytes();
+    let config = AppConfig::from_env();
+    proxy::validate_setting(&config.proxy_url).map_err(|error| error.to_string())?;
+    let proxy = configured_proxy(&config)?;
+    let maximum_bytes = config.max_pdf_bytes;
     let resolved = resolve_provider_source(&args.source, &proxy).await?;
     match resolved.kind {
         providers::SourceKind::Folder => {
@@ -187,7 +191,7 @@ async fn process_provider_single_pdf(
 }
 
 async fn run_local_source(args: &CliArgs) -> Result<bool, String> {
-    let maximum_bytes = maximum_pdf_bytes();
+    let maximum_bytes = AppConfig::from_env().max_pdf_bytes;
     let (filename, bytes) = read_local_pdf(Path::new(&args.source), maximum_bytes as u64).await?;
     let result = process_single_pdf(
         &filename,
@@ -248,18 +252,9 @@ async fn download_provider_pdf(
     maximum_bytes: u64,
     proxy: &proxy::EffectiveProxy,
 ) -> Result<Vec<u8>, String> {
-    match provider {
-        "fixture" => providers::local_fixtures::download(file, maximum_bytes)
-            .await
-            .map_err(|error| provider_download_error(&error, proxy)),
-        "mail_cloud" => providers::mail_cloud::download(file, maximum_bytes, proxy)
-            .await
-            .map_err(|error| provider_download_error(&error.to_string(), proxy)),
-        "yandex_disk" => providers::yandex_disk::download(file, maximum_bytes, proxy)
-            .await
-            .map_err(|error| provider_download_error(&error.to_string(), proxy)),
-        _ => Err("unsupported provider".into()),
-    }
+    providers::download_extractor_pdf(provider, file, maximum_bytes, proxy)
+        .await
+        .map_err(|error| provider_download_error(&error, proxy))
 }
 
 fn provider_download_error(error: &str, proxy: &proxy::EffectiveProxy) -> String {
@@ -303,28 +298,18 @@ fn extract_cleaned_markdown(
     bytes: &[u8],
     maximum_bytes: usize,
 ) -> Result<String, String> {
-    let mut extracted = pdf_processing::extract_pdf(bytes, maximum_bytes)?;
-    pdf_processing::repair_sponsr_title_from_filename(filename, &mut extracted);
-    pdf_processing::remove_snmi_publication_timestamp(filename, &mut extracted);
-    Ok(extracted.markdown)
+    extraction::process_pdf(filename, bytes, maximum_bytes, Output::Cli)
+        .map(|(extracted, _)| extracted.markdown)
 }
 
-fn configured_proxy() -> Result<proxy::EffectiveProxy, String> {
-    match env::var("KPAPERS_PROXY_URL") {
-        Ok(value) if !value.trim().is_empty() => proxy::ProxyUrl::parse(&value)
+fn configured_proxy(config: &AppConfig) -> Result<proxy::EffectiveProxy, String> {
+    match &config.proxy_url {
+        EnvValue::Value(value) if !value.trim().is_empty() => proxy::ProxyUrl::parse(value)
             .map(proxy::EffectiveProxy::Proxy)
             .map_err(|error| error.to_string()),
-        Ok(_) | Err(env::VarError::NotPresent) => Ok(proxy::EffectiveProxy::Direct),
-        Err(env::VarError::NotUnicode(_)) => Err("proxy URL must be valid UTF-8".into()),
+        EnvValue::Value(_) | EnvValue::NotPresent => Ok(proxy::EffectiveProxy::Direct),
+        EnvValue::NotUnicode => Err("proxy URL must be valid UTF-8".into()),
     }
-}
-
-fn maximum_pdf_bytes() -> usize {
-    env::var("MAX_PDF_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_MAX_PDF_BYTES)
 }
 
 fn exit_code(failed: bool) -> ExitCode {
@@ -554,6 +539,7 @@ fn safe_error_text(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kpapers_api::config::DEFAULT_MAX_PDF_BYTES;
 
     fn remote_pdf(filename: &str, provider_id: &str) -> providers::RemotePdf {
         providers::RemotePdf {
