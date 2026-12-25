@@ -3,16 +3,34 @@
 
 #[path = "../../src/auth.rs"]
 mod auth;
+#[path = "../../src/config.rs"]
+mod config;
+#[allow(unused_imports)]
+#[path = "../../src/domain/mod.rs"]
+mod domain;
+#[path = "../../src/error.rs"]
+mod error;
 #[path = "../../src/feed_api.rs"]
 mod feed_api;
+#[allow(unused_imports)]
+#[path = "../../src/forum_search.rs"]
+mod forum_search;
+#[path = "../../src/logging.rs"]
+mod logging;
+#[path = "../../src/pdf/mod.rs"]
+mod pdf;
 #[path = "../../src/pdf_processing.rs"]
 mod pdf_processing;
 #[path = "../../src/providers/mod.rs"]
 mod providers;
 #[path = "../../src/proxy.rs"]
 mod proxy;
+#[path = "../../src/repositories/mod.rs"]
+mod repositories;
 #[path = "../../src/rss.rs"]
 mod rss;
+#[path = "../../src/services/mod.rs"]
+mod services;
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let Some((&selector, input)) = data.split_first() else {
         return;
@@ -73,10 +91,10 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
             pdf_processing::repair_sponsr_title_from_filename(&text, &mut extracted);
         }
         12 => {
-            let _ = rss::parse_publication_date(&text);
+            let _ = services::rss::parse_publication_date(&text);
         }
         13 => {
-            let _ = rss::parse_date(&text);
+            let _ = services::rss::parse_date(&text);
         }
         _ => {
             let _ = auth::valid_session_cookie(&text, &[b'f'; 32], 1_800_000_000);

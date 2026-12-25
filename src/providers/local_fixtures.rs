@@ -3,10 +3,13 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 fn root() -> Result<PathBuf, String> {
-    if std::env::var("E2E_FIXTURE_MODE").as_deref() != Ok("true") {
+    let config = crate::config::AppConfig::runtime();
+    if !config.e2e_fixture_mode {
         return Err("local PDF fixtures are disabled".into());
     }
-    std::env::var_os("E2E_FIXTURE_DIR")
+    config
+        .e2e_fixture_dir
+        .as_deref()
         .map(PathBuf::from)
         .ok_or_else(|| "E2E_FIXTURE_DIR is not set".into())
 }

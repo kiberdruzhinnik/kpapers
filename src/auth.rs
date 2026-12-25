@@ -1,3 +1,5 @@
+use crate::config::AppConfig;
+use crate::error::AppError;
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
     Extension, Json,
@@ -29,20 +31,27 @@ pub struct AuthConfig {
 
 impl AuthConfig {
     pub fn from_env() -> Result<Self, String> {
-        let username = std::env::var("OPERATOR_USERNAME").unwrap_or_else(|_| "operator".into());
-        let password_hash = std::env::var("OPERATOR_PASSWORD_HASH")
-            .map_err(|_| "OPERATOR_PASSWORD_HASH must be an Argon2 PHC hash".to_owned())?;
-        let key = std::env::var("SESSION_SIGNING_KEY")
-            .map_err(|_| "SESSION_SIGNING_KEY must be configured".to_owned())?;
+        Self::from_config(&AppConfig::from_env())
+    }
+
+    pub fn from_config(config: &AppConfig) -> Result<Self, String> {
+        let username = config.operator_username.clone();
+        let password_hash = config
+            .operator_password_hash
+            .as_str()
+            .ok_or_else(|| "OPERATOR_PASSWORD_HASH must be an Argon2 PHC hash".to_owned())?;
+        let key = config
+            .session_signing_key
+            .as_str()
+            .ok_or_else(|| "SESSION_SIGNING_KEY must be configured".to_owned())?;
         if key.len() < 32 {
             return Err("SESSION_SIGNING_KEY must be at least 32 bytes".into());
         }
-        let secure_cookie = std::env::var("COOKIE_SECURE").map_or(true, |v| v != "false");
         Ok(Self {
             username: username.into(),
-            password_hash: password_hash.into(),
-            signing_key: key.into_bytes().into(),
-            secure_cookie,
+            password_hash: password_hash.to_owned().into(),
+            signing_key: key.as_bytes().to_vec().into(),
+            secure_cookie: config.cookie_secure,
         })
     }
     fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -127,7 +136,7 @@ pub async fn login(
                 .is_ok()
         });
     if input.username != *auth.username || !valid_password {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return AppError::Unauthenticated.into_response();
     }
     let mut nonce = [0u8; 16];
     OsRng.fill_bytes(&mut nonce);
@@ -137,7 +146,7 @@ pub async fn login(
         URL_SAFE_NO_PAD.encode(nonce)
     );
     let Some(signature) = auth.sign(payload.as_bytes()) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return AppError::Internal.into_response();
     };
     let token = URL_SAFE_NO_PAD.encode([payload.as_bytes(), signature.as_slice()].concat());
     let secure = if auth.secure_cookie { "; Secure" } else { "" };
@@ -171,7 +180,7 @@ pub async fn require_session(
     next: Next,
 ) -> Response {
     if !auth.valid_session(request.headers()) {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return AppError::Unauthenticated.into_response();
     }
     next.run(request).await
 }
@@ -185,6 +194,49 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn from_config_preserves_environment_validation_errors() {
+        fn error(config: &AppConfig) -> String {
+            match AuthConfig::from_config(config) {
+                Ok(_) => panic!("expected auth config error"),
+                Err(error) => error,
+            }
+        }
+
+        let empty = AppConfig::from_lookup(|_| None);
+        assert_eq!(
+            error(&empty),
+            "OPERATOR_PASSWORD_HASH must be an Argon2 PHC hash"
+        );
+        let missing_key = AppConfig::from_lookup(|name| match name {
+            "OPERATOR_PASSWORD_HASH" => Some(OsString::from("hash")),
+            _ => None,
+        });
+        assert_eq!(
+            error(&missing_key),
+            "SESSION_SIGNING_KEY must be configured"
+        );
+        let short_key = AppConfig::from_lookup(|name| match name {
+            "OPERATOR_PASSWORD_HASH" => Some(OsString::from("hash")),
+            "SESSION_SIGNING_KEY" => Some(OsString::from("short")),
+            _ => None,
+        });
+        assert_eq!(
+            error(&short_key),
+            "SESSION_SIGNING_KEY must be at least 32 bytes"
+        );
+        let valid = AppConfig::from_lookup(|name| match name {
+            "OPERATOR_PASSWORD_HASH" => Some(OsString::from("hash")),
+            "SESSION_SIGNING_KEY" => Some(OsString::from("k".repeat(32))),
+            "COOKIE_SECURE" => Some(OsString::from("false")),
+            _ => None,
+        });
+        let auth = AuthConfig::from_config(&valid).expect("valid auth config");
+        assert_eq!(&*auth.username, "operator");
+        assert!(!auth.secure_cookie);
+    }
 
     fn config() -> AuthConfig {
         AuthConfig {

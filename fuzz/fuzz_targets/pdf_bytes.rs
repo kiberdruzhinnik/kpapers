@@ -1,6 +1,9 @@
 #![no_main]
 #![allow(dead_code)]
 
+#[allow(unused_imports)]
+#[path = "../../src/pdf/mod.rs"]
+mod pdf;
 #[path = "../../src/pdf_processing.rs"]
 mod pdf_processing;
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {

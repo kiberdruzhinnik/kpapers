@@ -1,3 +1,4 @@
+pub(crate) mod dispatch;
 pub mod local_fixtures;
 pub mod mail_cloud;
 pub mod yandex_disk;
@@ -27,6 +28,20 @@ pub struct ResolvedProviderSource {
     pub provider: &'static str,
     pub kind: SourceKind,
     pub files: Vec<RemotePdf>,
+}
+
+pub async fn download_extractor_pdf(
+    provider: &str,
+    file: &RemotePdf,
+    maximum_bytes: u64,
+    proxy: &EffectiveProxy,
+) -> Result<Vec<u8>, String> {
+    let provider = if provider == "fixture" {
+        dispatch::Provider::Fixture
+    } else {
+        dispatch::Provider::from_key(provider).map_err(str::to_owned)?
+    };
+    provider.download(file, maximum_bytes, proxy).await
 }
 
 const MAX_DOWNLOAD_REDIRECTS: usize = 5;
@@ -266,7 +281,7 @@ pub fn safe_client(
 pub fn validate_source_url(raw: &str) -> Result<&'static str, &'static str> {
     let url = url::Url::parse(raw).map_err(|_| "invalid URL")?;
     if url.scheme() == "fixture"
-        && std::env::var("E2E_FIXTURE_MODE").as_deref() == Ok("true")
+        && crate::config::AppConfig::runtime().e2e_fixture_mode
         && url.host_str().is_some_and(|host| {
             !host.is_empty()
                 && host

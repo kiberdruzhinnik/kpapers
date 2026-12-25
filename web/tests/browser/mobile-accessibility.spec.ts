@@ -11,6 +11,8 @@ test("phone layout keeps navigation, management validation, and keyboard sign-in
   await page.keyboard.press("Tab")
   await page.keyboard.press("Enter")
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible()
+  // The sign-in toast overlaps the navigation trigger at this viewport.
+  await expect(page.getByText("Signed in", { exact: true })).toBeHidden({ timeout: 10_000 })
 
   await page.getByRole("button", { name: "Open navigation" }).click()
   const mobileNav = page.getByRole("navigation", { name: "Primary navigation" })
