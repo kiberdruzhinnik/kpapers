@@ -30,7 +30,7 @@ Compare the current branch, the patched crate upgrade with only resolution chang
 
 ### Check dependency freshness before managed builds
 
-The Rust checks verify both manifests before compilation. The extractor release workflow and Docker compile steps verify the application manifest. The gate uses `cargo update --locked` to consult the registry and fail when Cargo would change the lockfile. Dependency refresh remains an explicit `cargo update` followed by review of the diff. For direct local builds, run `./scripts/check-cargo-freshness.sh` before invoking Cargo.
+The Rust checks verify both manifests before compilation. The extractor release workflow and Docker compile steps verify the application manifest. The gate uses `cargo update --locked` to consult the registry and fail when Cargo would change the lockfile. Run the gate with the same stable Rust toolchain used to compile: CI uses the stable toolchain and Docker uses `rust:1-bookworm`. If that toolchain finds a newer compatible resolution, update both lockfiles with it, rerun the regression suite, and verify freshness before compiling. Dependency refresh remains an explicit `cargo update` followed by review of the diff. For direct local builds, run `./scripts/check-cargo-freshness.sh` before invoking Cargo.
 
 ### Gate completion on the baseline
 

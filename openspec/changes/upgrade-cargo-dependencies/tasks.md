@@ -13,10 +13,10 @@
 
 ## 3. Refresh all compatible dependencies
 
-- [x] 3.1 Run `cargo update` across the dependency graph with the supported Rust toolchain. Record the resolution in `Cargo.lock` and confirm with `cargo update --dry-run` that zero further compatible updates are pending. Document any packages held back by constraints.
+- [x] 3.1 Run `cargo update` across the dependency graph with the stable Rust toolchain used by CI and Docker. Record the resolution in both lockfiles and confirm with the pre-build freshness gate that zero further compatible updates are pending. Document any packages held back by constraints.
 - [x] 3.2 Rerun the PDF regression set with the refreshed lockfile and compare it with the crate-only upgrade. Fix any new differences and verify existing fixture expectations still pass.
 
-- [x] 3.3 Gate managed builds on Cargo lockfile freshness. Verify that both current manifests pass and a temporary stale lockfile fails without being modified.
+- [x] 3.3 Gate managed builds on Cargo lockfile freshness. Verify both current manifests with the CI/Docker toolchain and confirm a temporary stale lockfile fails without being modified.
 
 ## 4. Acceptance
 

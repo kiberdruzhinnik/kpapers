@@ -66,4 +66,6 @@ The chart still measures 1033 × 458 and remains between its introduction and le
 
 ## Final verification
 
-The workspace resolves the patched 0.3.81 path dependency. `cargo test --locked --all-targets --no-fail-fast` passed all 272 tests, including the approved Russian List output, chart placement, bold emphasis, malformed PDF handling, the complete extraction golden corpus, and cache reprocessing with last-success retention. The extraction pipeline revision is 55. Application and fuzz Clippy checks passed, and both Cargo update dry runs selected zero further compatible updates.
+The workspace resolves the patched 0.3.81 path dependency. `cargo test --locked --all-targets --no-fail-fast` passed all 272 tests, including the approved Russian List output, chart placement, bold emphasis, malformed PDF handling, the complete extraction golden corpus, and cache reprocessing with last-success retention. The extraction pipeline revision is 55. Application and fuzz Clippy checks passed.
+
+The managed Docker build uses the current stable Rust image, which selected `proc-macro2` 1.0.109 while the earlier lockfiles had been resolved on Rust 1.93.1. Both lockfiles were refreshed with Rust 1.100.1, the CI/Docker stable toolchain at verification time. The freshness gate reported zero further compatible updates for the app and fuzz manifests, and `scripts/check-rust.sh` passed on Rust 1.100.1 with all 272 tests passing.
