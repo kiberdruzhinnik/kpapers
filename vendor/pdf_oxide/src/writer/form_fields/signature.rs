@@ -23,6 +23,10 @@ pub struct SignatureWidget {
     tooltip: Option<String>,
     /// Read-only flag
     read_only: bool,
+    /// Fields locked when this one is signed (`/Lock`)
+    lock: Option<crate::signature_fields::FieldLock>,
+    /// Seed values the signature must follow (`/SV`)
+    seed: Option<crate::signature_fields::SeedValue>,
 }
 
 impl SignatureWidget {
@@ -33,6 +37,8 @@ impl SignatureWidget {
             rect,
             tooltip: None,
             read_only: false,
+            lock: None,
+            seed: None,
         }
     }
 
@@ -45,6 +51,18 @@ impl SignatureWidget {
     /// Mark the field as read-only (viewer shows it but won't let it be signed).
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+
+    /// Lock fields when this one is signed (`/Lock`, ISO 32000-1 Table 233).
+    pub fn with_lock(mut self, lock: crate::signature_fields::FieldLock) -> Self {
+        self.lock = Some(lock);
+        self
+    }
+
+    /// Constrain the signature applied to this field (`/SV`, Table 234).
+    pub fn with_seed_value(mut self, seed: crate::signature_fields::SeedValue) -> Self {
+        self.seed = Some(seed);
         self
     }
 
@@ -93,6 +111,12 @@ impl FormFieldWidget for SignatureWidget {
         if let Some(ref tip) = self.tooltip {
             dict.insert("TU".to_string(), Object::text_string(tip));
         }
+        if let Some(ref lock) = self.lock {
+            dict.insert("Lock".to_string(), Object::Dictionary(lock.to_dict()));
+        }
+        if let Some(ref seed) = self.seed {
+            dict.insert("SV".to_string(), Object::Dictionary(seed.to_dict()));
+        }
         dict
     }
 
@@ -115,3 +139,7 @@ impl FormFieldWidget for SignatureWidget {
         dict
     }
 }
+
+#[cfg(test)]
+#[path = "_tests/signature__tests.rs"]
+mod tests;

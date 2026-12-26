@@ -18,6 +18,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     mkdir -p src/bin \
     && printf 'pub fn main() {}\n' > src/lib.rs \
     && printf 'fn main() {}\n' > src/bin/kpapers-extract.rs \
+    && cargo update --locked \
     && cargo build --release --locked --target x86_64-unknown-linux-musl --bin kpapers-extract \
     && rm -rf src
 
@@ -27,6 +28,7 @@ COPY migrations ./migrations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     find src -type f -exec touch {} + \
+    && cargo update --locked \
     && cargo build --release --locked --target x86_64-unknown-linux-musl --bin kpapers-extract \
     && mkdir -p /app/output-dir
 

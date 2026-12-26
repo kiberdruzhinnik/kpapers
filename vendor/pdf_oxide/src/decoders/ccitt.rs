@@ -11,6 +11,13 @@
 //!
 //! PDF Spec: ISO 32000-1:2008 §7.4.6 (CCITTFaxDecode); algorithm: ITU-T T.6/T.4.
 
+// Values read from the file enter here: a cast that truncates, wraps or drops
+// a sign turns an out-of-range value into a plausible wrong one.
+#![deny(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 use crate::decoders::{CcittParams, StreamDecoder};
 use crate::error::{Error, Result};
 use crate::extractors::ccitt_bilevel::{append_transition_row, transitions_to_bytes};
@@ -46,6 +53,38 @@ pub struct CcittDecoded {
     pub recovered_partial: bool,
 }
 
+/// The decoder's row geometry is `u16`-wide, so a `/Columns` beyond that is
+/// refused rather than truncated.
+///
+/// `params.columns as u16` silently wrapped: `/Columns 200000` became 3,392, so
+/// the decoder sized every row — and therefore the packed buffer and
+/// [`MAX_CCITT_PACKED_BYTES`] — from a width the file never declared. A cap
+/// computed from a wrapped width is not a cap.
+///
+/// The transition buffers are `Vec<u16>` indexed by pixel column, which is
+/// where the 65,535 ceiling comes from; `ccitt_bilevel.rs` already removed the
+/// same narrowing at its own entry point for the same reason.
+fn decoder_width(params: &CcittParams) -> Result<u16> {
+    if params.columns == 0 {
+        return Err(Error::Decode("CCITT decode requires /Columns".to_string()));
+    }
+    u16::try_from(params.columns).map_err(|_| {
+        Error::Decode(format!(
+            "CCITT /Columns {} exceeds the decoder limit of {}",
+            params.columns,
+            u16::MAX
+        ))
+    })
+}
+
+/// Whether an end-of-block (Group 4 EOFB, Group 3 RTC) pattern is read past:
+/// under `/EndOfBlock false` (Table 11) the data has none, so the image ends
+/// at `/Rows`, not at a pattern, while rows remain. Without `/Rows` there is
+/// no other end to wait for.
+fn reads_past_end_of_block(params: &CcittParams, decoded_rows: usize) -> bool {
+    !params.end_of_block && params.rows.is_some_and(|h| decoded_rows < h as usize)
+}
+
 /// Decode a CCITT codestream to packed bilevel bytes, dispatching on `/K`:
 /// Group 4 (T.6, `K < 0`) here, Group 3 (T.4, `K >= 0`) in [`decode_g3`].
 ///
@@ -53,10 +92,7 @@ pub struct CcittDecoded {
 /// undecodable) — the caller may then fall back.
 /// `BlackIs1` is NOT applied here; the caller owns that inversion.
 pub fn decode(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
-    let width = params.columns as u16;
-    if width == 0 {
-        return Err(Error::Decode("CCITT decode requires /Columns".to_string()));
-    }
+    let width = decoder_width(params)?;
     if !params.is_group_4() {
         // Group 3: K == 0 is pure 1-D (Modified Huffman); K > 0 is mixed 1-D/2-D.
         return decode_g3(data, params);
@@ -95,7 +131,16 @@ pub fn decode(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
         }
 
         current.clear();
+        let row_start = reader.bit;
         match decode_row_g4(&mut reader, &reference, width, &mut current) {
+            // Table 11: with /EndOfBlock false the data carries no
+            // end-of-block pattern, so one does not end an image whose
+            // /Rows are still to come (once the pattern is consumed).
+            RowStatus::EndOfBlock
+                if reader.bit > row_start && reads_past_end_of_block(params, decoded_rows) =>
+            {
+                continue
+            },
             RowStatus::EndOfBlock => break, // clean EOFB
             RowStatus::AllocationFailed => {
                 return Err(Error::Decode(
@@ -150,7 +195,7 @@ pub fn decode(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
 /// return-to-control terminator. Shares the run tables, reference-line walk and
 /// recovery contract with the Group 4 path. `BlackIs1` is the caller's to apply.
 fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
-    let width = params.columns as u16;
+    let width = decoder_width(params)?;
     let two_dimensional = params.k > 0;
     let bytes_per_row = (width as usize).div_ceil(8);
     let mut reader = BitReader::new(data);
@@ -160,6 +205,15 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
     let mut decoded_rows = 0usize;
     let mut byte_align = params.encoded_byte_align;
     let mut recovered = false;
+    // Table 11: with /EndOfLine (and K >= 0, which every Group 3 stream has),
+    // up to /DamagedRowsBeforeError damaged rows are tolerated.
+    let tolerate = if params.end_of_line {
+        params.damaged_rows_before_error
+    } else {
+        0
+    };
+    let mut damaged_rows = 0u32;
+    let mut previous_damaged = false;
 
     loop {
         if let Some(h) = params.rows {
@@ -180,7 +234,7 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
             }
             break;
         }
-        if eols >= 6 {
+        if eols >= 6 && !reads_past_end_of_block(params, decoded_rows) {
             break;
         }
 
@@ -197,6 +251,7 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
             true
         };
 
+        let row_start = reader.bit;
         current.clear();
         let status = if one_d {
             decode_row_g3_1d(&mut reader, width, &mut current)
@@ -204,6 +259,11 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
             decode_row_g4(&mut reader, &reference, width, &mut current)
         };
         match status {
+            RowStatus::EndOfBlock
+                if reader.bit > row_start && reads_past_end_of_block(params, decoded_rows) =>
+            {
+                continue
+            },
             RowStatus::EndOfBlock => break,
             RowStatus::AllocationFailed => {
                 return Err(Error::Decode(
@@ -211,6 +271,23 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
                 ));
             },
             RowStatus::Error => {
+                // A tolerated damaged row ends at the next EOL, and is
+                // replaced by the previous row if that row was not damaged,
+                // otherwise by a white row (Table 11).
+                if damaged_rows < tolerate {
+                    reader.bit = row_start;
+                    if seek_eol(&mut reader) {
+                        damaged_rows += 1;
+                        if previous_damaged {
+                            reference.clear(); // a white row
+                        }
+                        append_transition_row(&mut out, &reference, width as usize)?;
+                        previous_damaged = true;
+                        recovered = true;
+                        decoded_rows += 1;
+                        continue;
+                    }
+                }
                 if decoded_rows >= 1 {
                     recovered = true; // keep decoded rows; do NOT blank the page
                     break;
@@ -223,6 +300,7 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
                 append_transition_row(&mut out, &current, width as usize)?;
                 std::mem::swap(&mut reference, &mut current);
                 decoded_rows += 1;
+                previous_damaged = false;
             },
         }
     }
@@ -250,6 +328,37 @@ fn decode_g3(data: &[u8], params: &CcittParams) -> Result<CcittDecoded> {
     })
 }
 
+/// The largest packed CCITT buffer this decoder will allocate.
+///
+/// **This is ours, not the spec's.** ISO 32000-1:2008 Table 11
+/// (`docs/spec/pdf.md:2692`) puts no ceiling on `/Columns` or `/Rows`, and
+/// Annex C.3 (`docs/spec/pdf.md:41253`) is explicit that implementation limits
+/// belong to the implementation. So it is written down with its arithmetic
+/// rather than left implied.
+///
+/// Sizing, in packed bytes for a bilevel page:
+///
+/// | page | dpi | pixels | packed |
+/// |---|---:|---|---:|
+/// | A4 | 600 | 4,960 x 7,016 | 4.4 MB |
+/// | A4 | 1200 | 9,920 x 14,032 | 17.4 MB |
+/// | A0 | 600 | 19,860 x 28,080 | 69.7 MB |
+///
+/// 128 MiB clears the largest of those by 1.8x, and a 600 dpi A4 fax — which
+/// is what CCITT is for — by 29x.
+///
+/// Reached **1,493 MB of peak RSS from an 800-byte file** by declaring
+/// `/Rows` with no relation to `/Height`. The guards already here were
+/// overflow-safe and allocation-failure-safe but had no cap: `checked_mul`
+/// catches `usize` overflow and `try_reserve_exact` catches OOM, so a 1.5 GB
+/// reserve on a 14 GB box simply *succeeds*. Four reference implementations
+/// stayed between 14 MB and 52 MB on the same fixtures.
+///
+/// The cap lives inside the allocation helper, not at its callers, so no
+/// future caller can route around it — which is how the cross-check in
+/// `PageRenderer` came to protect one surface and not the other.
+pub const MAX_CCITT_PACKED_BYTES: usize = 128 * 1024 * 1024;
+
 fn packed_output_buffer(bytes_per_row: usize, rows: Option<u32>) -> Result<Vec<u8>> {
     let Some(rows) = rows else {
         return Ok(Vec::new());
@@ -259,6 +368,13 @@ fn packed_output_buffer(bytes_per_row: usize, rows: Option<u32>) -> Result<Vec<u
     let capacity = bytes_per_row
         .checked_mul(rows)
         .ok_or_else(|| Error::Decode("CCITT packed output size overflow".to_string()))?;
+    if capacity > MAX_CCITT_PACKED_BYTES {
+        return Err(Error::Decode(format!(
+            "CCITT packed output would need {capacity} bytes, above the \
+             {MAX_CCITT_PACKED_BYTES}-byte decoder cap ({bytes_per_row} bytes \
+             per row x {rows} rows)"
+        )));
+    }
     let mut output = Vec::new();
     output.try_reserve_exact(capacity).map_err(|_| {
         Error::Decode(format!("Unable to allocate {capacity} bytes for CCITT packed output"))
@@ -305,6 +421,24 @@ fn decode_row_g3_1d(reader: &mut BitReader, width: u16, current: &mut Vec<u16>) 
         white = !white;
     }
     RowStatus::Ok
+}
+
+/// Move the cursor to the start of the next EOL (eleven or more zero bits
+/// and a one), the end of a damaged row. `false` when no EOL follows.
+fn seek_eol(reader: &mut BitReader) -> bool {
+    let mut zeros = 0usize;
+    while let Some(bit) = reader.peek(1) {
+        reader.consume(1);
+        if bit == 0 {
+            zeros += 1;
+        } else if zeros >= 11 {
+            reader.bit -= zeros + 1;
+            return true;
+        } else {
+            zeros = 0;
+        }
+    }
+    false
 }
 
 /// Consume a maximal run of EOL codes at the cursor (`>= 11` zero bits — fill
@@ -379,7 +513,8 @@ impl<'a> BitReader<'a> {
     }
 
     fn bits_to_byte_boundary(&self) -> u8 {
-        ((8 - (self.bit % 8)) % 8) as u8
+        // A remainder below 8.
+        u8::try_from((8 - (self.bit % 8)) % 8).unwrap_or(0)
     }
 
     fn eod(&self) -> bool {
@@ -579,7 +714,10 @@ fn decode_row_g4(
                 if a1i < 0 || a1i > width as i32 {
                     break; // malformed → end the line, keep what we have
                 }
-                let a1 = a1i as u16;
+                // Within 0..=width, and width is a u16.
+                let Ok(a1) = u16::try_from(a1i) else {
+                    break;
+                };
                 if a1 < width && !try_push_transition(current, a1) {
                     return RowStatus::AllocationFailed;
                 }
@@ -689,285 +827,5 @@ static BLACK_CODES: &[(u8, u16, u16)] = &[
 ];
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_ccitt_decode_passthrough() {
-        let decoder = CcittFaxDecoder;
-        let ccitt_data = b"\x00\x01\x02\x03";
-        assert_eq!(decoder.decode(ccitt_data).unwrap(), ccitt_data);
-    }
-
-    #[test]
-    fn test_ccitt_decoder_name() {
-        assert_eq!(CcittFaxDecoder.name(), "CCITTFaxDecode");
-    }
-
-    #[test]
-    fn tables_are_prefix_free() {
-        for table in [WHITE_CODES, BLACK_CODES] {
-            for &(la, ca, _) in table {
-                for &(lb, cb, _) in table {
-                    if lb > la && (cb >> (lb - la)) == ca {
-                        panic!("non-prefix-free pair: ({la},{ca:b}) vs ({lb},{cb:b})");
-                    }
-                }
-            }
-        }
-    }
-
-    fn p(params: CcittParams, bits: &str) -> Result<CcittDecoded> {
-        // Pack an MSB-first bit string into bytes (zero-padded to a byte).
-        let mut bytes = Vec::new();
-        let mut acc = 0u8;
-        let mut n = 0u8;
-        for ch in bits.chars().filter(|c| *c == '0' || *c == '1') {
-            acc = (acc << 1) | (ch == '1') as u8;
-            n += 1;
-            if n == 8 {
-                bytes.push(acc);
-                acc = 0;
-                n = 0;
-            }
-        }
-        if n > 0 {
-            bytes.push(acc << (8 - n));
-        }
-        decode(&bytes, &params)
-    }
-
-    #[test]
-    fn g4_all_white_row_v0() {
-        // 8-wide, 1 row. V0 against the imaginary white ref → all-white row.
-        let params = CcittParams {
-            k: -1,
-            columns: 8,
-            rows: Some(1),
-            ..Default::default()
-        };
-        let d = p(params, "1").unwrap();
-        assert_eq!(d.rows_decoded, 1);
-        assert_eq!(d.data, vec![0u8]); // all white
-        assert!(!d.recovered_partial);
-    }
-
-    #[test]
-    fn g4_horizontal_white3_black2() {
-        // 8-wide row: Horizontal (001) + white run 3 (1000) + black run 2 (11)
-        // ⇒ transitions [3,5], leaving a0=5; a trailing V0 (1) extends the final
-        // white run to the right edge, completing the row.
-        let params = CcittParams {
-            k: -1,
-            columns: 8,
-            rows: Some(1),
-            ..Default::default()
-        };
-        let d = p(params, "001 1000 11 1").unwrap();
-        // pixels: white[0..3) black[3..5) white[5..8) ⇒ 0b00011000 = 0x18
-        assert_eq!(d.data, vec![0b0001_1000]);
-    }
-
-    #[test]
-    fn g4_negative_k_with_unknown_rows_grows_output_fallibly() {
-        let params = CcittParams {
-            k: -2,
-            columns: 8,
-            rows: None,
-            ..Default::default()
-        };
-        let d = p(params, "001 1000 11 1 000000000001").unwrap();
-        assert_eq!(d.rows_decoded, 1);
-        assert_eq!(d.data, vec![0b0001_1000]);
-        assert!(!d.recovered_partial);
-    }
-
-    #[test]
-    fn g4_encoded_byte_align() {
-        // Two all-white rows, each coded as a single V0 (`1`). Row 0's 1-bit
-        // code is byte-padded, so the stream is [0x80, 0x80]. WITH
-        // /EncodedByteAlign both rows decode; WITHOUT it the fill zeros after
-        // row 0 mis-read as an invalid mode and the 2nd row is unrecoverable —
-        // exactly the real-world fax-scanner failure of issue #738.
-        let aligned = CcittParams {
-            k: -1,
-            columns: 8,
-            rows: Some(2),
-            encoded_byte_align: true,
-            ..Default::default()
-        };
-        let d = decode(&[0x80, 0x80], &aligned).unwrap();
-        assert_eq!(d.rows_decoded, 2);
-        assert_eq!(d.data, vec![0u8, 0u8]); // both rows white
-        assert!(!d.recovered_partial);
-
-        let unaligned = CcittParams {
-            encoded_byte_align: false,
-            ..aligned
-        };
-        let d2 = decode(&[0x80, 0x80], &unaligned).unwrap();
-        // Without alignment the 2nd row can't be found → 1 row decoded, the rest
-        // recovered (white-padded) — NOT a silently-blank full page.
-        assert_eq!(d2.rows_decoded, 1);
-        assert!(d2.recovered_partial);
-    }
-
-    #[test]
-    fn g4_zero_rows_errs_not_white() {
-        // Garbage that cannot start a row → Err, NOT an all-white Ok buffer.
-        let params = CcittParams {
-            k: -1,
-            columns: 8,
-            rows: Some(4),
-            ..Default::default()
-        };
-        // "000000000000000" is the EOL/EOFB region but with no valid first mode
-        // before data ends → no rows.
-        let d = p(params, "000000000001"); // single EOL = immediate EOFB
-                                           // EOFB on the very first read → EndOfBlock with 0 rows → padded white.
-                                           // That is a legitimately-blank scan, so it returns Ok(all white). A
-                                           // truly undecodable stream errors instead:
-        assert!(d.is_ok());
-        let bad = CcittParams {
-            k: -1,
-            columns: 8,
-            rows: Some(4),
-            ..Default::default()
-        };
-        // 0b0000001 = Extension as the very first mode → Error, 0 rows → Err.
-        assert!(p(bad, "0000001").is_err());
-    }
-
-    // -- Group 3 (T.4) --------------------------------------------------------
-
-    #[test]
-    fn g3_1d_all_white_row() {
-        // 8-wide K=0 row: a single white run of 8 (MH code 10011).
-        let params = CcittParams {
-            k: 0,
-            columns: 8,
-            rows: Some(1),
-            ..Default::default()
-        };
-        let d = p(params, "10011").unwrap();
-        assert_eq!(d.rows_decoded, 1);
-        assert_eq!(d.data, vec![0u8]); // all white
-        assert!(!d.recovered_partial);
-    }
-
-    #[test]
-    fn g3_1d_white3_black2() {
-        // 8-wide K=0 row: white run 3 (1000) + black run 2 (11) + white run 3
-        // (1000) ⇒ transitions [3,5] ⇒ 0b0001_1000, identical to the G4 case.
-        let params = CcittParams {
-            k: 0,
-            columns: 8,
-            rows: Some(1),
-            ..Default::default()
-        };
-        let d = p(params, "1000 11 1000").unwrap();
-        assert_eq!(d.data, vec![0b0001_1000]);
-    }
-
-    #[test]
-    fn g3_1d_eol_delimited_rows() {
-        // Two all-white rows, each preceded by an EOL (000000000001) as a real
-        // T.4 stream emits. The EOLs must be swallowed, not mis-read as runs.
-        let params = CcittParams {
-            k: 0,
-            columns: 8,
-            rows: Some(2),
-            end_of_line: true,
-            ..Default::default()
-        };
-        let d = p(params, "000000000001 10011 000000000001 10011").unwrap();
-        assert_eq!(d.rows_decoded, 2);
-        assert_eq!(d.data, vec![0u8, 0u8]);
-        assert!(!d.recovered_partial);
-    }
-
-    #[test]
-    fn g3_1d_rtc_terminates() {
-        // One white row then a return-to-control (6 EOLs) ⇒ stop cleanly; the
-        // declared 3rd/4th rows are white-padded, not reported as decoded.
-        let params = CcittParams {
-            k: 0,
-            columns: 8,
-            rows: Some(4),
-            ..Default::default()
-        };
-        let rtc = "000000000001".repeat(6);
-        let d = p(params, &format!("10011 {rtc}")).unwrap();
-        assert_eq!(d.rows_decoded, 1);
-        assert_eq!(d.data, vec![0u8; 4]); // padded to declared height
-    }
-
-    // Real libtiff output for one 128×64 bilevel image, encoded both ways. The
-    // G4 path is already trusted, so decoding the G3 (K=0) stream to the *same*
-    // bitmap proves the new Modified-Huffman path — this is the codestream shape
-    // behind the blank-page reports (K=0 / Group 3 1-D), which the in-house
-    // decoder previously rejected outright.
-    #[rustfmt::skip]
-    const G3_1D_STREAM: &[u8] = &[
-        0,17,192,240,103,0,24,3,193,104,0,77,120,3,192,172,0,77,92,1,224,176,0,38,165,0,120,19,128,9,168,176,7,
-        129,184,0,154,132,128,60,20,192,4,212,60,1,224,202,0,38,162,137,1,224,160,0,77,69,18,3,193,64,0,154,138,
-        36,7,130,128,1,53,20,72,15,5,0,2,106,40,144,30,10,0,4,212,81,32,60,20,0,9,168,162,64,120,40,0,19,81,68,
-        128,240,80,0,38,162,137,1,224,160,0,77,69,18,3,193,64,0,154,138,36,7,130,128,1,53,20,72,15,5,0,2,106,40,
-        144,30,10,0,4,212,81,64,60,54,0,9,168,162,74,5,138,0,252,0,77,69,18,160,199,221,15,14,7,160,1,53,20,72,
-        227,29,142,99,129,232,0,77,69,18,29,138,224,126,0,38,162,137,9,10,12,112,61,0,9,168,162,65,45,14,135,135,
-        3,208,0,154,138,36,20,117,8,120,112,61,0,9,168,162,65,97,112,31,128,9,168,162,64,196,1,240,0,154,138,36,
-        25,224,15,64,2,106,40,144,108,176,102,0,19,81,68,128,188,1,96,0,154,138,36,25,80,11,32,2,106,40,144,102,
-        64,20,0,9,168,162,64,209,0,112,0,38,162,137,3,84,1,32,0,154,138,36,26,80,10,64,2,106,40,144,106,64,50,0,
-        9,168,162,65,173,0,172,0,38,160,120,49,0,168,0,38,160,120,103,128,218,0,19,80,60,54,64,54,0,9,168,30,10,
-        32,53,128,4,212,15,3,16,26,128,2,106,7,134,92,6,144,0,154,129,225,155,0,212,0,38,160,120,52,192,52,0,9,
-        168,30,13,112,25,128,2,106,7,134,156,6,80,0,154,129,225,171,0,92,0,77,64,240,215,128,110,0,38,160,120,54,
-        192,104,0,19,80,60,54,224,8,0,19,80,60,21,96,23,0,19,80,60,21,224,28,0,77,64,240,101,128,224,2,106,7,130,
-        156,4,0,19,80,60,13,224,80,1,53,3,192,158,8,0,77,64,240,88,134,0,38,160,120,21,198,0,38,160,120,45,64,
-    ];
-    #[rustfmt::skip]
-    const G4_STREAM: &[u8] = &[
-        35,129,224,206,28,17,227,12,60,48,240,195,195,15,12,60,138,37,255,255,255,255,255,255,195,225,21,4,88,52,
-        120,97,160,71,116,8,195,248,97,164,227,248,99,16,151,134,202,128,200,224,122,236,66,40,114,135,253,132,16,
-        255,226,16,66,15,196,53,225,135,225,131,240,97,248,97,248,97,248,97,248,97,248,97,248,97,248,97,226,24,120,
-        97,225,135,134,30,24,120,97,225,135,134,30,24,120,97,225,135,134,30,24,120,97,225,135,134,30,24,120,97,225,
-        135,134,30,24,120,97,225,134,0,32,2,
-    ];
-
-    #[test]
-    fn g3_1d_matches_g4_for_same_image() {
-        let g3 = decode(
-            G3_1D_STREAM,
-            &CcittParams {
-                k: 0,
-                columns: 128,
-                rows: Some(64),
-                end_of_line: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let g4 = decode(
-            G4_STREAM,
-            &CcittParams {
-                k: -1,
-                columns: 128,
-                rows: Some(64),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(g3.rows_decoded, 64);
-        assert!(!g3.recovered_partial);
-        assert_eq!(g3.data.len(), 16 * 64);
-        // Both encode the identical bitmap; the trusted G4 path is the oracle.
-        assert_eq!(g3.data, g4.data);
-        // And it is not a degenerate all-white decode.
-        assert!(g3.data.iter().any(|&b| b != 0));
-    }
-
-    #[test]
-    fn packed_output_buffer_rejects_size_overflow() {
-        let result = packed_output_buffer(usize::MAX, Some(2));
-        assert!(matches!(result, Err(Error::Decode(message)) if message.contains("size overflow")));
-    }
-}
+#[path = "_tests/ccitt__tests.rs"]
+mod tests;

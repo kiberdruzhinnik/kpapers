@@ -1,5 +1,4 @@
-//! PAdES baseline-level classification (#235, feature plan §3.3 / §5.2,
-//! TODO #13).
+//! PAdES baseline-level classification.
 //!
 //! Read-side only: inspects a signature's `/SubFilter`, its CMS
 //! `SignerInfo` **unsigned** attributes, and the document's DSS/VRI to
@@ -8,7 +7,7 @@
 //! existing signatures and independently verifiable without the EU DSS
 //! validator (the validator is the conformance oracle for the *writer*;
 //! the reader is proven by round-trip + a checked-in reference sample
-//! per the feature plan §5.5).
+//! per the EU-DSS manual release gate).
 
 use super::{DocumentSecurityStore, PadesLevel};
 use crate::crypto::{self, HashAlgorithm};
@@ -24,8 +23,12 @@ use der::{Decode, Encode, SliceReader};
 const OID_SIGNATURE_TIME_STAMP: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.14");
 
-/// Whether the CMS blob's first `SignerInfo` carries the B-T signature
-/// timestamp unsigned attribute. Malformed CMS ⇒ `false` (conservative:
+/// Whether the CMS blob's first `SignerInfo` carries a B-T signature
+/// timestamp: the unsigned attribute, holding a token whose imprint is the
+/// hash of this signature's value and whose own signature holds (RFC 3161
+/// Appendix A). Anyone can add an unsigned attribute, so its presence alone
+/// says nothing. Whether the authority is one to trust is not judged. A
+/// token that cannot be checked is not counted. Malformed CMS ⇒ `false` (conservative:
 /// never over-claim a level).
 fn has_bt_timestamp(cms: &[u8]) -> bool {
     // A PDF `/Contents` value is the CMS DER followed by zero-padding to
@@ -48,10 +51,19 @@ fn has_bt_timestamp(cms: &[u8]) -> bool {
     let Some(signer) = sd.signer_infos.0.iter().next() else {
         return false;
     };
-    match signer.unsigned_attrs.as_ref() {
-        Some(attrs) => attrs.iter().any(|a| a.oid == OID_SIGNATURE_TIME_STAMP),
-        None => false,
-    }
+    let stamps_this_signature = |token: &[u8]| {
+        crate::signatures::Timestamp::from_der(token).is_ok_and(|t| {
+            t.imprint_matches(signer.signature.as_bytes()) == Some(true)
+                && t.verify().unwrap_or(false)
+        })
+    };
+    signer.unsigned_attrs.as_ref().is_some_and(|attrs| {
+        attrs
+            .iter()
+            .filter(|a| a.oid == OID_SIGNATURE_TIME_STAMP)
+            .flat_map(|a| a.values.iter())
+            .any(|v| v.to_der().is_ok_and(|token| stamps_this_signature(&token)))
+    })
 }
 
 /// The VRI key for a signature: uppercase hex of SHA-1 over the raw
@@ -59,7 +71,7 @@ fn has_bt_timestamp(cms: &[u8]) -> bool {
 /// ETSI EN 319 142-1). SHA-1 here is a *spec-fixed naming* digest, not a
 /// security signature; obtained via the active [`crypto`] provider so a
 /// FIPS provider's policy is respected (it fails loud rather than
-/// substituting — feature plan §8). `None` if the provider refuses SHA-1
+/// substituting). `None` if the provider refuses SHA-1
 /// (caller then cannot upgrade to B-LT, which is correct fail-safe).
 pub fn vri_key(contents: &[u8]) -> Option<String> {
     let mut hasher = crypto::active().hasher(HashAlgorithm::Sha1).ok()?;
@@ -78,7 +90,8 @@ pub fn vri_key(contents: &[u8]) -> Option<String> {
 ///   `ETSI.CAdES.detached` `/SubFilter` is the PAdES marker but a
 ///   missing/other SubFilter is still reported as `BB`, not a separate
 ///   "not PAdES" state — the v0.3.50 enum has no such variant).
-/// - `BT`  — `BB` + the `id-aa-signatureTimeStampToken` unsigned attr.
+/// - `BT`  — `BB` + an `id-aa-signatureTimeStampToken` unsigned attribute
+///   whose token stamps this signature and verifies.
 /// - `BLt` — `BT` + a DSS `/VRI` entry keyed by this signature's
 ///   `uppercase-hex SHA-1(/Contents)`.
 ///
@@ -129,65 +142,5 @@ pub fn has_document_timestamp(pdf: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::signatures::pades::VriEntry;
-
-    fn sig_with(contents: Option<Vec<u8>>) -> SignatureInfo {
-        SignatureInfo {
-            signer_name: None,
-            signing_time: None,
-            reason: None,
-            location: None,
-            contact_info: None,
-            sub_filter: None,
-            covers_whole_document: false,
-            byte_range: vec![],
-            certificate_cn: None,
-            certificate_issuer: None,
-            valid_from: None,
-            valid_to: None,
-            contents,
-        }
-    }
-
-    #[test]
-    fn no_contents_is_bb() {
-        assert_eq!(classify_pades_level(&sig_with(None), None), PadesLevel::BB);
-    }
-
-    #[test]
-    fn malformed_cms_is_bb_not_a_panic() {
-        let s = sig_with(Some(b"definitely not a CMS blob".to_vec()));
-        assert_eq!(classify_pades_level(&s, None), PadesLevel::BB);
-        // Even with a DSS present, garbage stays BB (no over-claim).
-        let dss = DocumentSecurityStore::default();
-        assert_eq!(classify_pades_level(&s, Some(&dss)), PadesLevel::BB);
-    }
-
-    #[test]
-    fn vri_key_is_uppercase_hex_sha1_of_contents() {
-        // SHA-1("") = da39a3ee5e6b4b0d3255bfef95601890afd80709.
-        let key = vri_key(b"").expect("provider supports SHA-1");
-        assert_eq!(key, "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709");
-        // SHA-1("abc") = a9993e364706816aba3e25717850c26c9cd0d89d.
-        assert_eq!(vri_key(b"abc").unwrap(), "A9993E364706816ABA3E25717850C26C9CD0D89D");
-    }
-
-    #[test]
-    fn bt_requires_real_timestamp_attr_not_just_dss() {
-        // A bogus CMS never reaches BT, so a DSS/VRI match cannot
-        // spuriously upgrade it to B-LT (BT is a hard prerequisite).
-        let contents = b"\x30\x03\x02\x01\x00".to_vec(); // trivial DER, not CMS
-        let s = sig_with(Some(contents.clone()));
-        let mut dss = DocumentSecurityStore::default();
-        if let Some(k) = vri_key(&contents) {
-            dss.vri.push(VriEntry {
-                signature_digest: k,
-                ..VriEntry::default()
-            });
-        }
-        // No valid B-T attr ⇒ BB even though a VRI entry "matches".
-        assert_eq!(classify_pades_level(&s, Some(&dss)), PadesLevel::BB);
-    }
-}
+#[path = "_tests/level__tests.rs"]
+mod tests;

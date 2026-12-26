@@ -43,7 +43,10 @@ use crate::layout::TextChar;
 /// to compute adaptive thresholds for layout algorithms.
 #[derive(Debug, Clone)]
 pub struct DocumentProperties {
-    /// Median font size across all characters (in points).
+    /// The page's body font size (in points): the size most characters are
+    /// set in, [`PageFontStats::dominant_em`](crate::layout::PageFontStats),
+    /// as the page statistics give it. The name is kept from when this was a
+    /// median over every glyph.
     ///
     /// Used as baseline for:
     /// - Word clustering threshold
@@ -120,8 +123,9 @@ impl DocumentProperties {
             return Err("Cannot analyze empty page".into());
         }
 
-        // 1. Compute median font size
-        let median_font_size = Self::compute_median_font_size(chars);
+        // 1. The body size: the page statistics' one measure, so this agrees
+        // with every other reader of the page's body size.
+        let median_font_size = crate::layout::PageFontStats::dominant_em_of(chars);
 
         // 2. Compute median character width
         let median_char_width = Self::compute_median_char_width(chars);
@@ -143,21 +147,6 @@ impl DocumentProperties {
             avg_chars_per_line,
             line_y_variance,
         })
-    }
-
-    /// Compute median font size from characters.
-    ///
-    /// Uses `select_nth_unstable_by` (O(n) quickselect) rather than a full
-    /// sort — only the middle order-statistic is needed, and the result is
-    /// exact.
-    fn compute_median_font_size(chars: &[TextChar]) -> f32 {
-        let mut font_sizes: Vec<f32> = chars.iter().map(|c| c.font_size).collect();
-        if font_sizes.is_empty() {
-            return 12.0; // Default fallback
-        }
-        let mid = font_sizes.len() / 2;
-        font_sizes.select_nth_unstable_by(mid, |a, b| crate::utils::safe_float_cmp(*a, *b));
-        font_sizes[mid]
     }
 
     /// Compute median character width from characters.
@@ -183,18 +172,18 @@ impl DocumentProperties {
         }
 
         // Cluster characters by Y coordinate (simple binning)
-        use std::collections::HashMap;
-        let mut y_bins: HashMap<i32, Vec<&TextChar>> = HashMap::new();
-
-        for ch in chars {
-            // Bin Y coordinates by rounding to nearest 5 units
-            let y_bin = (ch.bbox.y / 5.0).round() as i32;
-            y_bins.entry(y_bin).or_default().push(ch);
-        }
+        // Bin Y coordinates by rounding to nearest 5 units; a line's glyphs
+        // follow each other, so most repeats go before the sort.
+        let mut y_bins: Vec<i32> = chars
+            .iter()
+            .map(|ch| (ch.bbox.y / 5.0).round() as i32)
+            .collect();
+        y_bins.dedup();
+        y_bins.sort_unstable_by(|a, b| b.cmp(a)); // Top to bottom
+        y_bins.dedup();
 
         // Extract line Y-coordinates (center of each bin)
-        let mut line_ys: Vec<f32> = y_bins.keys().map(|&k| k as f32 * 5.0).collect();
-        line_ys.sort_by(|a, b| crate::utils::safe_float_cmp(*b, *a)); // Top to bottom
+        let line_ys: Vec<f32> = y_bins.iter().map(|&k| k as f32 * 5.0).collect();
 
         // Compute line spacing (gaps between consecutive lines)
         let mut spacings = Vec::new();
@@ -239,45 +228,54 @@ impl DocumentProperties {
             return 1;
         }
 
-        // Create horizontal projection profile (character density per X-bin)
+        // Horizontal projection profile: character density per 10-unit bin
+        // across the page. Kept sparse, by the bins that hold characters, so
+        // its size follows the characters and not the page's width (a
+        // MediaBox may be as wide as Annex C allows).
         const BIN_WIDTH: f32 = 10.0; // 10 PDF units per bin
-        let bin_count = (page_width / BIN_WIDTH).ceil() as usize;
-        let mut bins = vec![0usize; bin_count];
-
+        let bin_count = (page_width / BIN_WIDTH).ceil();
+        let mut bins: Vec<u64> = Vec::with_capacity(chars.len());
         for ch in chars {
-            let bin = (ch.bbox.x / BIN_WIDTH).floor() as usize;
+            // A position left of the page (or not a number) is the first
+            // bin, as a saturating cast puts it.
+            let bin = (ch.bbox.x / BIN_WIDTH).floor();
+            let bin = if bin.is_nan() || bin < 0.0 { 0.0 } else { bin };
             if bin < bin_count {
-                bins[bin] += 1;
+                bins.push(bin as u64);
             }
         }
 
+        bins.sort_unstable();
+        let density: Vec<(u64, usize)> = bins
+            .chunk_by(|a, b| a == b)
+            .map(|same| (same[0], same.len()))
+            .collect();
+
         // Find significant gaps (bins with zero or very low density)
-        let max_density = *bins.iter().max().unwrap_or(&1);
+        let max_density = density.iter().map(|d| d.1).max().unwrap_or(1);
         let gap_threshold = (max_density as f32 * 0.1) as usize; // 10% of max
 
+        // A gap of at least 3 bins (30 PDF units) between content counts.
+        // Leading bins before the first content and trailing ones after the
+        // last never count, so only the stretch the characters cover is
+        // walked: each empty bin between two held ones adds to the gap.
         let mut gap_count = 0;
-        let mut in_gap = false;
-        let mut gap_width = 0;
+        let mut gap_width: u64 = 0;
         let mut has_content = false; // Track if we've seen content yet (to ignore leading edge gaps)
-
-        for &density in &bins {
-            if density <= gap_threshold {
-                if !in_gap {
-                    in_gap = true;
-                    gap_width = 1;
-                } else {
-                    gap_width += 1;
-                }
+        let mut previous: Option<u64> = None;
+        for &(bin, d) in &density {
+            if let Some(prev) = previous {
+                gap_width += bin - prev - 1;
+            }
+            previous = Some(bin);
+            if d <= gap_threshold {
+                gap_width += 1;
             } else {
-                if in_gap && gap_width >= 3 && has_content {
+                if gap_width >= 3 && has_content {
                     // Significant gap (at least 30 PDF units), but only count if we've seen content
-                    // This ignores the leading edge gap before any text appears
                     gap_count += 1;
                 }
-                in_gap = false;
                 gap_width = 0;
-
-                // Mark that we've seen content (do this AFTER checking for gap to avoid counting leading edge)
                 has_content = true;
             }
         }
@@ -431,97 +429,5 @@ impl AdaptiveLayoutParams {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::layout::{Color, FontWeight};
-
-    fn mock_char(x: f32, y: f32, font_size: f32) -> TextChar {
-        let bbox = Rect::new(x, y, 6.0, font_size);
-        TextChar {
-            char: 'x',
-            bbox,
-            font_name: "Times".to_string(),
-            font_size,
-            font_weight: FontWeight::Normal,
-            color: Color::black(),
-            mcid: None,
-            is_italic: false,
-            is_monospace: false,
-            origin_x: bbox.x,
-            origin_y: bbox.y,
-            rotation_degrees: 0.0,
-            advance_width: bbox.width,
-            rendered_advance: bbox.width,
-            ascent: 0.95 * font_size,
-            descent: -0.35 * font_size,
-            matrix: None,
-        }
-    }
-
-    #[test]
-    fn test_median_font_size() {
-        let chars = vec![
-            mock_char(0.0, 100.0, 10.0),
-            mock_char(10.0, 100.0, 12.0),
-            mock_char(20.0, 100.0, 12.0),
-            mock_char(30.0, 100.0, 14.0),
-            mock_char(40.0, 100.0, 16.0),
-        ];
-
-        let median = DocumentProperties::compute_median_font_size(&chars);
-        assert_eq!(median, 12.0);
-    }
-
-    #[test]
-    fn test_column_detection_single() {
-        // Single column: characters evenly distributed
-        let mut chars = Vec::new();
-        for i in 0..100 {
-            chars.push(mock_char(100.0 + (i % 10) as f32 * 10.0, 100.0, 12.0));
-        }
-
-        let columns = DocumentProperties::detect_column_count(&chars, 612.0);
-        assert_eq!(columns, 1);
-    }
-
-    #[test]
-    fn test_column_detection_double() {
-        // Two columns: characters in two groups with gap
-        let mut chars = Vec::new();
-
-        // Left column (x: 50-200)
-        for i in 0..50 {
-            chars.push(mock_char(50.0 + (i % 15) as f32 * 10.0, 100.0, 12.0));
-        }
-
-        // Right column (x: 350-500)
-        for i in 0..50 {
-            chars.push(mock_char(350.0 + (i % 15) as f32 * 10.0, 100.0, 12.0));
-        }
-
-        let columns = DocumentProperties::detect_column_count(&chars, 612.0);
-        assert_eq!(columns, 2);
-    }
-
-    #[test]
-    fn test_adaptive_params_from_properties() {
-        let chars = vec![
-            mock_char(0.0, 100.0, 12.0),
-            mock_char(10.0, 100.0, 12.0),
-            mock_char(20.0, 85.0, 12.0),
-            mock_char(30.0, 85.0, 12.0),
-        ];
-
-        let page_bbox = Rect::new(0.0, 0.0, 612.0, 792.0);
-        let props = DocumentProperties::analyze(&chars, page_bbox).unwrap();
-        let params = AdaptiveLayoutParams::from_properties(&props);
-
-        // Verify parameters are computed as ratios
-        assert!(params.word_gap_threshold > 0.0);
-        assert!(params.line_gap_threshold > 0.0);
-        assert!(params.column_gap_threshold > 0.0);
-
-        // Word gap should be smaller than column gap
-        assert!(params.word_gap_threshold < params.column_gap_threshold);
-    }
-}
+#[path = "_tests/document_analyzer__tests.rs"]
+mod tests;

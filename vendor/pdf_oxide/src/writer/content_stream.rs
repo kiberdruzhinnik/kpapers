@@ -9,7 +9,7 @@ use crate::elements::{
 };
 use crate::error::Result;
 use crate::fonts::GlyphRemapper;
-use crate::layout::Color;
+use crate::model::Color;
 use std::collections::HashMap;
 use std::io::Write;
 
@@ -123,6 +123,8 @@ pub enum ContentStreamOp {
     ShowTextArray(Vec<TextArrayItem>),
     /// Set character spacing (Tc)
     SetCharacterSpacing(f32),
+    /// Set text rendering mode (Tr), ISO 32000-1:2008 §9.3.6 Table 106
+    SetTextRenderMode(u8),
     /// Set word spacing (Tw)
     SetWordSpacing(f32),
     /// Set text leading (TL)
@@ -181,6 +183,9 @@ pub enum ContentStreamOp {
         artifact_type: String,
         /// Optional subtype, e.g. "Header", "Footer".
         subtype: Option<String>,
+        /// `/BBox [l b r t]` in default user space. Table 330 requires it
+        /// for background artifacts.
+        bbox: Option<[f32; 4]>,
     },
     /// End an Artifact marked-content section (EMC).
     EndArtifact,
@@ -384,6 +389,15 @@ pub struct ContentStreamBuilder {
     mcid_counter: u32,
     /// Images that need to be registered as XObjects
     pending_images: Vec<PendingImage>,
+    /// Shadings painted by `paint_shading_in_rect`, as (resource name,
+    /// shading dictionary), to be registered under the page's `/Shading`.
+    pending_shadings: Vec<(String, crate::object::Object)>,
+    /// Layers (by index into the document's layer list) this content marks
+    /// into, for the writer to place under the page's `/Properties`.
+    pending_layers: Vec<usize>,
+    /// Layer combinations this content marks into, as (resource name, layer
+    /// indices, policy), for the writer to place under `/Properties`.
+    pending_memberships: Vec<(String, Vec<usize>, crate::writer::layers::VisibilityPolicy)>,
     /// Next image resource ID counter
     next_image_id: u32,
     /// Structure element records accumulated from add_element(Structure(...))
@@ -541,6 +555,12 @@ impl ContentStreamBuilder {
     /// Set line width.
     pub fn set_line_width(&mut self, width: f32) -> &mut Self {
         self.op(ContentStreamOp::SetLineWidth(width))
+    }
+
+    /// Set the text rendering mode (`Tr`, §9.3.6): 0 fills, 1 strokes,
+    /// 2 fills then strokes, …, 7 adds to the clip.
+    pub fn set_text_render_mode(&mut self, mode: u8) -> &mut Self {
+        self.op(ContentStreamOp::SetTextRenderMode(mode))
     }
 
     /// Move to a point (start a new subpath).
@@ -891,29 +911,16 @@ impl ContentStreamBuilder {
         // so Assistive Technology skips it.
         let is_artifact = text.artifact_type.is_some();
         if is_artifact {
-            use crate::extractors::text::ArtifactType;
             // End any open text object before BDC (BDC must be outside BT/ET).
             self.end_text();
-            let (artifact_type, subtype) = match &text.artifact_type {
-                Some(ArtifactType::Pagination(sub)) => {
-                    use crate::extractors::text::PaginationSubtype;
-                    let sub_str = match sub {
-                        PaginationSubtype::Header => Some("Header".to_string()),
-                        PaginationSubtype::Footer => Some("Footer".to_string()),
-                        PaginationSubtype::PageNumber => Some("PageNum".to_string()),
-                        PaginationSubtype::Watermark => Some("Watermark".to_string()),
-                        PaginationSubtype::Other => None,
-                    };
-                    ("Pagination".to_string(), sub_str)
-                },
-                Some(ArtifactType::Layout) => ("Layout".to_string(), None),
-                Some(ArtifactType::Page) => ("Page".to_string(), None),
-                Some(ArtifactType::Background) => ("Background".to_string(), None),
+            let (artifact_type, subtype, bbox) = match &text.artifact_type {
+                Some(artifact) => artifact_properties(artifact, &text.bbox, None),
                 None => unreachable!(),
             };
             self.op(ContentStreamOp::BeginArtifact {
                 artifact_type,
                 subtype,
+                bbox,
             });
         }
 
@@ -955,33 +962,20 @@ impl ContentStreamBuilder {
         // Artifact wrapping (e.g. footnote separator line).
         let is_artifact = path.artifact_type.is_some();
         if is_artifact {
-            use crate::extractors::text::ArtifactType;
-            let (artifact_type, subtype) = match &path.artifact_type {
-                Some(ArtifactType::Pagination(sub)) => {
-                    use crate::extractors::text::PaginationSubtype;
-                    let sub_str = match sub {
-                        PaginationSubtype::Header => Some("Header".to_string()),
-                        PaginationSubtype::Footer => Some("Footer".to_string()),
-                        PaginationSubtype::PageNumber => Some("PageNum".to_string()),
-                        PaginationSubtype::Watermark => Some("Watermark".to_string()),
-                        PaginationSubtype::Other => None,
-                    };
-                    ("Pagination".to_string(), sub_str)
-                },
-                Some(ArtifactType::Layout) => ("Layout".to_string(), None),
-                Some(ArtifactType::Page) => ("Page".to_string(), None),
-                Some(ArtifactType::Background) => ("Background".to_string(), None),
+            let (artifact_type, subtype, bbox) = match &path.artifact_type {
+                Some(artifact) => artifact_properties(artifact, &path.bbox, path.matrix),
                 None => unreachable!(),
             };
             self.op(ContentStreamOp::BeginArtifact {
                 artifact_type,
                 subtype,
+                bbox,
             });
         }
 
         // If the path carries a 2D affine transform, bracket it in
         // `q cm ... Q` so graphics state stays scoped to this path
-        // (#393 Bundle A-2 follow-up). The `had_matrix` flag drives
+        // (Bundle A-2 follow-up). The `had_matrix` flag drives
         // the matching `Q` after the stroke/fill op below.
         let had_matrix = if let Some(m) = path.matrix {
             self.op(ContentStreamOp::SaveState);
@@ -1034,8 +1028,10 @@ impl ContentStreamBuilder {
 
         // Apply stroke/fill
         match (path.stroke_color.is_some(), path.fill_color.is_some()) {
+            (true, true) if path.even_odd_fill => self.op(ContentStreamOp::FillStrokeEvenOdd),
             (true, true) => self.op(ContentStreamOp::FillStroke),
             (true, false) => self.op(ContentStreamOp::Stroke),
+            (false, true) if path.even_odd_fill => self.op(ContentStreamOp::FillEvenOdd),
             (false, true) => self.op(ContentStreamOp::Fill),
             (false, false) => self.op(ContentStreamOp::EndPath),
         };
@@ -1083,7 +1079,7 @@ impl ContentStreamBuilder {
         for (row_idx, row) in table.rows.iter().enumerate() {
             let row_height = row
                 .height
-                .unwrap_or_else(|| table.bbox.height / table.rows.len() as f32);
+                .unwrap_or(table.bbox.height / table.rows.len() as f32);
             current_y -= row_height;
 
             let mut current_x = table.bbox.x;
@@ -1201,7 +1197,7 @@ impl ContentStreamBuilder {
                 for row in &table.rows {
                     let row_height = row
                         .height
-                        .unwrap_or_else(|| table.bbox.height / table.rows.len() as f32);
+                        .unwrap_or(table.bbox.height / table.rows.len() as f32);
                     y -= row_height;
                     if y > table.bbox.y {
                         self.op(ContentStreamOp::MoveTo(table.bbox.x, y));
@@ -1258,6 +1254,7 @@ impl ContentStreamBuilder {
             self.op(ContentStreamOp::BeginArtifact {
                 artifact_type: "Layout".to_string(),
                 subtype: None,
+                bbox: None,
             });
             None
         } else {
@@ -1265,7 +1262,7 @@ impl ContentStreamBuilder {
         };
 
         // If the image carries a 2D affine transform, bracket it in
-        // `q cm ... Q`. #393 Bundle A-2 follow-up.
+        // `q cm ... Q`. Bundle A-2 follow-up.
         let had_matrix = if let Some(m) = image.matrix {
             self.op(ContentStreamOp::SaveState);
             self.op(ContentStreamOp::Transform(m[0], m[1], m[2], m[3], m[4], m[5]));
@@ -1416,6 +1413,80 @@ impl ContentStreamBuilder {
         std::mem::take(&mut self.struct_records)
     }
 
+    /// Paint `shading` — a shading dictionary (ISO 32000-1:2008 §8.7.4.3),
+    /// such as `LinearGradientBuilder::build` produces — clipped to the
+    /// rectangle `(x, y, width, height)`: `q x y w h re W n /ShN sh Q`.
+    /// `sh` fills the current clip with the shading (§8.7.4.2), so the clip
+    /// is what bounds it. The dictionary is registered under the page's
+    /// `/Shading` resources by the writer; see [`Self::take_pending_shadings`].
+    pub fn paint_shading_in_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        shading: crate::object::Object,
+    ) -> &mut Self {
+        let name = format!("Sh{}", self.pending_shadings.len() + 1);
+        self.op(ContentStreamOp::SaveState);
+        self.op(ContentStreamOp::Rectangle(x, y, width, height));
+        self.op(ContentStreamOp::Clip);
+        self.op(ContentStreamOp::EndPath);
+        self.op(ContentStreamOp::Raw(format!("{} sh", crate::lexer::name_token(&name))));
+        self.op(ContentStreamOp::RestoreState);
+        self.pending_shadings.push((name, shading));
+        self
+    }
+
+    /// Begin marked content belonging to layer `index` of the document's
+    /// layers: `/OC /OCn BDC` (ISO 32000-1:2008 §8.11.3.2), `n` = `index + 1`,
+    /// resolved through the page's `/Properties`.
+    pub fn begin_optional_content(&mut self, index: usize) -> &mut Self {
+        self.op(ContentStreamOp::Raw(format!("/OC /OC{} BDC", index + 1)));
+        if !self.pending_layers.contains(&index) {
+            self.pending_layers.push(index);
+        }
+        self
+    }
+
+    /// Begin marked content belonging to a combination of layers:
+    /// `/OC /MCn BDC` against an optional-content membership dictionary
+    /// (§8.11.2.2) the writer builds from `layers` and `policy`.
+    pub fn begin_membership(
+        &mut self,
+        layers: Vec<usize>,
+        policy: crate::writer::layers::VisibilityPolicy,
+    ) -> &mut Self {
+        let name = format!("MC{}", self.pending_memberships.len() + 1);
+        self.op(ContentStreamOp::Raw(format!("/OC /{name} BDC")));
+        self.pending_memberships.push((name, layers, policy));
+        self
+    }
+
+    /// Take the layer combinations marked into since the last call.
+    pub fn take_pending_memberships(
+        &mut self,
+    ) -> Vec<(String, Vec<usize>, crate::writer::layers::VisibilityPolicy)> {
+        std::mem::take(&mut self.pending_memberships)
+    }
+
+    /// End the innermost optional-content section (`EMC`).
+    pub fn end_optional_content(&mut self) -> &mut Self {
+        self.op(ContentStreamOp::Raw("EMC".to_string()));
+        self
+    }
+
+    /// Take the layer indices marked into since the last call.
+    pub fn take_pending_layers(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.pending_layers)
+    }
+
+    /// Take the shadings painted since the last call, as (resource name,
+    /// shading dictionary), for the writer to place under `/Shading`.
+    pub fn take_pending_shadings(&mut self) -> Vec<(String, crate::object::Object)> {
+        std::mem::take(&mut self.pending_shadings)
+    }
+
     /// Build the content stream to bytes.
     ///
     /// Any [`ContentStreamOp::ShowEmbeddedText`] ops are serialized as-is
@@ -1442,7 +1513,47 @@ impl ContentStreamBuilder {
         let mut buf = Vec::new();
 
         for op in &self.operations {
+            let start = buf.len();
             self.write_op(&mut buf, op, remappers)?;
+            // An operand that is not a finite number is not a number in a
+            // content stream (§7.3.3): refuse it here rather than write
+            // `inf` or `NaN` for a reader to guess at. An operation with a
+            // string in it is not scanned, as the text may say anything.
+            let written = &buf[start..];
+            if !written.contains(&b'(')
+                && !written.contains(&b'<')
+                && written
+                    .split(|b| b.is_ascii_whitespace())
+                    .any(|t| matches!(t, b"inf" | b"-inf" | b"NaN" | b"-NaN"))
+            {
+                return Err(crate::error::Error::InvalidOperation(format!(
+                    "content stream operand is not a finite number: {}",
+                    String::from_utf8_lossy(written)
+                )));
+            }
+            writeln!(buf)?;
+        }
+
+        // Close an open text object here, where the bytes are produced, rather
+        // than relying on the caller to have said `finish()`.
+        //
+        // §9.4 (`pdf.md:17209`): "A text object begins with the BT operator and
+        // ends with the ET operator." Table 107 (`pdf.md:17220`) makes an
+        // unterminated one actively harmful rather than untidy: **"Text objects
+        // shall not be nested; a second BT shall not appear before an ET."** So
+        // the next BT a consumer meets — from an appended stream, or the next
+        // member of the page's /Contents array — is a nested BT, which the spec
+        // forbids outright. §14.7 (`pdf.md:35354`) says the same for every
+        // matched pair: they "shall be properly (separately) nested".
+        //
+        // `begin_text`/`end_text` maintain `in_text_object` correctly and are
+        // each idempotent; the defect was that serialisation never consulted
+        // it, so the invariant lived at the convenience layer
+        // (`FluentPageBuilder::finish`) instead of the layer that owns the
+        // bytes. `finish()` still works and still cannot double-emit, because
+        // `end_text()` no-ops when the flag is already clear.
+        if self.in_text_object {
+            self.write_op(&mut buf, &ContentStreamOp::EndText, remappers)?;
             writeln!(buf)?;
         }
 
@@ -1464,7 +1575,9 @@ impl ContentStreamBuilder {
             },
             ContentStreamOp::BeginText => write!(w, "BT"),
             ContentStreamOp::EndText => write!(w, "ET"),
-            ContentStreamOp::SetFont(name, size) => write!(w, "/{} {} Tf", name, size),
+            ContentStreamOp::SetFont(name, size) => {
+                write!(w, "{} {} Tf", crate::lexer::name_token(name), size)
+            },
             ContentStreamOp::MoveText(tx, ty) => write!(w, "{} {} Td", tx, ty),
             ContentStreamOp::SetTextMatrix(a, b, c, d, e, f) => {
                 write!(w, "{} {} {} {} {} {} Tm", a, b, c, d, e, f)
@@ -1515,6 +1628,7 @@ impl ContentStreamBuilder {
                 write!(w, "] TJ")
             },
             ContentStreamOp::SetCharacterSpacing(spacing) => write!(w, "{} Tc", spacing),
+            ContentStreamOp::SetTextRenderMode(mode) => write!(w, "{} Tr", mode),
             ContentStreamOp::SetWordSpacing(spacing) => write!(w, "{} Tw", spacing),
             ContentStreamOp::SetTextLeading(leading) => write!(w, "{} TL", leading),
             ContentStreamOp::NextLine => write!(w, "T*"),
@@ -1537,11 +1651,13 @@ impl ContentStreamBuilder {
             ContentStreamOp::FillStroke => write!(w, "B"),
             ContentStreamOp::CloseStroke => write!(w, "s"),
             ContentStreamOp::EndPath => write!(w, "n"),
-            ContentStreamOp::PaintXObject(name) => write!(w, "/{} Do", name),
+            ContentStreamOp::PaintXObject(name) => {
+                write!(w, "{} Do", crate::lexer::name_token(name))
+            },
 
             // Marked content operations
             ContentStreamOp::BeginMarkedContentDict { tag, mcid } => {
-                write!(w, "/{} <</MCID {}>> BDC", tag, mcid)
+                write!(w, "{} <</MCID {}>> BDC", crate::lexer::name_token(tag), mcid)
             },
             ContentStreamOp::EndMarkedContent => write!(w, "EMC"),
 
@@ -1549,11 +1665,19 @@ impl ContentStreamBuilder {
             ContentStreamOp::BeginArtifact {
                 artifact_type,
                 subtype,
+                bbox,
             } => {
+                // A generic artifact names no type (§14.8.2.2.2): a bare BMC.
+                if artifact_type.is_empty() {
+                    return write!(w, "/Artifact BMC");
+                }
                 write!(w, "/Artifact <<")?;
                 write!(w, "/Type /{}", artifact_type)?;
                 if let Some(sub) = subtype {
                     write!(w, " /Subtype /{}", sub)?;
+                }
+                if let Some([l, b, r, t]) = bbox {
+                    write!(w, " /BBox [{} {} {} {}]", l, b, r, t)?;
                 }
                 write!(w, ">> BDC")
             },
@@ -1564,11 +1688,17 @@ impl ContentStreamBuilder {
             ContentStreamOp::ClipEvenOdd => write!(w, "W*"),
 
             // Extended graphics state
-            ContentStreamOp::SetExtGState(name) => write!(w, "/{} gs", name),
+            ContentStreamOp::SetExtGState(name) => {
+                write!(w, "{} gs", crate::lexer::name_token(name))
+            },
 
             // Color space operations
-            ContentStreamOp::SetFillColorSpace(name) => write!(w, "/{} cs", name),
-            ContentStreamOp::SetStrokeColorSpace(name) => write!(w, "/{} CS", name),
+            ContentStreamOp::SetFillColorSpace(name) => {
+                write!(w, "{} cs", crate::lexer::name_token(name))
+            },
+            ContentStreamOp::SetStrokeColorSpace(name) => {
+                write!(w, "{} CS", crate::lexer::name_token(name))
+            },
             ContentStreamOp::SetFillColorN(components) => {
                 for c in components {
                     write!(w, "{} ", c)?;
@@ -1585,17 +1715,19 @@ impl ContentStreamBuilder {
                 for c in components {
                     write!(w, "{} ", c)?;
                 }
-                write!(w, "/{} scn", name)
+                write!(w, "{} scn", crate::lexer::name_token(name))
             },
             ContentStreamOp::SetStrokePattern(name, components) => {
                 for c in components {
                     write!(w, "{} ", c)?;
                 }
-                write!(w, "/{} SCN", name)
+                write!(w, "{} SCN", crate::lexer::name_token(name))
             },
 
             // Shading
-            ContentStreamOp::PaintShading(name) => write!(w, "/{} sh", name),
+            ContentStreamOp::PaintShading(name) => {
+                write!(w, "{} sh", crate::lexer::name_token(name))
+            },
 
             // Additional path operations
             ContentStreamOp::CurveToV(x2, y2, x3, y3) => {
@@ -1643,6 +1775,9 @@ impl ContentStreamBuilder {
     /// represented in WinAnsiEncoding and are replaced with '?'; those require an
     /// embedded font with Identity-H encoding.
     fn write_escaped_string<W: Write>(&self, w: &mut W, text: &str) -> std::io::Result<()> {
+        // Whether this string has already reported a substitution; see the
+        // `None` arm below.
+        let mut substituted = false;
         for ch in text.chars() {
             let cp = ch as u32;
             // First, collapse Mathematical Alphanumeric Symbols (U+1D400-1D7FF)
@@ -1659,6 +1794,40 @@ impl ContentStreamBuilder {
             let b = match crate::fonts::encoding::unicode_to_winansi(cp) {
                 Some(b) => b,
                 None => {
+                    // The caller's own character, replaced with a question
+                    // mark and no signal. Every other silent-loss site in this
+                    // crate loses content it FAILED TO READ; this one destroys
+                    // content it was GIVEN, and the caller cannot tell from
+                    // the returned `Ok(())` that their text is not what was
+                    // written.
+                    //
+                    // Substituting is the right behaviour — ISO 32000-1:2008
+                    // §9.6.6.4 (`docs/spec/pdf.md`:18466) ties a simple font's
+                    // codes to WinAnsiEncoding, and a code point outside it
+                    // genuinely has no encoding here; §9.7 composite fonts are
+                    // what carry the rest, and choosing one is the caller's
+                    // decision, not something a writer can make for them.
+                    // What was wrong is doing it in silence.
+                    //
+                    // Reported once per string rather than per character: a
+                    // paragraph of Greek would otherwise raise hundreds of
+                    // identical diagnostics.
+                    if !substituted {
+                        substituted = true;
+                        crate::extractors::warnings::push_global_warning(
+                            crate::extractors::warnings::Warning {
+                                category:
+                                    crate::extractors::warnings::WarningCategory::GlyphDropped,
+                                page: None,
+                                message: format!(
+                                    "character U+{cp:04X} has no WinAnsiEncoding code and was \
+                                     written as '?'; an embedded Unicode font is needed to \
+                                     carry it"
+                                ),
+                                spec_section: Some("9.6.6.4"),
+                            },
+                        );
+                    }
                     w.write_all(b"?")?;
                     continue;
                 },
@@ -1677,1454 +1846,60 @@ impl ContentStreamBuilder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::elements::{FontSpec, TextStyle};
-    use crate::geometry::Rect;
-
-    #[test]
-    fn test_simple_text() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .begin_text()
-            .set_font("Helvetica", 12.0)
-            .text("Hello, World!", 72.0, 720.0)
-            .end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("BT"));
-        assert!(content.contains("/Helvetica 12 Tf"));
-        assert!(content.contains("(Hello, World!) Tj"));
-        assert!(content.contains("ET"));
-    }
-
-    #[test]
-    fn test_text_content_element() {
-        let text_content = TextContent {
-            artifact_type: None,
-            text: "Test".to_string(),
-            bbox: Rect::new(100.0, 700.0, 50.0, 12.0),
-            font: FontSpec::new("Helvetica", 12.0),
-            style: TextStyle::default(),
-            reading_order: Some(0),
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Text(text_content));
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("BT"));
-        assert!(content.contains("100 700"));
-        assert!(content.contains("(Test) Tj"));
-        assert!(content.contains("ET"));
-    }
-
-    #[test]
-    fn test_path_operations() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .stroke_color(Color::black())
-            .op(ContentStreamOp::SetLineWidth(1.0))
-            .op(ContentStreamOp::MoveTo(0.0, 0.0))
-            .op(ContentStreamOp::LineTo(100.0, 100.0))
-            .stroke();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("0 0 0 RG"));
-        assert!(content.contains("1 w"));
-        assert!(content.contains("0 0 m"));
-        assert!(content.contains("100 100 l"));
-        assert!(content.contains("S"));
-    }
-
-    #[test]
-    fn test_marked_content_operators() {
-        let mut builder = ContentStreamBuilder::new();
-
-        builder
-            .op(ContentStreamOp::BeginMarkedContentDict {
-                tag: "P".to_string(),
-                mcid: 0,
-            })
-            .op(ContentStreamOp::EndMarkedContent);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("/P <</MCID 0>> BDC"));
-        assert!(content.contains("EMC"));
-    }
-
-    #[test]
-    fn test_mcid_allocation() {
-        let mut builder = ContentStreamBuilder::new();
-        assert_eq!(builder.next_mcid(), 0);
-        assert_eq!(builder.next_mcid(), 1);
-        assert_eq!(builder.next_mcid(), 2);
-    }
-
-    #[test]
-    fn test_structure_element_with_text() {
-        use crate::elements::FontSpec;
-        use crate::geometry::Rect;
-
-        let text_content = TextContent {
-            artifact_type: None,
-            text: "Hello".to_string(),
-            bbox: Rect::new(100.0, 700.0, 50.0, 12.0),
-            font: FontSpec::new("Helvetica", 12.0),
-            style: TextStyle::default(),
-            reading_order: Some(0),
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        };
-
-        let structure = StructureElement {
-            structure_type: "P".to_string(),
-            bbox: Rect::new(100.0, 700.0, 200.0, 50.0),
-            children: vec![ContentElement::Text(text_content)],
-            reading_order: Some(0),
-            alt_text: None,
-            language: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_structure_element(&structure);
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("/P <</MCID 0>> BDC"));
-        assert!(content.contains("EMC"));
-        assert!(content.contains("(Hello) Tj"));
-    }
-
-    #[test]
-    fn test_nested_structure_elements() {
-        use crate::geometry::Rect;
-
-        let inner_structure = StructureElement {
-            structure_type: "Span".to_string(),
-            bbox: Rect::new(100.0, 700.0, 50.0, 12.0),
-            children: vec![],
-            reading_order: None,
-            alt_text: None,
-            language: None,
-        };
-
-        let outer_structure = StructureElement {
-            structure_type: "P".to_string(),
-            bbox: Rect::new(100.0, 700.0, 200.0, 50.0),
-            children: vec![ContentElement::Structure(inner_structure)],
-            reading_order: Some(0),
-            alt_text: None,
-            language: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_structure_element(&outer_structure);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        // Should have BDC/EMC pairs for both outer and inner structures
-        assert!(content.contains("/P <</MCID 0>> BDC"));
-        assert!(content.contains("/Span <</MCID 1>> BDC"));
-
-        // Count EMC to ensure proper nesting
-        let emc_count = content.matches("EMC").count();
-        assert_eq!(emc_count, 2);
-    }
-
-    #[test]
-    fn test_rectangle() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(72.0, 72.0, 468.0, 648.0).stroke();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("72 72 468 648 re"));
-        assert!(content.contains("S"));
-    }
-
-    #[test]
-    fn test_escaped_text() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .begin_text()
-            .set_font("Helvetica", 12.0)
-            .text("Text with (parens) and \\backslash", 72.0, 720.0)
-            .end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("\\(parens\\)"));
-        assert!(content.contains("\\\\backslash"));
-    }
-
-    #[test]
-    fn test_font_mapping() {
-        let builder = ContentStreamBuilder::new();
-
-        assert_eq!(builder.map_font_name("Arial", false), "Helvetica");
-        assert_eq!(builder.map_font_name("Arial", true), "Helvetica-Bold");
-        assert_eq!(builder.map_font_name("Times New Roman", false), "Times-Roman");
-        assert_eq!(builder.map_font_name("Courier", false), "Courier");
-    }
-
-    /// Issue #525 core: an explicit Standard-14 PostScript name (with or
-    /// without a style flag) must resolve to *itself*, not collapse to
-    /// the regular family face. Also covers the oblique path that did
-    /// not exist before. Symbol/ZapfDingbats are intentionally NOT
-    /// routed (they need built-in non-WinAnsi encodings and aren't in
-    /// the page font set) — they fall through to Helvetica.
-    #[test]
-    fn test_font_mapping_explicit_standard14() {
-        let b = ContentStreamBuilder::new();
-
-        // Every Latin Standard-14 face round-trips by name.
-        for f in [
-            "Helvetica",
-            "Helvetica-Bold",
-            "Helvetica-Oblique",
-            "Helvetica-BoldOblique",
-            "Times-Roman",
-            "Times-Bold",
-            "Times-Italic",
-            "Times-BoldItalic",
-            "Courier",
-            "Courier-Bold",
-            "Courier-Oblique",
-            "Courier-BoldOblique",
-        ] {
-            assert_eq!(b.map_font_name(f, false), f, "{f} did not round-trip");
-        }
-
-        // The style flag composes with a name-derived style.
-        assert_eq!(b.map_font_name("Helvetica", true), "Helvetica-Bold");
-        assert_eq!(b.map_font_name("Helvetica-Oblique", true), "Helvetica-BoldOblique");
-
-        // Case-insensitive, and generic styled aliases.
-        assert_eq!(b.map_font_name("helvetica-bold", false), "Helvetica-Bold");
-        assert_eq!(b.map_font_name("Arial Bold", false), "Helvetica-Bold");
-        assert_eq!(b.map_font_name("Times New Roman Italic", false), "Times-Italic");
-
-        // Symbol / ZapfDingbats are NOT routed by this function: they
-        // use built-in (non-WinAnsi) encodings and aren't pre-registered
-        // in the page /Font dict, so emitting their names would yield a
-        // dangling Tf (Copilot review on PR #523 caught this). They
-        // fall through to the Helvetica fallback; callers who actually
-        // need Symbol/ZapfDingbats must use the embedded-font path.
-        assert_eq!(b.map_font_name("Symbol", false), "Helvetica");
-        assert_eq!(b.map_font_name("Symbol", true), "Helvetica-Bold");
-        assert_eq!(b.map_font_name("ZapfDingbats", true), "Helvetica-Bold");
-    }
-
-    #[test]
-    fn test_table_content_rendering() {
-        use crate::elements::{TableCellContent, TableContent, TableContentStyle, TableRowContent};
-
-        // Create a simple 2x2 table
-        let mut table = TableContent::new(Rect::new(72.0, 600.0, 200.0, 100.0));
-        table.column_widths = vec![100.0, 100.0];
-        table.style = TableContentStyle::bordered();
-
-        // Header row
-        let header = TableRowContent::header(vec![
-            TableCellContent::header("Name"),
-            TableCellContent::header("Value"),
-        ]);
-        table.add_row(header);
-
-        // Data row
-        let row =
-            TableRowContent::new(vec![TableCellContent::new("Item"), TableCellContent::new("100")]);
-        table.add_row(row);
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Table(table));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        // Should contain graphics state operations
-        assert!(content.contains("q")); // Save state
-        assert!(content.contains("Q")); // Restore state
-
-        // Should contain text for cells
-        assert!(content.contains("(Name) Tj"));
-        assert!(content.contains("(Value) Tj"));
-        assert!(content.contains("(Item) Tj"));
-        assert!(content.contains("(100) Tj"));
-
-        // Should contain stroke operations for borders
-        assert!(content.contains("re")); // Rectangle
-        assert!(content.contains("S")); // Stroke
-
-        // No pending images
-        assert!(builder.pending_images().is_empty());
-    }
-
-    #[test]
-    fn test_image_content_rendering() {
-        use crate::elements::{ColorSpace, ImageContent, ImageFormat};
-
-        // Create a test image
-        let image = ImageContent {
-            bbox: Rect::new(100.0, 500.0, 200.0, 150.0),
-            format: ImageFormat::Jpeg,
-            data: vec![0xFF, 0xD8, 0xFF, 0xE0], // JPEG magic bytes
-            width: 800,
-            height: 600,
-            bits_per_component: 8,
-            color_space: ColorSpace::RGB,
-            reading_order: Some(0),
-            alt_text: Some("Test image".to_string()),
-            horizontal_dpi: None,
-            vertical_dpi: None,
-            soft_mask: None,
-            matrix: None,
-            is_artifact: false,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Image(image));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        // Should contain image drawing operations
-        assert!(content.contains("q")); // Save state
-        assert!(content.contains("Q")); // Restore state
-        assert!(content.contains("cm")); // Transform matrix
-        assert!(content.contains("Do")); // Paint XObject
-
-        // Should have one pending image
-        let pending = builder.pending_images();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].resource_id, "Im1");
-        assert_eq!(pending[0].image.width, 800);
-        assert_eq!(pending[0].image.height, 600);
-    }
-
-    #[test]
-    fn test_mixed_content_elements() {
-        use crate::elements::{
-            ColorSpace, ImageContent, ImageFormat, TableCellContent, TableContent,
-            TableContentStyle, TableRowContent,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-
-        // Add text
-        let text_content = TextContent {
-            artifact_type: None,
-            text: "Header".to_string(),
-            bbox: Rect::new(72.0, 720.0, 100.0, 14.0),
-            font: FontSpec::new("Helvetica", 14.0),
-            style: TextStyle::default(),
-            reading_order: Some(0),
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        };
-        builder.add_element(&ContentElement::Text(text_content));
-
-        // Add table
-        let mut table = TableContent::new(Rect::new(72.0, 600.0, 200.0, 50.0));
-        table.column_widths = vec![200.0];
-        table.style = TableContentStyle::minimal();
-        table.add_row(TableRowContent::new(vec![TableCellContent::new("Row 1")]));
-        builder.add_element(&ContentElement::Table(table));
-
-        // Add image
-        let image = ImageContent {
-            bbox: Rect::new(72.0, 400.0, 100.0, 100.0),
-            format: ImageFormat::Png,
-            data: vec![0x89, 0x50, 0x4E, 0x47], // PNG magic bytes
-            width: 200,
-            height: 200,
-            bits_per_component: 8,
-            color_space: ColorSpace::RGB,
-            reading_order: Some(2),
-            alt_text: None,
-            horizontal_dpi: None,
-            vertical_dpi: None,
-            soft_mask: None,
-            matrix: None,
-            is_artifact: false,
-        };
-        builder.add_element(&ContentElement::Image(image));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        // Verify all content types are present
-        assert!(content.contains("(Header) Tj")); // Text
-        assert!(content.contains("(Row 1) Tj")); // Table cell text
-        assert!(content.contains("/Im1 Do")); // Image
-
-        // Should have one pending image
-        assert_eq!(builder.pending_images().len(), 1);
-    }
-
-    #[test]
-    fn test_take_pending_images() {
-        use crate::elements::{ColorSpace, ImageContent, ImageFormat};
-
-        let image = ImageContent {
-            bbox: Rect::new(0.0, 0.0, 100.0, 100.0),
-            format: ImageFormat::Jpeg,
-            data: vec![0xFF, 0xD8],
-            width: 100,
-            height: 100,
-            bits_per_component: 8,
-            color_space: ColorSpace::RGB,
-            reading_order: None,
-            alt_text: None,
-            horizontal_dpi: None,
-            vertical_dpi: None,
-            soft_mask: None,
-            matrix: None,
-            is_artifact: false,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Image(image));
-
-        // Take pending images
-        let pending = builder.take_pending_images();
-        assert_eq!(pending.len(), 1);
-
-        // After taking, should be empty
-        assert!(builder.pending_images().is_empty());
-        assert!(builder.take_pending_images().is_empty());
-    }
-
-    // ========== Additional Coverage Tests ==========
-
-    #[test]
-    fn test_save_restore_state() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.save_state().restore_state();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("q\n"));
-        assert!(content.contains("Q\n"));
-    }
-
-    #[test]
-    fn test_transform_matrix() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.transform(1.0, 0.0, 0.0, 1.0, 100.0, 200.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 0 0 1 100 200 cm"));
-    }
-
-    #[test]
-    fn test_translate() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.translate(50.0, 75.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 0 0 1 50 75 cm"));
-    }
-
-    #[test]
-    fn test_scale() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.scale(2.0, 3.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("2 0 0 3 0 0 cm"));
-    }
-
-    #[test]
-    fn test_rotate() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rotate(std::f32::consts::PI / 2.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("cm"));
-    }
-
-    #[test]
-    fn test_rotate_degrees() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rotate_degrees(90.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("cm"));
-    }
-
-    #[test]
-    fn test_fill_color() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.fill_color(Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-        });
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 0 0 rg"));
-    }
-
-    #[test]
-    fn test_stroke_color() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.stroke_color(Color {
-            r: 0.0,
-            g: 1.0,
-            b: 0.0,
-        });
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0 1 0 RG"));
-    }
-
-    #[test]
-    fn test_set_fill_color_rgb() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_fill_color(0.5, 0.6, 0.7);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.5 0.6 0.7 rg"));
-    }
-
-    #[test]
-    fn test_set_stroke_color_rgb() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_stroke_color(0.1, 0.2, 0.3);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.1 0.2 0.3 RG"));
-    }
-
-    #[test]
-    fn test_set_line_width() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_line_width(2.5);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("2.5 w"));
-    }
-
-    #[test]
-    fn test_move_to_and_line_to() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.move_to(10.0, 20.0).line_to(30.0, 40.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 20 m"));
-        assert!(content.contains("30 40 l"));
-    }
-
-    #[test]
-    fn test_close_path() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .move_to(0.0, 0.0)
-            .line_to(100.0, 0.0)
-            .line_to(100.0, 100.0)
-            .close_path();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("h\n"));
-    }
-
-    #[test]
-    fn test_fill() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(0.0, 0.0, 100.0, 100.0).fill();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("re\n"));
-        assert!(content.contains("f\n"));
-    }
-
-    #[test]
-    fn test_fill_stroke() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(0.0, 0.0, 100.0, 100.0).fill_stroke();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("B\n"));
-    }
-
-    #[test]
-    fn test_fill_even_odd() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(0.0, 0.0, 100.0, 100.0).fill_even_odd();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("f*\n"));
-    }
-
-    #[test]
-    fn test_fill_stroke_even_odd() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(0.0, 0.0, 100.0, 100.0).fill_stroke_even_odd();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("B*\n"));
-    }
-
-    #[test]
-    fn test_close_fill_stroke() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .move_to(0.0, 0.0)
-            .line_to(100.0, 0.0)
-            .close_fill_stroke();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("b\n"));
-    }
-
-    #[test]
-    fn test_clip() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(10.0, 10.0, 200.0, 200.0).clip().end_path();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("W\n"));
-        assert!(content.contains("n\n"));
-    }
-
-    #[test]
-    fn test_clip_even_odd() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .rect(10.0, 10.0, 200.0, 200.0)
-            .clip_even_odd()
-            .end_path();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("W*\n"));
-    }
-
-    #[test]
-    fn test_clip_rect() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.clip_rect(10.0, 10.0, 200.0, 200.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 10 200 200 re"));
-        assert!(content.contains("W\n"));
-        assert!(content.contains("n\n"));
-    }
-
-    #[test]
-    fn test_end_path() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rect(0.0, 0.0, 100.0, 100.0).end_path();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("n\n"));
-    }
-
-    #[test]
-    fn test_set_ext_gstate() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_ext_gstate("GS0");
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("/GS0 gs"));
-    }
-
-    #[test]
-    fn test_curve_to() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .move_to(0.0, 0.0)
-            .curve_to(10.0, 20.0, 30.0, 40.0, 50.0, 60.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 20 30 40 50 60 c"));
-    }
-
-    #[test]
-    fn test_curve_to_v() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.move_to(0.0, 0.0).curve_to_v(10.0, 20.0, 30.0, 40.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 20 30 40 v"));
-    }
-
-    #[test]
-    fn test_curve_to_y() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.move_to(0.0, 0.0).curve_to_y(10.0, 20.0, 30.0, 40.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 20 30 40 y"));
-    }
-
-    #[test]
-    fn test_circle() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.circle(100.0, 100.0, 50.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        // Circle uses move_to and curve_to
-        assert!(content.contains("m\n"));
-        assert!(content.contains("c\n"));
-        assert!(content.contains("h\n")); // close_path
-    }
-
-    #[test]
-    fn test_ellipse() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.ellipse(200.0, 200.0, 80.0, 40.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("m\n"));
-        assert!(content.contains("c\n"));
-        assert!(content.contains("h\n"));
-    }
-
-    #[test]
-    fn test_rounded_rect() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.rounded_rect(50.0, 50.0, 200.0, 100.0, 10.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        // Should contain move, line, and curve operations
-        assert!(content.contains("m\n"));
-        assert!(content.contains("l\n"));
-        assert!(content.contains("c\n"));
-        assert!(content.contains("h\n"));
-    }
-
-    #[test]
-    fn test_rounded_rect_large_radius() {
-        let mut builder = ContentStreamBuilder::new();
-        // Radius larger than half width -- should be clamped
-        builder.rounded_rect(0.0, 0.0, 20.0, 40.0, 50.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("m\n"));
-    }
-
-    #[test]
-    fn test_set_line_cap() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_line_cap(LineCap::Round);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 J"));
-    }
-
-    #[test]
-    fn test_set_line_cap_square() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_line_cap(LineCap::Square);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("2 J"));
-    }
-
-    #[test]
-    fn test_set_line_join() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_line_join(LineJoin::Round);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 j"));
-    }
-
-    #[test]
-    fn test_set_line_join_bevel() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_line_join(LineJoin::Bevel);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("2 j"));
-    }
-
-    #[test]
-    fn test_set_miter_limit() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_miter_limit(10.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 M"));
-    }
-
-    #[test]
-    fn test_set_dash_pattern() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_dash_pattern(vec![3.0, 2.0], 0.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("[3 2] 0 d"));
-    }
-
-    #[test]
-    fn test_set_solid_line() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_solid_line();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("[] 0 d"));
-    }
-
-    #[test]
-    fn test_set_fill_color_space() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_fill_color_space("DeviceRGB");
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("/DeviceRGB cs"));
-    }
-
-    #[test]
-    fn test_set_stroke_color_space() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_stroke_color_space("DeviceCMYK");
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("/DeviceCMYK CS"));
-    }
-
-    #[test]
-    fn test_set_fill_color_n() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_fill_color_n(vec![0.1, 0.2, 0.3]);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.1 0.2 0.3 scn"));
-    }
-
-    #[test]
-    fn test_set_stroke_color_n() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_stroke_color_n(vec![0.4, 0.5]);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.4 0.5 SCN"));
-    }
-
-    #[test]
-    fn test_set_fill_color_cmyk() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_fill_color_cmyk(0.0, 1.0, 1.0, 0.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0 1 1 0 k"));
-    }
-
-    #[test]
-    fn test_set_stroke_color_cmyk() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_stroke_color_cmyk(1.0, 0.0, 0.0, 0.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 0 0 0 K"));
-    }
-
-    #[test]
-    fn test_set_fill_pattern() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_fill_pattern("P1", vec![]);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("/P1 scn"));
-    }
-
-    #[test]
-    fn test_set_stroke_pattern() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.set_stroke_pattern("P2", vec![0.5]);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.5 /P2 SCN"));
-    }
-
-    #[test]
-    fn test_paint_shading() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.paint_shading("Sh1");
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("/Sh1 sh"));
-    }
-
-    #[test]
-    fn test_draw_gradient_rect() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.draw_gradient_rect("Sh0", 10.0, 20.0, 200.0, 100.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("q\n")); // save
-        assert!(content.contains("10 20 200 100 re"));
-        assert!(content.contains("W\n")); // clip
-        assert!(content.contains("n\n")); // end path
-        assert!(content.contains("/Sh0 sh"));
-        assert!(content.contains("Q\n")); // restore
-    }
-
-    #[test]
-    fn test_paint_xobject() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::PaintXObject("Img0".to_string()));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("/Img0 Do"));
-    }
-
-    #[test]
-    fn test_close_stroke() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::CloseStroke);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("s\n"));
-    }
-
-    #[test]
-    fn test_close_fill_stroke_even_odd() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::CloseFillStrokeEvenOdd);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("b*\n"));
-    }
-
-    #[test]
-    fn test_set_fill_color_gray() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::SetFillColorGray(0.5));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.5 g"));
-    }
-
-    #[test]
-    fn test_set_stroke_color_gray() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::SetStrokeColorGray(0.75));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("0.75 G"));
-    }
-
-    #[test]
-    fn test_set_character_spacing() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::SetCharacterSpacing(2.0));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("2 Tc"));
-    }
-
-    #[test]
-    fn test_set_word_spacing() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::SetWordSpacing(5.0));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("5 Tw"));
-    }
-
-    #[test]
-    fn test_set_text_leading() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::SetTextLeading(14.0));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("14 TL"));
-    }
-
-    #[test]
-    fn test_next_line() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::NextLine);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("T*"));
-    }
-
-    #[test]
-    fn test_move_text() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::MoveText(10.0, -14.0));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("10 -14 Td"));
-    }
-
-    #[test]
-    fn test_set_text_matrix() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::SetTextMatrix(1.0, 0.0, 0.0, 1.0, 72.0, 720.0));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("1 0 0 1 72 720 Tm"));
-    }
-
-    #[test]
-    fn test_show_hex_text() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.begin_text();
-        builder.op(ContentStreamOp::ShowHexText("<0041004200>".to_string()));
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("<0041004200> Tj"));
-    }
-
-    #[test]
-    fn test_show_text_array() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.begin_text();
-        builder.op(ContentStreamOp::ShowTextArray(vec![
-            TextArrayItem::Text("Hello".to_string()),
-            TextArrayItem::Adjustment(-10.0),
-            TextArrayItem::Text("World".to_string()),
-        ]));
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("[(Hello) -10 (World) ] TJ"));
-    }
-
-    #[test]
-    fn test_show_text_array_with_hex() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.begin_text();
-        builder.op(ContentStreamOp::ShowTextArray(vec![
-            TextArrayItem::HexText("<0041>".to_string()),
-            TextArrayItem::Adjustment(-50.0),
-            TextArrayItem::HexText("<0042>".to_string()),
-        ]));
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("<0041>"));
-        assert!(content.contains("<0042>"));
-        assert!(content.contains("TJ"));
-    }
-
-    #[test]
-    fn test_raw_operator() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.op(ContentStreamOp::Raw("% custom comment".to_string()));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("% custom comment"));
-    }
-
-    #[test]
-    fn test_draw_image() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.draw_image("Im1", 100.0, 200.0, 300.0, 400.0);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("q\n"));
-        assert!(content.contains("300 0 0 400 100 200 cm"));
-        assert!(content.contains("/Im1 Do"));
-        assert!(content.contains("Q\n"));
-    }
-
-    #[test]
-    fn test_hex_text_method() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.begin_text();
-        builder.set_font("F1", 12.0);
-        builder.hex_text("<00410042>", 72.0, 720.0);
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("<00410042> Tj"));
-    }
-
-    #[test]
-    fn test_begin_text_idempotent() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.begin_text();
-        builder.begin_text(); // Should not add another BT
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        let bt_count = content.matches("BT\n").count();
-        assert_eq!(bt_count, 1);
-    }
-
-    #[test]
-    fn test_end_text_idempotent() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.end_text(); // Not in text -- should be no-op
-        builder.begin_text();
-        builder.end_text();
-        builder.end_text(); // Should be no-op
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        let et_count = content.matches("ET\n").count();
-        assert_eq!(et_count, 1);
-    }
-
-    #[test]
-    fn test_set_font_caching() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.begin_text();
-        builder.set_font("Helvetica", 12.0);
-        builder.set_font("Helvetica", 12.0); // Same font, should not emit again
-        builder.set_font("Helvetica", 14.0); // Different size, should emit
-        builder.end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        // Should have 2 Tf operations (not 3)
-        let tf_count = content.matches("Tf\n").count();
-        assert_eq!(tf_count, 2);
-    }
-
-    #[test]
-    fn test_ops_method() {
-        let mut builder = ContentStreamBuilder::new();
-        builder.ops(vec![
-            ContentStreamOp::SaveState,
-            ContentStreamOp::SetLineWidth(2.0),
-            ContentStreamOp::RestoreState,
-        ]);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("q\n"));
-        assert!(content.contains("2 w\n"));
-        assert!(content.contains("Q\n"));
-    }
-
-    #[test]
-    fn test_add_elements() {
-        let text1 = TextContent {
-            artifact_type: None,
-            text: "First".to_string(),
-            bbox: Rect::new(72.0, 720.0, 50.0, 12.0),
-            font: FontSpec::new("Helvetica", 12.0),
-            style: TextStyle::default(),
-            reading_order: Some(0),
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        };
-        let text2 = TextContent {
-            artifact_type: None,
-            text: "Second".to_string(),
-            bbox: Rect::new(72.0, 700.0, 50.0, 12.0),
-            font: FontSpec::new("Helvetica", 12.0),
-            style: TextStyle::default(),
-            reading_order: Some(1),
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_elements(&[ContentElement::Text(text1), ContentElement::Text(text2)]);
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("(First) Tj"));
-        assert!(content.contains("(Second) Tj"));
-    }
-
-    #[test]
-    fn test_escaped_special_chars() {
-        let mut builder = ContentStreamBuilder::new();
-        builder
-            .begin_text()
-            .set_font("Helvetica", 12.0)
-            .text("line1\nline2\rtab\there", 72.0, 720.0)
-            .end_text();
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("\\n"));
-        assert!(content.contains("\\r"));
-        assert!(content.contains("\\t"));
-    }
-
-    #[test]
-    fn test_font_mapping_sans_serif() {
-        let builder = ContentStreamBuilder::new();
-        assert_eq!(builder.map_font_name("sans-serif", false), "Helvetica");
-    }
-
-    #[test]
-    fn test_font_mapping_serif() {
-        let builder = ContentStreamBuilder::new();
-        assert_eq!(builder.map_font_name("serif", false), "Times-Roman");
-        // Standard-14 bold serif is "Times-Bold" (issue #525): the old
-        // "Times-Roman-Bold" was not a real Base-14 name and selected no
-        // embedded resource, so bold serif text rendered as regular.
-        assert_eq!(builder.map_font_name("serif", true), "Times-Bold");
-    }
-
-    #[test]
-    fn test_font_mapping_monospace() {
-        let builder = ContentStreamBuilder::new();
-        assert_eq!(builder.map_font_name("monospace", false), "Courier");
-        assert_eq!(builder.map_font_name("monospace", true), "Courier-Bold");
-    }
-
-    #[test]
-    fn test_font_mapping_unknown() {
-        let builder = ContentStreamBuilder::new();
-        assert_eq!(builder.map_font_name("Unknown Font", false), "Helvetica");
-        assert_eq!(builder.map_font_name("Unknown Font", true), "Helvetica-Bold");
-    }
-
-    #[test]
-    fn test_blend_mode_names() {
-        assert_eq!(BlendMode::Normal.as_pdf_name(), "Normal");
-        assert_eq!(BlendMode::Multiply.as_pdf_name(), "Multiply");
-        assert_eq!(BlendMode::Screen.as_pdf_name(), "Screen");
-        assert_eq!(BlendMode::Overlay.as_pdf_name(), "Overlay");
-        assert_eq!(BlendMode::Darken.as_pdf_name(), "Darken");
-        assert_eq!(BlendMode::Lighten.as_pdf_name(), "Lighten");
-        assert_eq!(BlendMode::ColorDodge.as_pdf_name(), "ColorDodge");
-        assert_eq!(BlendMode::ColorBurn.as_pdf_name(), "ColorBurn");
-        assert_eq!(BlendMode::HardLight.as_pdf_name(), "HardLight");
-        assert_eq!(BlendMode::SoftLight.as_pdf_name(), "SoftLight");
-        assert_eq!(BlendMode::Difference.as_pdf_name(), "Difference");
-        assert_eq!(BlendMode::Exclusion.as_pdf_name(), "Exclusion");
-    }
-
-    #[test]
-    fn test_blend_mode_default() {
-        let mode = BlendMode::default();
-        assert_eq!(mode.as_pdf_name(), "Normal");
-    }
-
-    #[test]
-    fn test_line_cap_default() {
-        let cap = LineCap::default();
-        assert_eq!(cap as u8, 0);
-    }
-
-    #[test]
-    fn test_line_join_default() {
-        let join = LineJoin::default();
-        assert_eq!(join as u8, 0);
-    }
-
-    #[test]
-    fn test_path_content_stroke_and_fill() {
-        use crate::elements::PathContent;
-
-        let path = PathContent {
-            operations: vec![
-                PathOperation::MoveTo(0.0, 0.0),
-                PathOperation::LineTo(100.0, 0.0),
-                PathOperation::LineTo(100.0, 100.0),
-                PathOperation::ClosePath,
-            ],
-            stroke_color: Some(Color::black()),
-            fill_color: Some(Color {
-                r: 1.0,
-                g: 0.0,
-                b: 0.0,
-            }),
-            stroke_width: 2.0,
-            bbox: Rect::new(0.0, 0.0, 100.0, 100.0),
-            line_cap: Default::default(),
-            line_join: Default::default(),
-            dash_pattern: None,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
-            layer: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Path(path));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("B\n")); // FillStroke
-    }
-
-    #[test]
-    fn test_path_content_stroke_only() {
-        use crate::elements::PathContent;
-
-        let path = PathContent {
-            operations: vec![
-                PathOperation::MoveTo(0.0, 0.0),
-                PathOperation::LineTo(100.0, 100.0),
-            ],
-            stroke_color: Some(Color::black()),
-            fill_color: None,
-            stroke_width: 1.0,
-            bbox: Rect::new(0.0, 0.0, 100.0, 100.0),
-            line_cap: Default::default(),
-            line_join: Default::default(),
-            dash_pattern: None,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
-            layer: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Path(path));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("S\n")); // Stroke only
-    }
-
-    #[test]
-    fn test_path_content_fill_only() {
-        use crate::elements::PathContent;
-
-        let path = PathContent {
-            operations: vec![PathOperation::Rectangle(0.0, 0.0, 100.0, 100.0)],
-            stroke_color: None,
-            fill_color: Some(Color {
-                r: 0.0,
-                g: 0.0,
-                b: 1.0,
-            }),
-            stroke_width: 0.0,
-            bbox: Rect::new(0.0, 0.0, 100.0, 100.0),
-            line_cap: Default::default(),
-            line_join: Default::default(),
-            dash_pattern: None,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
-            layer: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Path(path));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("f\n")); // Fill only
-    }
-
-    #[test]
-    fn test_path_content_no_stroke_no_fill() {
-        use crate::elements::PathContent;
-
-        let path = PathContent {
-            operations: vec![
-                PathOperation::MoveTo(0.0, 0.0),
-                PathOperation::CurveTo(10.0, 20.0, 30.0, 40.0, 50.0, 60.0),
-            ],
-            stroke_color: None,
-            fill_color: None,
-            stroke_width: 0.0,
-            bbox: Rect::new(0.0, 0.0, 50.0, 60.0),
-            line_cap: Default::default(),
-            line_join: Default::default(),
-            dash_pattern: None,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
-            layer: None,
-        };
-
-        let mut builder = ContentStreamBuilder::new();
-        builder.add_element(&ContentElement::Path(path));
-
-        let bytes = builder.build().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-        assert!(content.contains("n\n")); // EndPath
-    }
-
-    #[test]
-    fn test_empty_build() {
-        let builder = ContentStreamBuilder::new();
-        let bytes = builder.build().unwrap();
-        assert!(bytes.is_empty());
+/// The `/Type`, `/Subtype` and `/BBox` of an `/Artifact` property list for
+/// `artifact` painted inside `bbox` (ISO 32000-1 Table 330).
+///
+/// `/Subtype` is limited to the registered `Header`, `Footer` and
+/// `Watermark`; a page number is a pagination artifact with no subtype,
+/// because the standard has no value for it and any other second-class name
+/// needs a registered prefix. A background artifact must carry its `/BBox`,
+/// in default user space; the marked-content bracket opens before the
+/// element's own `cm`, so `matrix` carries the box into that space.
+fn artifact_properties(
+    artifact: &crate::model::ArtifactType,
+    bbox: &crate::geometry::Rect,
+    matrix: Option<[f32; 6]>,
+) -> (String, Option<String>, Option<[f32; 4]>) {
+    use crate::model::{ArtifactType, PaginationSubtype};
+    match artifact {
+        ArtifactType::Pagination(sub) => {
+            let sub = match sub {
+                PaginationSubtype::Header => Some("Header".to_string()),
+                PaginationSubtype::Footer => Some("Footer".to_string()),
+                PaginationSubtype::Watermark => Some("Watermark".to_string()),
+                PaginationSubtype::PageNumber | PaginationSubtype::Other => None,
+            };
+            ("Pagination".to_string(), sub, None)
+        },
+        ArtifactType::Layout => ("Layout".to_string(), None, None),
+        // A generic artifact names no type; the empty type is written as a
+        // bare `/Artifact BMC`.
+        ArtifactType::Generic
+        | ArtifactType::InferredRunningLine
+        | ArtifactType::InferredOverlay => (String::new(), None, None),
+        ArtifactType::Page => ("Page".to_string(), None, None),
+        ArtifactType::Background => {
+            ("Background".to_string(), None, Some(transformed_box(bbox, matrix)))
+        },
     }
 }
+
+/// The box `[l b r t]` that encloses `bbox` after the transform `matrix`
+/// (ISO 32000-1 §8.3.4: x' = a x + c y + e, y' = b x + d y + f).
+fn transformed_box(bbox: &crate::geometry::Rect, matrix: Option<[f32; 6]>) -> [f32; 4] {
+    let (x0, y0, x1, y1) = (bbox.x, bbox.y, bbox.x + bbox.width, bbox.y + bbox.height);
+    let Some([a, b, c, d, e, f]) = matrix else {
+        return [x0, y0, x1, y1];
+    };
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+        .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (x, y) in corners {
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "_tests/content_stream__tests.rs"]
+mod tests;

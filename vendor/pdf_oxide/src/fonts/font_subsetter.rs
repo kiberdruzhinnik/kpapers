@@ -102,12 +102,29 @@ pub struct FontSubsetter {
     used_glyphs: BTreeSet<u16>,
     /// Subset tag (6 uppercase letters, e.g., "ABCDEF")
     subset_tag: Option<String>,
+    /// SHA-256 of the font program the subset is cut from, when known.
+    source_digest: Option<[u8; 32]>,
 }
 
 impl FontSubsetter {
     /// Create a new font subsetter.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Name the font program the subset is cut from, so its tag differs
+    /// from the tag of the same glyph ids cut from another font.
+    ///
+    /// ISO 32000-1 §9.6.4 requires different subsets in one file to carry
+    /// different tags; two fonts with one name and the same glyph ids are
+    /// different subsets, so the tag hashes the program's SHA-256 with the
+    /// glyph ids. A tag already generated is discarded.
+    pub fn set_source_font(&mut self, font_program: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&Sha256::digest(font_program));
+        self.source_digest = Some(digest);
+        self.subset_tag = None;
     }
 
     /// Record a character as used.
@@ -189,13 +206,28 @@ impl FontSubsetter {
     }
 
     /// Compute a hash of the subset for tag generation.
+    ///
+    /// The value is the first eight bytes (big-endian) of the SHA-256
+    /// digest of the source font program's 32-byte SHA-256 (when
+    /// [`Self::set_source_font`] named one) followed by the used glyph ids,
+    /// each written as a big-endian `u16` in ascending order. SHA-256 is a
+    /// fixed, specified algorithm, so the same font and glyph set yield the
+    /// same tag on every toolchain and platform; `DefaultHasher` gives no
+    /// such guarantee across Rust releases. The program's digest keeps two
+    /// different fonts with the same glyph ids apart (§9.6.4).
     fn compute_subset_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for glyph in &self.used_glyphs {
-            glyph.hash(&mut hasher);
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        if let Some(source) = &self.source_digest {
+            hasher.update(source);
         }
-        hasher.finish()
+        for glyph in &self.used_glyphs {
+            hasher.update(glyph.to_be_bytes());
+        }
+        let digest = hasher.finalize();
+        let mut head = [0u8; 8];
+        head.copy_from_slice(&digest[..8]);
+        u64::from_be_bytes(head)
     }
 
     /// Convert a hash to a 6-letter uppercase tag.
@@ -323,145 +355,5 @@ impl Default for SubsetBuilder {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_subsetter_creation() {
-        let subsetter = FontSubsetter::new();
-        assert!(subsetter.is_empty());
-        assert_eq!(subsetter.glyph_count(), 0);
-    }
-
-    #[test]
-    fn test_use_char() {
-        let mut subsetter = FontSubsetter::new();
-        subsetter.use_char(0x0041, 1); // 'A' -> GID 1
-        subsetter.use_char(0x0042, 2); // 'B' -> GID 2
-
-        assert!(!subsetter.is_empty());
-        assert_eq!(subsetter.char_count(), 2);
-        assert_eq!(subsetter.glyph_count(), 2);
-        assert!(subsetter.used_glyphs().contains(&1));
-        assert!(subsetter.used_glyphs().contains(&2));
-    }
-
-    #[test]
-    fn test_use_string() {
-        let mut subsetter = FontSubsetter::new();
-        // Simple lookup: codepoint = glyph_id for testing
-        subsetter.use_string("AB", |cp| Some(cp as u16));
-
-        assert_eq!(subsetter.char_count(), 2);
-        assert!(subsetter.used_chars().contains_key(&0x41));
-        assert!(subsetter.used_chars().contains_key(&0x42));
-    }
-
-    #[test]
-    fn test_subset_tag_generation() {
-        let mut subsetter = FontSubsetter::new();
-        subsetter.use_char(0x0041, 1);
-
-        let tag = subsetter.generate_subset_tag().to_string();
-        assert_eq!(tag.len(), 6);
-        assert!(tag.chars().all(|c| c.is_ascii_uppercase()));
-
-        // Same subset should generate same tag
-        let tag2 = subsetter.generate_subset_tag().to_string();
-        assert_eq!(tag, tag2);
-    }
-
-    #[test]
-    fn test_subset_font_name() {
-        let mut subsetter = FontSubsetter::new();
-        subsetter.use_char(0x0041, 1);
-
-        let name = subsetter.subset_font_name("Arial");
-        assert!(name.contains('+'));
-        assert!(name.ends_with("Arial"));
-        assert_eq!(name.split('+').next().unwrap().len(), 6);
-    }
-
-    #[test]
-    fn test_stats() {
-        let mut subsetter = FontSubsetter::new();
-        subsetter.use_char(0x0041, 5);
-        subsetter.use_char(0x0042, 10);
-        subsetter.use_char(0x0043, 15);
-
-        let stats = subsetter.stats();
-        assert_eq!(stats.unique_chars, 3);
-        assert_eq!(stats.unique_glyphs, 3);
-        assert_eq!(stats.min_glyph_id, Some(5));
-        assert_eq!(stats.max_glyph_id, Some(15));
-    }
-
-    #[test]
-    fn test_estimated_reduction() {
-        let mut subsetter = FontSubsetter::new();
-        for i in 0..10 {
-            subsetter.use_char(0x0041 + i, i as u16 + 1);
-        }
-
-        let stats = subsetter.stats();
-        // Using 10 out of 1000 glyphs = 99% reduction
-        let reduction = stats.estimated_reduction(1000);
-        assert!(reduction > 98.0);
-        assert!(reduction < 100.0);
-    }
-
-    #[test]
-    fn test_builder_always_includes_notdef() {
-        let subsetter = SubsetBuilder::new().use_char(0x0041, 1).build();
-
-        // Glyph 0 (.notdef) should be included automatically
-        assert!(subsetter.used_glyphs().contains(&0));
-        assert!(subsetter.used_glyphs().contains(&1));
-    }
-
-    #[test]
-    fn test_clear() {
-        let mut subsetter = FontSubsetter::new();
-        subsetter.use_char(0x0041, 1);
-        let _ = subsetter.generate_subset_tag();
-
-        subsetter.clear();
-
-        assert!(subsetter.is_empty());
-        assert!(subsetter.subset_tag().is_none());
-    }
-
-    /// Regression test for #449: subsetting a CFF/OTF font must not change
-    /// the font's SFNT magic bytes — the output must remain a valid CFF font
-    /// (starts with "OTTO") so callers can detect the font type and emit the
-    /// correct PDF objects (FontFile3 / CIDFontType0, not FontFile2 / CIDFontType2).
-    #[test]
-    fn test_subset_cff_otf_preserves_magic() {
-        let font_path =
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fonts/StandardSymbolsPS.otf");
-        let font_bytes = std::fs::read(font_path).expect("StandardSymbolsPS.otf fixture missing");
-
-        // Confirm the input is a CFF/OTF font
-        assert_eq!(&font_bytes[..4], b"OTTO", "fixture is not a CFF/OTF font");
-
-        // Subset to a handful of glyphs (plus .notdef which subset_font_bytes always adds)
-        let mut used = BTreeSet::new();
-        used.insert(1u16);
-        used.insert(2u16);
-        used.insert(3u16);
-
-        let (subset_bytes, remapper) =
-            subset_font_bytes(&font_bytes, 0, &used).expect("subsetting should succeed");
-
-        // The subset must still be a CFF/OTF font
-        assert!(
-            subset_bytes.starts_with(b"OTTO"),
-            "subsetting corrupted CFF magic bytes: {:?}",
-            &subset_bytes[..4.min(subset_bytes.len())]
-        );
-
-        // GID 0 (.notdef) is always preserved; our requested glyphs should map
-        assert!(remapper.get(0).is_some(), ".notdef (GID 0) must survive");
-        assert!(remapper.get(1).is_some(), "GID 1 must survive");
-    }
-}
+#[path = "_tests/font_subsetter__tests.rs"]
+mod tests;

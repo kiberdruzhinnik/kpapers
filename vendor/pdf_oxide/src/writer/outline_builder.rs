@@ -137,6 +137,11 @@ pub struct OutlineItem {
     pub open: bool,
     /// Child items
     pub children: Vec<OutlineItem>,
+    /// The structure element the item goes to (`/SE`, ISO 32000-1:2008
+    /// Table 153): an indirect reference to a `StructElem` of the document
+    /// the outline is written into. Set it with
+    /// [`OutlineItem::with_structure_element`].
+    pub structure_element: Option<ObjectRef>,
 }
 
 impl OutlineItem {
@@ -148,6 +153,7 @@ impl OutlineItem {
             style: OutlineStyle::default(),
             open: true,
             children: Vec::new(),
+            structure_element: None,
         }
     }
 
@@ -159,7 +165,21 @@ impl OutlineItem {
             style: OutlineStyle::default(),
             open: true,
             children: Vec::new(),
+            structure_element: None,
         }
+    }
+
+    /// Name the structure element the item goes to (`/SE`, Table 153).
+    ///
+    /// `element` must be the object number of a `StructElem` in the document
+    /// the outline is written into. A new document built by this crate cannot
+    /// name one (its structure elements are numbered after the outline is
+    /// built) and refuses the outline; [`crate::editor::DocumentEditor::set_outline`]
+    /// checks that the reference is a structure element of the document it
+    /// edits and fails the save otherwise.
+    pub fn with_structure_element(mut self, element: ObjectRef) -> Self {
+        self.structure_element = Some(element);
+        self
     }
 
     /// Set the display style.
@@ -301,6 +321,31 @@ impl OutlineBuilder {
         &self.items
     }
 
+    /// Whether any item names a structure element (`/SE`).
+    pub fn names_structure_elements(&self) -> bool {
+        fn any(items: &[OutlineItem]) -> bool {
+            items
+                .iter()
+                .any(|i| i.structure_element.is_some() || any(&i.children))
+        }
+        any(&self.items)
+    }
+
+    /// The structure elements the items name (`/SE`), in tree order.
+    pub fn structure_elements(&self) -> Vec<(String, ObjectRef)> {
+        fn walk(items: &[OutlineItem], out: &mut Vec<(String, ObjectRef)>) {
+            for i in items {
+                if let Some(r) = i.structure_element {
+                    out.push((i.title.clone(), r));
+                }
+                walk(&i.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.items, &mut out);
+        out
+    }
+
     /// Build the outline objects for inclusion in a PDF.
     ///
     /// Returns:
@@ -417,6 +462,10 @@ impl OutlineBuilder {
             },
         }
 
+        if let Some(element) = item.structure_element {
+            dict.insert("SE".to_string(), Object::Reference(element));
+        }
+
         // Add style if non-default
         let flags = item.style.flags();
         if flags != 0 {
@@ -482,53 +531,58 @@ impl OutlineBuilder {
 
     /// Build a destination array for a fit mode.
     fn build_destination(&self, page_ref: ObjectRef, fit: &FitMode) -> Object {
-        let mut arr = vec![Object::Reference(page_ref)];
-
-        match fit {
-            FitMode::Fit => {
-                arr.push(Object::Name("Fit".to_string()));
-            },
-            FitMode::FitH(top) => {
-                arr.push(Object::Name("FitH".to_string()));
-                arr.push(top.map(|t| Object::Real(t as f64)).unwrap_or(Object::Null));
-            },
-            FitMode::FitV(left) => {
-                arr.push(Object::Name("FitV".to_string()));
-                arr.push(left.map(|l| Object::Real(l as f64)).unwrap_or(Object::Null));
-            },
-            FitMode::FitR {
-                left,
-                bottom,
-                right,
-                top,
-            } => {
-                arr.push(Object::Name("FitR".to_string()));
-                arr.push(Object::Real(*left as f64));
-                arr.push(Object::Real(*bottom as f64));
-                arr.push(Object::Real(*right as f64));
-                arr.push(Object::Real(*top as f64));
-            },
-            FitMode::FitB => {
-                arr.push(Object::Name("FitB".to_string()));
-            },
-            FitMode::FitBH(top) => {
-                arr.push(Object::Name("FitBH".to_string()));
-                arr.push(top.map(|t| Object::Real(t as f64)).unwrap_or(Object::Null));
-            },
-            FitMode::FitBV(left) => {
-                arr.push(Object::Name("FitBV".to_string()));
-                arr.push(left.map(|l| Object::Real(l as f64)).unwrap_or(Object::Null));
-            },
-            FitMode::XYZ { left, top, zoom } => {
-                arr.push(Object::Name("XYZ".to_string()));
-                arr.push(left.map(|l| Object::Real(l as f64)).unwrap_or(Object::Null));
-                arr.push(top.map(|t| Object::Real(t as f64)).unwrap_or(Object::Null));
-                arr.push(zoom.map(|z| Object::Real(z as f64)).unwrap_or(Object::Null));
-            },
-        }
-
-        Object::Array(arr)
+        destination_array(page_ref, fit)
     }
+}
+
+/// The explicit destination array (Table 151) for a page and a fit mode.
+pub(crate) fn destination_array(page_ref: ObjectRef, fit: &FitMode) -> Object {
+    let mut arr = vec![Object::Reference(page_ref)];
+
+    match fit {
+        FitMode::Fit => {
+            arr.push(Object::Name("Fit".to_string()));
+        },
+        FitMode::FitH(top) => {
+            arr.push(Object::Name("FitH".to_string()));
+            arr.push(top.map(|t| Object::Real(t as f64)).unwrap_or(Object::Null));
+        },
+        FitMode::FitV(left) => {
+            arr.push(Object::Name("FitV".to_string()));
+            arr.push(left.map(|l| Object::Real(l as f64)).unwrap_or(Object::Null));
+        },
+        FitMode::FitR {
+            left,
+            bottom,
+            right,
+            top,
+        } => {
+            arr.push(Object::Name("FitR".to_string()));
+            arr.push(Object::Real(*left as f64));
+            arr.push(Object::Real(*bottom as f64));
+            arr.push(Object::Real(*right as f64));
+            arr.push(Object::Real(*top as f64));
+        },
+        FitMode::FitB => {
+            arr.push(Object::Name("FitB".to_string()));
+        },
+        FitMode::FitBH(top) => {
+            arr.push(Object::Name("FitBH".to_string()));
+            arr.push(top.map(|t| Object::Real(t as f64)).unwrap_or(Object::Null));
+        },
+        FitMode::FitBV(left) => {
+            arr.push(Object::Name("FitBV".to_string()));
+            arr.push(left.map(|l| Object::Real(l as f64)).unwrap_or(Object::Null));
+        },
+        FitMode::XYZ { left, top, zoom } => {
+            arr.push(Object::Name("XYZ".to_string()));
+            arr.push(left.map(|l| Object::Real(l as f64)).unwrap_or(Object::Null));
+            arr.push(top.map(|t| Object::Real(t as f64)).unwrap_or(Object::Null));
+            arr.push(zoom.map(|z| Object::Real(z as f64)).unwrap_or(Object::Null));
+        },
+    }
+
+    Object::Array(arr)
 }
 
 /// Result of building an outline.
@@ -543,116 +597,5 @@ pub struct OutlineBuildResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_outline_item_creation() {
-        let item = OutlineItem::new("Chapter 1", 0);
-        assert_eq!(item.title, "Chapter 1");
-        assert!(matches!(item.destination, OutlineDestination::Page(0)));
-        assert!(item.open);
-    }
-
-    #[test]
-    fn test_outline_style_flags() {
-        let style = OutlineStyle::new();
-        assert_eq!(style.flags(), 0);
-
-        let bold = OutlineStyle::new().bold();
-        assert_eq!(bold.flags(), 2);
-
-        let italic = OutlineStyle::new().italic();
-        assert_eq!(italic.flags(), 1);
-
-        let bold_italic = OutlineStyle::new().bold().italic();
-        assert_eq!(bold_italic.flags(), 3);
-    }
-
-    #[test]
-    fn test_outline_builder_empty() {
-        let builder = OutlineBuilder::new();
-        assert!(builder.is_empty());
-        assert_eq!(builder.len(), 0);
-    }
-
-    #[test]
-    fn test_outline_builder_simple() {
-        let mut builder = OutlineBuilder::new();
-        builder.item("Chapter 1", 0);
-        builder.item("Chapter 2", 5);
-
-        assert!(!builder.is_empty());
-        assert_eq!(builder.len(), 2);
-    }
-
-    #[test]
-    fn test_outline_builder_hierarchy() {
-        let mut builder = OutlineBuilder::new();
-        builder.item("Chapter 1", 0);
-        builder.child("Section 1.1", 1);
-        builder.child("Subsection 1.1.1", 2);
-        builder.pop(); // Back to Section 1.1
-        builder.pop(); // Back to Chapter 1
-        builder.child("Section 1.2", 3);
-        builder.root();
-        builder.item("Chapter 2", 4);
-
-        let items = builder.items();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].children.len(), 2); // Section 1.1 and 1.2
-        assert_eq!(items[0].children[0].children.len(), 1); // Subsection 1.1.1
-    }
-
-    #[test]
-    fn test_outline_build() {
-        let mut builder = OutlineBuilder::new();
-        builder.item("Page 1", 0);
-        builder.item("Page 2", 1);
-
-        let page_refs = vec![ObjectRef::new(10, 0), ObjectRef::new(11, 0)];
-
-        let result = builder.build(&page_refs, 100);
-        assert!(result.is_some());
-
-        let result = result.unwrap();
-        assert_eq!(result.root_ref.id, 100);
-        assert!(result.objects.contains_key(&100)); // Root
-        assert!(result.objects.contains_key(&101)); // Item 1
-        assert!(result.objects.contains_key(&102)); // Item 2
-    }
-
-    #[test]
-    fn test_outline_with_uri() {
-        let item = OutlineItem::with_destination(
-            "External Link",
-            OutlineDestination::Uri("https://example.com".to_string()),
-        );
-
-        assert!(matches!(item.destination, OutlineDestination::Uri(_)));
-    }
-
-    #[test]
-    fn test_descendant_count() {
-        let mut item = OutlineItem::new("Root", 0);
-        let mut child1 = OutlineItem::new("Child 1", 1);
-        child1.add_child(OutlineItem::new("Grandchild 1", 2));
-        child1.add_child(OutlineItem::new("Grandchild 2", 3));
-        item.add_child(child1);
-        item.add_child(OutlineItem::new("Child 2", 4));
-
-        // Root has 2 children, child1 has 2 grandchildren = 4 total descendants
-        assert_eq!(item.descendant_count(), 4);
-    }
-
-    #[test]
-    fn test_closed_outline_negative_count() {
-        let mut item = OutlineItem::new("Root", 0);
-        item.open = false;
-        item.add_child(OutlineItem::new("Child 1", 1));
-        item.add_child(OutlineItem::new("Child 2", 2));
-
-        // Closed item should have negative count
-        assert_eq!(item.descendant_count(), -2);
-    }
-}
+#[path = "_tests/outline_builder__tests.rs"]
+mod tests;

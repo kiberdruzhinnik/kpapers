@@ -16,15 +16,25 @@ pub struct SearchResult {
     pub page: usize,
     /// The matched text
     pub text: String,
-    /// Bounding box of the match on the page
+    /// Bounding box of the match on the page: the union of `span_boxes`.
     pub bbox: Rect,
     /// Start index in the extracted text
     pub start_index: usize,
     /// End index in the extracted text
     pub end_index: usize,
-    /// Individual bounding boxes for each span that makes up the match
-    /// (useful for matches spanning multiple lines)
+    /// One box for each text run the match touches, in reading order: from
+    /// the origin of the run's first matched glyph to the end of its last
+    /// matched glyph's advance (ISO 32000-1:2008 §9.4.4), across the run
+    /// box's vertical extent (its `y` and `height`). Every box lies on one
+    /// line, so a match that crosses lines has a box on each.
     pub span_boxes: Vec<Rect>,
+    /// Whether every box was measured from the matched glyphs' recorded
+    /// positions. `false` when a run the match touches has none recorded for
+    /// every glyph (its text was replaced, as by `/ActualText`, or rebuilt),
+    /// holds right-to-left text, or is rotated, vertical or mirrored: that
+    /// run's box is then the whole run's box, which covers more than the
+    /// match.
+    pub bbox_from_glyphs: bool,
 }
 
 /// Options for text search.
@@ -88,12 +98,12 @@ impl SearchOptions {
 }
 
 /// Lightweight per-page search index: page text plus per-span bounding
-/// boxes, no font names or per-character widths.
+/// boxes, no font names or per-character positions.
 ///
-/// `compute_match_bbox` only ever needs whole-span boxes, so search never
-/// touches the rest of a [`TextSpan`] — caching this projection instead of
-/// the full spans is cheap enough to retain for every page across repeated
-/// `search()` calls on the same document (see `PdfDocument::search_index`).
+/// Finding a match needs only the text, so this projection is what stays
+/// cached for every page across repeated `search()` calls on the same
+/// document (see `PdfDocument::search_index`). The glyph positions a match
+/// is measured by are read from the page's spans when a match is found.
 pub(crate) struct SearchPageIndex {
     full_text: String,
     span_positions: Vec<(usize, usize, usize)>,
@@ -101,6 +111,14 @@ pub(crate) struct SearchPageIndex {
 }
 
 impl SearchPageIndex {
+    /// The approximate heap this index holds, for its cache's byte budget.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.full_text.capacity()
+            + self.span_positions.capacity() * std::mem::size_of::<(usize, usize, usize)>()
+            + self.span_boxes.capacity() * std::mem::size_of::<Rect>()
+    }
+
     pub(crate) fn from_spans(spans: &[TextSpan]) -> Self {
         let (full_text, span_positions) = TextSearcher::build_text_with_positions(spans);
         let span_boxes = spans.iter().map(|s| s.bbox).collect();
@@ -110,6 +128,48 @@ impl SearchPageIndex {
             span_boxes,
         }
     }
+}
+
+/// Each glyph's left and right edge along the span's baseline, from the
+/// origins the extractor recorded for every glyph
+/// ([`TextSpan::recorded_glyph_advances`]), or `None` when it did not.
+///
+/// Nothing less is a measurement. A prefix sum of the nominal widths leaves
+/// out the TJ adjustments, spacing and scaling the glyphs were drawn with
+/// (§9.4.3, §9.4.4). A right-to-left run read back in logical order has its
+/// first logical glyph at its right edge, and its positions no longer follow
+/// its text once the order is turned. The edges run along the page's x only
+/// for an upright, horizontal, unmirrored run whose box is still in the
+/// content's own frame, and only for a run with no replacement text in it. Any
+/// other run is measured as a whole.
+fn glyph_extents(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
+    let right_to_left = span.visual_order
+        || span.bidi_settled
+        || span.rtl_draw_logical
+        || span.text.chars().any(crate::text::bidi::is_strong_rtl);
+    // A replacement text (`/ActualText`, §14.9.4) stands for the glyphs of a
+    // whole marked-content sequence, not each character for a glyph: the
+    // positions its characters are given, spread evenly over the glyphs it
+    // replaces, are ones no glyph has. The mark survives the joins that give
+    // such a run widths like any other.
+    if right_to_left
+        || span.replacement_text
+        || span.rotation_degrees != 0.0
+        || span.wmode != 0
+        || span.mirrored
+        || span.page_rotation_applied != 0
+    {
+        return None;
+    }
+    let extents: Vec<(f32, f32)> = span
+        .recorded_glyph_advances()?
+        .into_iter()
+        .map(|(x, w)| (x.min(x + w), x.max(x + w)))
+        .collect();
+    extents
+        .iter()
+        .all(|&(l, r)| l.is_finite() && r.is_finite())
+        .then_some(extents)
 }
 
 /// Text searcher for PDF documents.
@@ -171,15 +231,25 @@ impl TextSearcher {
         let index = doc.search_page_index(page)?;
 
         let mut results = Vec::new();
+        // The spans the index was built from, read once a match needs its
+        // glyph positions.
+        let mut spans: Option<std::sync::Arc<Vec<TextSpan>>> = None;
+        // Each span's glyph extents, measured once however many matches it
+        // holds.
+        let mut extents = std::collections::HashMap::new();
 
         for mat in regex.find_iter(&index.full_text) {
             let start = mat.start();
             let end = mat.end();
             let matched_text = mat.as_str().to_string();
 
-            // Find the spans that contain this match
-            let (bbox, span_boxes) =
-                Self::compute_match_bbox(start, end, &index.span_boxes, &index.span_positions);
+            // Measure the match on the spans that hold it
+            let spans = match &spans {
+                Some(spans) => spans,
+                None => spans.insert(doc.page_spans(page)?),
+            };
+            let (bbox, span_boxes, bbox_from_glyphs) =
+                Self::compute_match_bbox_with(start, end, &index, spans, &mut extents);
 
             results.push(SearchResult {
                 page,
@@ -188,6 +258,7 @@ impl TextSearcher {
                 start_index: start,
                 end_index: end,
                 span_boxes,
+                bbox_from_glyphs,
             });
 
             // Check result limit
@@ -208,7 +279,7 @@ impl TextSearcher {
         };
 
         if options.whole_word {
-            pattern_str = format!(r"\b{}\b", pattern_str);
+            pattern_str = format!(r"\b(?:{})\b", pattern_str);
         }
 
         RegexBuilder::new(&pattern_str)
@@ -240,180 +311,90 @@ impl TextSearcher {
         (full_text, positions)
     }
 
-    /// Compute the bounding box for a match spanning potentially multiple spans.
+    /// The boxes of a match: one for each span it touches, the part of that
+    /// span's glyphs the match covers, and their union; and whether every
+    /// box was measured from glyphs rather than taken whole from its span.
+    ///
+    /// `spans` are the spans `index` was built from; a span that is not the
+    /// one the index recorded at its place (another read of the page) is
+    /// measured as a whole. Search measures through
+    /// [`Self::compute_match_bbox_with`], which keeps each span's glyph
+    /// extents across matches; this form is for tests.
+    #[cfg(test)]
     fn compute_match_bbox(
         match_start: usize,
         match_end: usize,
-        span_boxes: &[Rect],
-        span_positions: &[(usize, usize, usize)],
-    ) -> (Rect, Vec<Rect>) {
+        index: &SearchPageIndex,
+        spans: &[TextSpan],
+    ) -> (Rect, Vec<Rect>, bool) {
+        Self::compute_match_bbox_with(
+            match_start,
+            match_end,
+            index,
+            spans,
+            &mut std::collections::HashMap::new(),
+        )
+    }
+
+    /// [`Self::compute_match_bbox`], keeping each span's glyph extents in
+    /// `extents` (by the span's place in the index) for the page's later
+    /// matches.
+    fn compute_match_bbox_with(
+        match_start: usize,
+        match_end: usize,
+        index: &SearchPageIndex,
+        spans: &[TextSpan],
+        extents: &mut std::collections::HashMap<usize, Option<Vec<(f32, f32)>>>,
+    ) -> (Rect, Vec<Rect>, bool) {
         let mut matched_boxes = Vec::new();
         let mut combined_bbox: Option<Rect> = None;
+        let mut from_glyphs = true;
 
-        for &(span_start, span_end, span_idx) in span_positions {
-            // Check if this span overlaps with the match
-            if span_start < match_end && span_end > match_start {
-                let bbox = span_boxes[span_idx];
-
-                // For simplicity, use the whole span's bbox
-                // A more sophisticated implementation would compute character-level boxes
-                matched_boxes.push(bbox);
-
-                if let Some(ref mut combined) = combined_bbox {
-                    // Expand bbox to include this span
-                    *combined = combined.union(&bbox);
-                } else {
-                    combined_bbox = Some(bbox);
-                }
+        for &(span_start, span_end, span_idx) in &index.span_positions {
+            if span_start >= match_end || span_end <= match_start {
+                continue;
             }
+            let span_box = index.span_boxes[span_idx];
+            let text = &index.full_text[span_start..span_end];
+            let lo = match_start.max(span_start) - span_start;
+            let hi = match_end.min(span_end) - span_start;
+            let glyphs = extents.entry(span_idx).or_insert_with(|| {
+                spans
+                    .get(span_idx)
+                    .filter(|s| s.text == text && s.bbox == span_box)
+                    .and_then(glyph_extents)
+            });
+            let measured = glyphs.as_deref().and_then(|glyphs| {
+                let first = text[..lo].chars().count();
+                let last = first + text[lo..hi].chars().count();
+                let matched = glyphs.get(first..last).filter(|g| !g.is_empty())?;
+                let left = matched.iter().map(|g| g.0).fold(f32::INFINITY, f32::min);
+                let right = matched
+                    .iter()
+                    .map(|g| g.1)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                Some(Rect::new(left, span_box.y, right - left, span_box.height))
+            });
+            let bbox = measured.unwrap_or_else(|| {
+                from_glyphs = false;
+                span_box
+            });
+            matched_boxes.push(bbox);
+            combined_bbox = Some(match combined_bbox {
+                Some(combined) => combined.union(&bbox),
+                None => bbox,
+            });
         }
 
-        (combined_bbox.unwrap_or_else(|| Rect::new(0.0, 0.0, 0.0, 0.0)), matched_boxes)
+        let from_glyphs = from_glyphs && !matched_boxes.is_empty();
+        (
+            combined_bbox.unwrap_or_else(|| Rect::new(0.0, 0.0, 0.0, 0.0)),
+            matched_boxes,
+            from_glyphs,
+        )
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_search_options_default() {
-        let opts = SearchOptions::default();
-        assert!(!opts.case_insensitive);
-        assert!(!opts.literal);
-        assert!(!opts.whole_word);
-        assert_eq!(opts.max_results, 0);
-        assert!(opts.page_range.is_none());
-    }
-
-    #[test]
-    fn test_search_options_builder() {
-        let opts = SearchOptions::new()
-            .with_case_insensitive(true)
-            .with_literal(true)
-            .with_whole_word(true)
-            .with_max_results(10)
-            .with_page_range(0, 5);
-
-        assert!(opts.case_insensitive);
-        assert!(opts.literal);
-        assert!(opts.whole_word);
-        assert_eq!(opts.max_results, 10);
-        assert_eq!(opts.page_range, Some((0, 5)));
-    }
-
-    #[test]
-    fn test_build_regex_simple() {
-        let opts = SearchOptions::default();
-        let regex = TextSearcher::build_regex("hello", &opts).unwrap();
-        assert!(regex.is_match("hello world"));
-        assert!(!regex.is_match("HELLO world"));
-    }
-
-    #[test]
-    fn test_build_regex_case_insensitive() {
-        let opts = SearchOptions::case_insensitive();
-        let regex = TextSearcher::build_regex("hello", &opts).unwrap();
-        assert!(regex.is_match("hello world"));
-        assert!(regex.is_match("HELLO world"));
-        assert!(regex.is_match("HeLLo world"));
-    }
-
-    #[test]
-    fn test_build_regex_literal() {
-        let opts = SearchOptions::new().with_literal(true);
-        let regex = TextSearcher::build_regex("a.b", &opts).unwrap();
-        assert!(regex.is_match("a.b"));
-        assert!(!regex.is_match("axb")); // Without literal, . would match any char
-    }
-
-    #[test]
-    fn test_build_regex_whole_word() {
-        let opts = SearchOptions::new().with_whole_word(true);
-        let regex = TextSearcher::build_regex("cat", &opts).unwrap();
-        assert!(regex.is_match("the cat sat"));
-        assert!(!regex.is_match("category"));
-        assert!(!regex.is_match("concatenate"));
-    }
-
-    #[test]
-    fn test_build_text_with_positions() {
-        let spans = vec![
-            TextSpan {
-                provenance: None,
-                text_rise: 0.0,
-                artifact_type: None,
-                text: "Hello".to_string(),
-                bbox: Rect::new(0.0, 0.0, 50.0, 12.0),
-                font_name: "Arial".to_string(),
-                font_size: 12.0,
-                font_weight: crate::layout::FontWeight::Normal,
-                is_italic: false,
-                is_monospace: false,
-                color: crate::layout::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                },
-                mcid: None,
-                mcid_scope: None,
-                sequence: 0,
-                split_boundary_before: false,
-                offset_semantic: false,
-                char_spacing: 0.0,
-                word_spacing: 0.0,
-                horizontal_scaling: 100.0,
-                primary_detected: false,
-                char_widths: vec![],
-                char_x_offsets: Vec::new(),
-                heading_level: None,
-                rotation_degrees: 0.0,
-                wmode: 0,
-                rtl_draw_logical: false,
-                mirrored: false,
-                page_rotation_applied: 0,
-            },
-            TextSpan {
-                provenance: None,
-                text_rise: 0.0,
-                artifact_type: None,
-                text: "World".to_string(),
-                bbox: Rect::new(55.0, 0.0, 105.0, 12.0),
-                font_name: "Arial".to_string(),
-                font_size: 12.0,
-                font_weight: crate::layout::FontWeight::Normal,
-                is_italic: false,
-                is_monospace: false,
-                color: crate::layout::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                },
-                mcid: None,
-                mcid_scope: None,
-                sequence: 1,
-                split_boundary_before: false,
-                offset_semantic: false,
-                char_spacing: 0.0,
-                word_spacing: 0.0,
-                horizontal_scaling: 100.0,
-                primary_detected: false,
-                char_widths: vec![],
-                char_x_offsets: Vec::new(),
-                heading_level: None,
-                rotation_degrees: 0.0,
-                wmode: 0,
-                rtl_draw_logical: false,
-                mirrored: false,
-                page_rotation_applied: 0,
-            },
-        ];
-
-        let (text, positions) = TextSearcher::build_text_with_positions(&spans);
-
-        assert_eq!(text, "Hello World");
-        assert_eq!(positions.len(), 2);
-        assert_eq!(positions[0], (0, 5, 0)); // "Hello" at 0-5
-        assert_eq!(positions[1], (6, 11, 1)); // "World" at 6-11 (after space)
-    }
-}
+#[path = "_tests/text_search__tests.rs"]
+mod tests;

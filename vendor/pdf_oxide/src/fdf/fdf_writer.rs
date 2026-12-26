@@ -19,7 +19,7 @@ pub struct FdfField {
 }
 
 /// Value types for FDF fields.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FdfValue {
     /// Text string value
     Text(String),
@@ -102,7 +102,7 @@ impl FdfValue {
                     "/Off".to_string()
                 }
             },
-            FdfValue::Name(s) => format!("/{}", s),
+            FdfValue::Name(s) => crate::lexer::name_token(s).to_string(),
             FdfValue::Array(arr) => {
                 let items: Vec<String> = arr.iter().map(|s| encode_pdf_string(s)).collect();
                 format!("[ {} ]", items.join(" "))
@@ -112,8 +112,21 @@ impl FdfValue {
     }
 }
 
-/// Encode a string as a PDF literal string.
+/// Encode a string as a PDF text string (§7.9.2.2): a literal string when it
+/// is printable ASCII, whose bytes are the same in PDFDocEncoding, and
+/// otherwise a hex string of its PDFDocEncoding or UTF-16BE bytes — never its
+/// UTF-8 bytes, which a reader decodes as PDFDocEncoding.
 fn encode_pdf_string(s: &str) -> String {
+    if !s
+        .chars()
+        .all(|c| c.is_ascii() && (!c.is_ascii_control() || "\r\n\t".contains(c)))
+    {
+        let hex: String = crate::object::encode_pdf_text_string(s)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        return format!("<{hex}>");
+    }
     let mut encoded = String::from("(");
     for c in s.chars() {
         match c {
@@ -237,47 +250,5 @@ impl FdfWriter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_encode_pdf_string() {
-        assert_eq!(encode_pdf_string("Hello"), "(Hello)");
-        assert_eq!(encode_pdf_string("Hello (World)"), "(Hello \\(World\\))");
-        assert_eq!(encode_pdf_string("Line1\nLine2"), "(Line1\\nLine2)");
-    }
-
-    #[test]
-    fn test_fdf_field_to_dict() {
-        let field = FdfField::new("name", FdfValue::Text("John".into()));
-        let dict = field.to_fdf_dict();
-        assert!(dict.contains("/T (name)"));
-        assert!(dict.contains("/V (John)"));
-    }
-
-    #[test]
-    fn test_fdf_writer_to_bytes() {
-        let mut writer = FdfWriter::new();
-        writer.add_field(FdfField::new("test", FdfValue::Text("value".into())));
-
-        let bytes = writer.to_bytes().unwrap();
-        let content = String::from_utf8_lossy(&bytes);
-
-        assert!(content.contains("%FDF-1.2"));
-        assert!(content.contains("/Fields"));
-        assert!(content.contains("/T (test)"));
-        assert!(content.contains("/V (value)"));
-        assert!(content.contains("%%EOF"));
-    }
-
-    #[test]
-    fn test_fdf_boolean_value() {
-        let field_yes = FdfField::new("check", FdfValue::Boolean(true));
-        let dict_yes = field_yes.to_fdf_dict();
-        assert!(dict_yes.contains("/V /Yes"));
-
-        let field_no = FdfField::new("check", FdfValue::Boolean(false));
-        let dict_no = field_no.to_fdf_dict();
-        assert!(dict_no.contains("/V /Off"));
-    }
-}
+#[path = "_tests/fdf_writer__tests.rs"]
+mod tests;

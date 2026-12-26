@@ -4,7 +4,7 @@
 //! XMP is XML-based metadata that provides richer information than the
 //! traditional Info dictionary. See ISO 32000-1:2008, Section 14.3.2.
 
-use crate::extractors::xmp::XmpMetadata;
+use crate::model::XmpMetadata;
 
 /// XMP namespace URIs
 const NS_X: &str = "adobe:ns:meta/";
@@ -13,6 +13,33 @@ const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const NS_PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const NS_XMP_RIGHTS: &str = "http://ns.adobe.com/xap/1.0/rights/";
+
+/// The namespaces a custom property may use, by prefix. The main description
+/// declares `dc`, `xmp`, `pdf` and `xmpRights`; a custom property's prefix
+/// must be declared too, or the packet is not namespace-well-formed XML, so
+/// the writer declares these and leaves out a property whose prefix it cannot
+/// declare.
+const CUSTOM_NAMESPACES: &[(&str, &str)] = &[
+    ("dc", NS_DC),
+    ("xmp", NS_XMP),
+    ("pdf", NS_PDF),
+    ("xmpRights", NS_XMP_RIGHTS),
+    ("pdfaid", "http://www.aiim.org/pdfa/ns/id/"),
+    ("pdfuaid", "http://www.aiim.org/pdfua/ns/id/"),
+    ("pdfx", "http://ns.adobe.com/pdfx/1.3/"),
+    ("pdfxid", "http://www.npes.org/pdfx/ns/id/"),
+    ("xmpMM", "http://ns.adobe.com/xap/1.0/mm/"),
+    ("xmpTPg", "http://ns.adobe.com/xap/1.0/t/pg/"),
+    ("photoshop", "http://ns.adobe.com/photoshop/1.0/"),
+];
+
+/// The namespace URI the writer declares for `prefix`, if it knows one.
+pub fn custom_namespace(prefix: &str) -> Option<&'static str> {
+    CUSTOM_NAMESPACES
+        .iter()
+        .find(|(p, _)| *p == prefix)
+        .map(|(_, uri)| *uri)
+}
 
 /// XMP metadata writer/builder.
 pub struct XmpWriter {
@@ -136,7 +163,22 @@ impl XmpWriter {
         xml.push_str(&format!("        xmlns:dc=\"{}\"\n", NS_DC));
         xml.push_str(&format!("        xmlns:xmp=\"{}\"\n", NS_XMP));
         xml.push_str(&format!("        xmlns:pdf=\"{}\"\n", NS_PDF));
-        xml.push_str(&format!("        xmlns:xmpRights=\"{}\">\n", NS_XMP_RIGHTS));
+        xml.push_str(&format!("        xmlns:xmpRights=\"{}\"", NS_XMP_RIGHTS));
+        let mut extra: Vec<&str> = self
+            .metadata
+            .custom
+            .keys()
+            .filter_map(|k| k.split_once(':').map(|(prefix, _)| prefix))
+            .filter(|p| !matches!(*p, "dc" | "xmp" | "pdf" | "xmpRights"))
+            .filter(|p| custom_namespace(p).is_some())
+            .collect();
+        extra.sort_unstable();
+        extra.dedup();
+        for prefix in extra {
+            let uri = custom_namespace(prefix).expect("filtered to known prefixes");
+            xml.push_str(&format!("\n        xmlns:{prefix}=\"{uri}\""));
+        }
+        xml.push_str(">\n");
 
         // Dublin Core properties
         if let Some(title) = &self.metadata.dc_title {
@@ -276,6 +318,22 @@ impl XmpWriter {
         custom_keys.sort();
         for key in custom_keys {
             if let Some(value) = self.metadata.custom.get(key) {
+                // An element name cannot be escaped; a key that is not a
+                // name would make the packet malformed, so it is left out.
+                if !is_element_name(key) {
+                    log::warn!("XMP custom property {key:?} is not an XML name; not written");
+                    continue;
+                }
+                let declared = key
+                    .split_once(':')
+                    .is_some_and(|(prefix, _)| custom_namespace(prefix).is_some());
+                if !declared {
+                    log::warn!(
+                        "XMP custom property {key:?} has no namespace the writer can declare; \
+                         not written"
+                    );
+                    continue;
+                }
                 xml.push_str(&format!("      <{}>{}</{}>\n", key, escape_xml(value), key));
             }
         }
@@ -304,140 +362,48 @@ impl Default for XmpWriter {
     }
 }
 
-/// Escape special XML characters.
+/// Escape special XML characters, and replace the characters XML 1.0 cannot
+/// carry at all.
+///
+/// The `Char` production of XML 1.0 (§2.2) excludes the C0 controls other
+/// than tab, line feed and carriage return, and U+FFFE/U+FFFF; not even a
+/// character reference may name them, so a value holding one made the whole
+/// packet malformed. They are written as U+FFFD, which keeps the packet
+/// parseable and leaves the substitution visible.
 fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => out.push('\u{FFFD}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `key` can be written as an element name: an XML `Name` without a
+/// leading or doubled colon (a `prefix:local` QName or a bare local name).
+fn is_element_name(key: &str) -> bool {
+    let name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let part_ok = |p: &str| {
+        let mut chars = p.chars();
+        chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(name_char)
+    };
+    let parts: Vec<&str> = key.split(':').collect();
+    parts.len() <= 2 && parts.iter().all(|p| part_ok(p))
 }
 
 /// Generate current timestamp in ISO 8601 format.
 pub fn iso_timestamp() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    crate::pdf_date::iso_utc_from_unix_secs(crate::pdf_date::now_unix_secs())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_xmp_writer_basic() {
-        let writer = XmpWriter::default_metadata()
-            .title("Test Document")
-            .creator("John Doe")
-            .description("A test document");
-
-        let xml = writer.build();
-
-        assert!(xml.contains("<?xpacket begin"));
-        assert!(xml.contains("<dc:title>"));
-        assert!(xml.contains("Test Document"));
-        assert!(xml.contains("<dc:creator>"));
-        assert!(xml.contains("John Doe"));
-        assert!(xml.contains("<dc:description>"));
-        assert!(xml.contains("A test document"));
-        assert!(xml.contains("<?xpacket end"));
-    }
-
-    #[test]
-    fn test_xmp_writer_multiple_creators() {
-        let writer = XmpWriter::new(XmpMetadata::new())
-            .creator("Author 1")
-            .creator("Author 2")
-            .creator("Author 3");
-
-        let xml = writer.build();
-
-        assert!(xml.contains("<rdf:Seq>"));
-        assert!(xml.contains("Author 1"));
-        assert!(xml.contains("Author 2"));
-        assert!(xml.contains("Author 3"));
-    }
-
-    #[test]
-    fn test_xmp_writer_subjects() {
-        let writer = XmpWriter::new(XmpMetadata::new())
-            .subject("PDF")
-            .subject("Rust")
-            .subject("Metadata");
-
-        let xml = writer.build();
-
-        assert!(xml.contains("<dc:subject>"));
-        assert!(xml.contains("<rdf:Bag>"));
-        assert!(xml.contains("PDF"));
-        assert!(xml.contains("Rust"));
-        assert!(xml.contains("Metadata"));
-    }
-
-    #[test]
-    fn test_xmp_writer_xml_escape() {
-        let writer = XmpWriter::new(XmpMetadata::new()).title("Test & Document <special>");
-
-        let xml = writer.build();
-
-        assert!(xml.contains("Test &amp; Document &lt;special&gt;"));
-    }
-
-    #[test]
-    fn test_xmp_writer_dates() {
-        let writer = XmpWriter::new(XmpMetadata::new())
-            .create_date("2024-01-15T10:30:00Z")
-            .modify_date("2024-01-16T14:00:00Z");
-
-        let xml = writer.build();
-
-        assert!(xml.contains("<xmp:CreateDate>2024-01-15T10:30:00Z</xmp:CreateDate>"));
-        assert!(xml.contains("<xmp:ModifyDate>2024-01-16T14:00:00Z</xmp:ModifyDate>"));
-    }
-
-    #[test]
-    fn test_xmp_writer_pdf_properties() {
-        let writer = XmpWriter::new(XmpMetadata::new())
-            .producer("pdf_oxide 0.3.0")
-            .keywords("test, pdf, metadata")
-            .pdf_version("1.7");
-
-        let xml = writer.build();
-
-        assert!(xml.contains("<pdf:Producer>pdf_oxide 0.3.0</pdf:Producer>"));
-        assert!(xml.contains("<pdf:Keywords>test, pdf, metadata</pdf:Keywords>"));
-        assert!(xml.contains("<pdf:PDFVersion>1.7</pdf:PDFVersion>"));
-    }
-
-    #[test]
-    fn test_xmp_writer_custom_properties_sorted() {
-        let mut metadata = XmpMetadata::new();
-        metadata
-            .custom
-            .insert("zz:Last".to_string(), "z".to_string());
-        metadata
-            .custom
-            .insert("aa:First".to_string(), "a".to_string());
-        metadata
-            .custom
-            .insert("mm:Middle".to_string(), "m".to_string());
-
-        let xml = XmpWriter::new(metadata).build();
-
-        let first = xml.find("<aa:First>").expect("aa:First missing");
-        let middle = xml.find("<mm:Middle>").expect("mm:Middle missing");
-        let last = xml.find("<zz:Last>").expect("zz:Last missing");
-        assert!(first < middle && middle < last, "custom properties must emit in key order");
-    }
-
-    #[test]
-    fn test_xmp_writer_rights() {
-        let writer = XmpWriter::new(XmpMetadata::new())
-            .usage_terms("All rights reserved")
-            .rights_marked(true);
-
-        let xml = writer.build();
-
-        assert!(xml.contains("<xmpRights:UsageTerms>"));
-        assert!(xml.contains("All rights reserved"));
-        assert!(xml.contains("<xmpRights:Marked>True</xmpRights:Marked>"));
-    }
-}
+#[path = "_tests/xmp_metadata__tests.rs"]
+mod tests;

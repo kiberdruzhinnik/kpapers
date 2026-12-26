@@ -18,6 +18,7 @@
 //!     .with_default_appearance("/Helv 12 Tf 0 g");
 //! ```
 
+use super::form_fields::TextAlignment;
 use crate::object::{Object, ObjectRef};
 use std::collections::HashMap;
 
@@ -39,6 +40,8 @@ pub struct AcroFormBuilder {
     calc_order: Vec<ObjectRef>,
     /// XFA form data (not typically used with AcroForms)
     xfa: Option<Object>,
+    /// Document-wide default quadding for variable text (`/Q`)
+    quadding: Option<TextAlignment>,
 }
 
 impl Default for AcroFormBuilder {
@@ -57,6 +60,7 @@ impl AcroFormBuilder {
             default_appearance: Some("/Helv 12 Tf 0 g".to_string()),
             calc_order: Vec::new(),
             xfa: None,
+            quadding: None,
         }
     }
 
@@ -99,6 +103,20 @@ impl AcroFormBuilder {
     /// Format: "/FontName size Tf r g b rg" (e.g., "/Helv 12 Tf 0 g")
     pub fn with_default_appearance(mut self, da: impl Into<String>) -> Self {
         self.default_appearance = Some(da.into());
+        self
+    }
+
+    /// Set the document-wide default quadding for variable text (`/Q`,
+    /// Table 218): fields without a `/Q` of their own are aligned this way.
+    pub fn with_quadding(mut self, alignment: TextAlignment) -> Self {
+        self.quadding = Some(alignment);
+        self
+    }
+
+    /// Set the XFA form data (`/XFA`, Table 218): a stream or an array of
+    /// name and stream pairs.
+    pub fn with_xfa(mut self, xfa: Object) -> Self {
+        self.xfa = Some(xfa);
         self
     }
 
@@ -194,12 +212,20 @@ impl AcroFormBuilder {
             dict.insert("CO".to_string(), Object::Array(co));
         }
 
-        // XFA (if present)
+        self.insert_quadding_and_xfa(&mut dict);
+
+        dict
+    }
+
+    /// The entries both builders write last: the document-wide `/Q` and
+    /// the `/XFA` data.
+    fn insert_quadding_and_xfa(&self, dict: &mut HashMap<String, Object>) {
+        if let Some(q) = self.quadding {
+            dict.insert("Q".to_string(), Object::Integer(q.q_value()));
+        }
         if let Some(ref xfa) = self.xfa {
             dict.insert("XFA".to_string(), xfa.clone());
         }
-
-        dict
     }
 
     /// Build a minimal DR (Default Resources) dictionary with standard form fonts.
@@ -286,118 +312,12 @@ impl AcroFormBuilder {
             dict.insert("CO".to_string(), Object::Array(co));
         }
 
+        self.insert_quadding_and_xfa(&mut dict);
+
         dict
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_acroform_new() {
-        let acroform = AcroFormBuilder::new();
-
-        assert!(!acroform.has_fields());
-        assert!(acroform.need_appearances);
-        assert!(acroform.default_appearance.is_some());
-    }
-
-    #[test]
-    fn test_acroform_add_fields() {
-        let mut acroform = AcroFormBuilder::new();
-        acroform.add_field(ObjectRef::new(5, 0));
-        acroform.add_field(ObjectRef::new(6, 0));
-
-        assert_eq!(acroform.field_count(), 2);
-        assert!(acroform.has_fields());
-    }
-
-    #[test]
-    fn test_acroform_need_appearances() {
-        let acroform = AcroFormBuilder::new().no_need_appearances();
-        assert!(!acroform.need_appearances);
-
-        let acroform = acroform.need_appearances();
-        assert!(acroform.need_appearances);
-    }
-
-    #[test]
-    fn test_acroform_default_appearance() {
-        let acroform = AcroFormBuilder::new().with_default_appearance("/Cour 10 Tf 0 0 1 rg");
-
-        assert_eq!(acroform.default_appearance, Some("/Cour 10 Tf 0 0 1 rg".to_string()));
-    }
-
-    #[test]
-    fn test_acroform_sig_flags() {
-        let acroform = AcroFormBuilder::new().signatures_exist().append_only();
-
-        assert_eq!(acroform.sig_flags, Some(3)); // bits 1 and 2
-    }
-
-    #[test]
-    fn test_acroform_build() {
-        let mut acroform = AcroFormBuilder::new();
-        acroform.add_field(ObjectRef::new(10, 0));
-
-        let dict = acroform.build(None);
-
-        assert!(dict.contains_key("Fields"));
-        assert!(dict.contains_key("NeedAppearances"));
-        assert!(dict.contains_key("DA"));
-
-        if let Some(Object::Array(fields)) = dict.get("Fields") {
-            assert_eq!(fields.len(), 1);
-        }
-    }
-
-    #[test]
-    fn test_acroform_build_with_resources() {
-        let mut acroform = AcroFormBuilder::new();
-        acroform.add_field(ObjectRef::new(10, 0));
-
-        let dict = acroform.build_with_resources();
-
-        assert!(dict.contains_key("Fields"));
-        assert!(dict.contains_key("DR"));
-
-        if let Some(Object::Dictionary(dr)) = dict.get("DR") {
-            assert!(dr.contains_key("Font"));
-
-            if let Some(Object::Dictionary(fonts)) = dr.get("Font") {
-                assert!(fonts.contains_key("Helv"));
-                assert!(fonts.contains_key("ZaDb"));
-            }
-        }
-    }
-
-    #[test]
-    fn test_default_resources() {
-        let dr = AcroFormBuilder::build_default_resources();
-
-        assert!(dr.contains_key("Font"));
-
-        if let Some(Object::Dictionary(fonts)) = dr.get("Font") {
-            // Check all standard form fonts are present
-            assert!(fonts.contains_key("Helv"));
-            assert!(fonts.contains_key("Cour"));
-            assert!(fonts.contains_key("TiRo"));
-            assert!(fonts.contains_key("ZaDb"));
-        }
-    }
-
-    #[test]
-    fn test_acroform_calc_order() {
-        let acroform = AcroFormBuilder::new()
-            .with_calc_order(vec![ObjectRef::new(5, 0), ObjectRef::new(6, 0)]);
-
-        let dict = acroform.build(None);
-
-        assert!(dict.contains_key("CO"));
-
-        if let Some(Object::Array(co)) = dict.get("CO") {
-            assert_eq!(co.len(), 2);
-        }
-    }
-}
+#[path = "_tests/acroform__tests.rs"]
+mod tests;

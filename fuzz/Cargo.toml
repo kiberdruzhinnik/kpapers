@@ -11,7 +11,7 @@ cargo-fuzz = true
 ignored = [
     "argon2", "axum", "base64", "chrono", "hmac", "image", "ipnet",
     "libcaesium", "pdf_oxide", "percent-encoding", "rand", "reqwest",
-    "serde", "sha2", "spellbook", "sqlx", "tokio", "tracing", "tracing-subscriber", "uuid", "zip",
+    "serde", "sha2", "spellbook", "sqlx", "tokio", "tracing", "tracing-subscriber", "uuid", "zip", "zune-jpeg",
 ]
 
 [dependencies]
@@ -25,7 +25,7 @@ ipnet = "2"
 libcaesium = { version = "0.21.2", default-features = false, features = ["jpg"] }
 libfuzzer-sys = "0.4"
 percent-encoding = "2"
-pdf_oxide = { version = "0.3.78", features = ["jpeg2000", "rendering"] }
+pdf_oxide = { version = "=0.3.81", features = ["jpeg2000", "rendering"] }
 
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -41,6 +41,7 @@ tracing-subscriber = { version = "0.3", features = ["json"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+zune-jpeg = "=0.5.15"
 
 [[bin]]
 name = "pdf_bytes"

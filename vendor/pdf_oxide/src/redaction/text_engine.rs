@@ -1,4 +1,4 @@
-//! Content-stream text-redaction engine (#231, T4 + the text path of
+//! Content-stream text-redaction engine (T4 + the text path of
 //! T11 — guarantees G1 "no recoverable text" and G2 "no width/shift
 //! side channel").
 //!
@@ -27,6 +27,34 @@ use super::text_prune::{prune_run, Glyph, TextPruneResult};
 use crate::content::graphics_state::{GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::geometry::Rect;
+use crate::object::Object;
+
+/// Where a named XObject paints, as far as redaction needs to know.
+#[derive(Debug, Clone, PartialEq)]
+pub enum XObjectPlacement {
+    /// An image: it fills the unit square under the CTM (§8.9.4).
+    Image,
+    /// A form: it paints inside its `/BBox`, mapped by its `/Matrix` and then
+    /// the CTM (§8.10.1).
+    Form {
+        /// The form's `/BBox`, `[llx, lly, urx, ury]` in form space.
+        bbox: [f32; 4],
+        /// The form's `/Matrix`, form space to user space.
+        matrix: [f32; 6],
+    },
+    /// The name resolves to nothing the page's resources describe.
+    Unknown,
+}
+
+/// The vertical extent, as fractions of the em above and below the baseline,
+/// every glyph is given at least: one em up and 0.3 em down, generous for
+/// any Latin face. A font's own metrics may widen it, never narrow it.
+pub(crate) const GLYPH_ENVELOPE: (f32, f32) = (1.0, -0.30);
+
+/// The widest declared extent taken from a font, in ems above and below the
+/// baseline; a larger declared value is implausible and the envelope is
+/// kept instead.
+pub(crate) const MAX_DECLARED_EXTENT: (f32, f32) = (2.0, 1.0);
 
 /// Glyph metrics + encoding for the fonts referenced by a content stream.
 ///
@@ -37,6 +65,57 @@ use crate::geometry::Rect;
 pub trait FontMetrics {
     /// Advance width of `code` in the current font, in /1000 units.
     fn width(&self, font: &str, code: u32) -> f32;
+
+    /// What the XObject resource `name` is. The default knows of none, so a
+    /// `Do` while regions exist is refused: taking a form for an image would
+    /// judge it by the unit square under the CTM rather than by its `/BBox`
+    /// (§8.10.1) and keep what it paints inside a region.
+    /// [`crate::redaction::FontInfoMetrics`] resolves the page's resources.
+    fn xobject(&self, _name: &str) -> XObjectPlacement {
+        XObjectPlacement::Unknown
+    }
+
+    /// Whether marked content tagged `/OC` with property-list name `name`
+    /// is hidden in the document's default optional-content configuration
+    /// (§8.11.4.3). The default knows of no hidden content.
+    fn property_is_hidden(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether the XObject resource `name` carries an `/OC` entry that is
+    /// hidden in the default configuration (§8.11.3.3).
+    fn xobject_is_hidden(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether the `/Shading` resource `name` is a smooth blend between
+    /// colours: an axial or radial shading (types 2, 3; §8.7.4.5.3-4) whose
+    /// functions hold no sampled data. Such a shading carries nothing of what
+    /// lies under it. Function-based and mesh shadings, and any sampled
+    /// function, can draw arbitrary pictures. The default knows of none.
+    fn shading_is_smooth(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether the `/Pattern` resource `name` is a shading pattern (type 2)
+    /// over a smooth shading. A tiling pattern's cell is content of its own
+    /// (§8.7.3). The default knows of none.
+    fn pattern_is_smooth(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// What the `/ExtGState` resource `name` does to the soft mask
+    /// (§11.6.5.2): `Some(true)` sets one, `Some(false)` clears it (`/None`),
+    /// `None` leaves it as it was. The default knows of none.
+    fn ext_gstate_soft_mask(&self, _name: &str) -> Option<bool> {
+        None
+    }
+
+    /// Whether the `/ExtGState` resource `name` selects a font (`/Font`,
+    /// Table 58). The default knows of none.
+    fn ext_gstate_sets_font(&self, _name: &str) -> bool {
+        false
+    }
 
     /// Split a show string into `(code, source_bytes)` pairs in order.
     ///
@@ -49,17 +128,42 @@ pub trait FontMetrics {
         s.iter().map(|&b| (b as u32, vec![b])).collect()
     }
 
-    /// `true` if `code` is the single-byte space (only then does `Tw`
-    /// apply, ISO 32000-1 §9.3.3). Default: ASCII space.
-    fn is_word_space(&self, _font: &str, code: u32) -> bool {
-        code == 32
+    /// `true` if this is the single-byte code 32 — only then does `Tw`
+    /// apply (ISO 32000-1:2008 §9.3.3).
+    ///
+    /// `byte_width` is how many bytes of the show string this code consumed,
+    /// and it is a parameter rather than something an implementor may derive
+    /// because the rule has two halves and the second is not a property of
+    /// the font. A byte of value 32 *inside* a multi-byte code is not a word
+    /// space, and a font whose codespace mixes one- and two-byte ranges has
+    /// both kinds at once — so no test on the font's name or its dominant
+    /// byte mode can answer this, and one that tries will be wrong in both
+    /// directions.
+    fn is_word_space(&self, _font: &str, code: u32, byte_width: usize) -> bool {
+        byte_width == 1 && code == 32
     }
 
     /// Conservative glyph ascent/descent as fractions of the em
     /// (text-space units). Default envelopes the standard Latin range
     /// generously so a tall/low glyph never escapes the box.
     fn ascent_descent(&self, _font: &str) -> (f32, f32) {
-        (1.0, -0.30)
+        GLYPH_ENVELOPE
+    }
+
+    /// The vertical extent of the ink of `code`'s glyph, `(lowest, highest)`
+    /// in ems above the baseline (negative below it), when the font's
+    /// program or its standard 14 metrics give it. `None` keeps the glyph's
+    /// whole envelope ([`Self::ascent_descent`]), which is the default.
+    fn ink_extent(&self, _font: &str, _code: u32) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// The box, `[x0, y0, x1, y1]` in ems from the glyph's origin, that the
+    /// glyph of `code` may draw anywhere in, whatever its width: a Type 3
+    /// font's glyphs are drawings of any size (§9.6.5). The default knows of
+    /// none.
+    fn drawn_box(&self, _font: &str, _code: u32) -> Option<[f32; 4]> {
+        None
     }
 
     /// Whether per-glyph boxes for `font` can be reconstructed reliably
@@ -122,6 +226,17 @@ pub struct TextEngineResult {
     /// original stream would risk a silent under-redaction
     /// (feature plan §9 risk 6, fail closed).
     pub unsupported_font: bool,
+    /// `/MCID`s of the marked-content sequences that lost glyphs; their
+    /// structure elements carry replacement text to scrub too (§14.7.4).
+    pub touched_mcids: Vec<i64>,
+    /// Set when the stream nests graphics-state saves past the bound
+    /// ([`crate::content::graphics_state::MAX_SAVE_DEPTH`]) and regions
+    /// exist: the glyph positions computed after it may differ from a
+    /// reader's, so the caller refuses rather than risk missing text.
+    pub state_overflowed: bool,
+    /// Names of `/Properties` resources opening a sequence that lost glyphs;
+    /// the caller scrubs the named property lists (§14.6.2).
+    pub touched_property_names: Vec<String>,
 }
 
 /// Stable non-cryptographic hash of a font resource name → the `u32`
@@ -154,13 +269,23 @@ fn text_rendering_matrix(tfs: f32, th: f32, trise: f32, tm: &Matrix, ctm: &Matri
 /// Page-space box of a glyph occupying text-space `x ∈ [0, w0]`,
 /// `y ∈ [descent, ascent]` under `trm` (envelope of the 4 transformed
 /// corners — a conservative superset under rotation/shear).
-fn glyph_box(w0: f32, ascent: f32, descent: f32, trm: &Matrix) -> Rect {
+///
+/// A corner that is not a finite number (a matrix or size that overflows)
+/// makes the whole box not finite, which the pruning takes as touching every
+/// region: a glyph whose place cannot be computed is removed.
+fn glyph_box(x0: f32, x1: f32, ascent: f32, descent: f32, trm: &Matrix) -> Rect {
     let corners = [
-        trm.transform_point(0.0, descent),
-        trm.transform_point(w0, descent),
-        trm.transform_point(w0, ascent),
-        trm.transform_point(0.0, ascent),
+        trm.transform_point(x0, descent),
+        trm.transform_point(x1, descent),
+        trm.transform_point(x1, ascent),
+        trm.transform_point(x0, ascent),
     ];
+    if corners
+        .iter()
+        .any(|p| !(p.x.is_finite() && p.y.is_finite()))
+    {
+        return Rect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+    }
     let mut x0 = f32::INFINITY;
     let mut y0 = f32::INFINITY;
     let mut x1 = f32::NEG_INFINITY;
@@ -172,6 +297,15 @@ fn glyph_box(w0: f32, ascent: f32, descent: f32, trm: &Matrix) -> Rect {
         y1 = y1.max(p.y);
     }
     Rect::from_points(x0, y0, x1, y1)
+}
+
+/// Whether text render mode `mode` paints a glyph by filling its outline
+/// alone (§9.3.6, Table 106: modes 0 and 4), so that the outline bounds
+/// what it paints. A stroked mode (1, 2, 5, 6) inks past the outline by half
+/// the line width, and the invisible and clip-only modes (3, 7) paint
+/// nothing though the text is there to extract.
+fn ink_is_the_outline(mode: u8) -> bool {
+    matches!(mode, 0 | 4)
 }
 
 /// Minimal text state tracked between text-showing operators.
@@ -186,6 +320,8 @@ struct TextState {
     trise: f32,
     leading: f32,
     font: String,
+    /// `Tr` (§9.3.6).
+    render_mode: u8,
 }
 
 impl Default for TextState {
@@ -200,6 +336,7 @@ impl Default for TextState {
             trise: 0.0,
             leading: 0.0,
             font: String::new(),
+            render_mode: 0,
         }
     }
 }
@@ -222,9 +359,34 @@ fn show_string(
     let mut glyphs: Vec<Glyph> = Vec::with_capacity(decoded.len());
 
     for (code, src) in decoded {
+        // Captured before `src` moves into the glyph: §9.3.3's rule needs the
+        // code's byte width as well as its value.
+        let code_bytes = src.len();
         let trm = text_rendering_matrix(ts.tfs, ts.th, ts.trise, &ts.tm, ctm);
         let w0 = fonts.width(&ts.font, code) / 1000.0;
-        let bbox = glyph_box(w0, ascent, descent, &trm);
+        // Vertically the box is where the glyph is inked when the font
+        // program, or a standard 14 font's metrics, say so, and the whole
+        // envelope otherwise. Text that is stroked, invisible or only clips
+        // is not bounded by its outline's ink, so it keeps the envelope.
+        let ink = if !ink_is_the_outline(ts.render_mode) {
+            None
+        } else {
+            fonts
+                .ink_extent(&ts.font, code)
+                .filter(|&(low, high)| low.is_finite() && high.is_finite() && low <= high)
+        };
+        let (top, bottom) = ink.map_or((ascent, descent), |(low, high)| (high, low));
+        let mut bbox = glyph_box(0.0, w0, top, bottom, &trm);
+        if let Some([x0, y0, x1, y1]) = fonts.drawn_box(&ts.font, code) {
+            // Beyond what a number holds, its place is not known, which the
+            // union of the two would not say.
+            let drawn = glyph_box(x0, x1, y1, y0, &trm);
+            bbox = if drawn.x.is_nan() {
+                drawn
+            } else {
+                bbox.union(&drawn)
+            };
+        }
         glyphs.push(Glyph {
             bytes: src,
             bbox,
@@ -232,7 +394,7 @@ fn show_string(
             code: (fid, code),
         });
         // Advance the text matrix: tx = ((w0 - 0) Tfs + Tc + Tw?) Th.
-        let tw = if fonts.is_word_space(&ts.font, code) {
+        let tw = if fonts.is_word_space(&ts.font, code, code_bytes) {
             ts.tw
         } else {
             0.0
@@ -264,6 +426,42 @@ fn emit_runs(out: &mut Vec<Operator>, res: &TextPruneResult) {
     }
 }
 
+/// The `Tm` that sets `m`.
+fn text_matrix(m: &Matrix) -> Operator {
+    Operator::Tm {
+        a: m.a,
+        b: m.b,
+        c: m.c,
+        d: m.d,
+        e: m.e,
+        f: m.f,
+    }
+}
+
+/// Emit `op`, a move to the next text line, which `ts` has made: as it is
+/// while a reader of `out` is on the same line, and otherwise by the place it
+/// comes to.
+fn next_line(
+    out: &mut Vec<Operator>,
+    op: &Operator,
+    ts: &TextState,
+    line_moved: &mut bool,
+    text_moved: &mut bool,
+) {
+    if *line_moved {
+        // `TD` sets the leading as well (Table 108).
+        if matches!(op, Operator::TD { .. }) {
+            out.push(Operator::TL {
+                leading: ts.leading,
+            });
+        }
+        out.push(text_matrix(&ts.tlm));
+    } else {
+        out.push(op.clone());
+    }
+    (*line_moved, *text_moved) = (false, false);
+}
+
 /// Redact text in `ops` that intersects `regions` (page space).
 ///
 /// Non-text operators pass through unchanged; the graphics-state CTM and
@@ -281,16 +479,57 @@ pub fn redact_text_stream(
     let mut ts = TextState::default();
     let mut out: Vec<Operator> = Vec::with_capacity(ops.len());
     let mut result = TextEngineResult::default();
+    // Indices in `out` of the marked-content sequences open at each point,
+    // and the ones a removed glyph was drawn inside.
+    let mut open_marks: Vec<usize> = Vec::new();
+    let mut touched_marks: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    // The text state is part of the graphics state (§8.4.1, Table 52), saved
+    // by `q` and restored by `Q`: the font and its size, the spacings, the
+    // scale, the leading, the rise and the render mode. The text matrices are
+    // not (§9.4.1).
+    let mut saved_text_states: Vec<TextState> = Vec::new();
+
+    // Where a reader of `out` is: `emit_runs` places each run with a `Tm`, which
+    // moves the text line too (§9.4.2). After it, what is placed by the line
+    // (`Td`, `T*`) or by the end of the text before (a show) is placed anew.
+    let mut line_moved = false;
+    let mut text_moved = false;
 
     for op in ops {
+        let removed_before = result.glyphs_removed;
         match op {
             Operator::SaveState | Operator::RestoreState | Operator::Cm { .. } => {
+                match op {
+                    Operator::SaveState => saved_text_states.push(ts.clone()),
+                    Operator::RestoreState => {
+                        if let Some(saved) = saved_text_states.pop() {
+                            let (tm, tlm) = (ts.tm, ts.tlm);
+                            ts = TextState { tm, tlm, ..saved };
+                        }
+                    },
+                    _ => {},
+                }
                 super::classify::apply_ctm(&mut stack, op);
+                out.push(op.clone());
+            },
+            // A graphics state dictionary's `/Font` (Table 58) selects a font
+            // by object, not by a name of the page's `/Font` resources, so its
+            // glyphs cannot be measured: text shown in it is refused while a
+            // region is to be redacted, never kept unseen.
+            Operator::SetExtGState { dict_name } => {
+                if fonts.ext_gstate_sets_font(dict_name) {
+                    ts.font = format!("\0gs {dict_name}");
+                }
+                out.push(op.clone());
+            },
+            Operator::Tr { render } => {
+                ts.render_mode = *render;
                 out.push(op.clone());
             },
             Operator::BeginText => {
                 ts.tm = Matrix::identity();
                 ts.tlm = Matrix::identity();
+                (line_moved, text_moved) = (false, false);
                 out.push(op.clone());
             },
             Operator::EndText => out.push(op.clone()),
@@ -330,7 +569,7 @@ pub fn redact_text_stream(
                 }
                 .multiply(&ts.tlm);
                 ts.tm = ts.tlm;
-                out.push(op.clone());
+                next_line(&mut out, op, &ts, &mut line_moved, &mut text_moved);
             },
             Operator::TD { tx, ty } => {
                 ts.leading = -*ty;
@@ -344,7 +583,7 @@ pub fn redact_text_stream(
                 }
                 .multiply(&ts.tlm);
                 ts.tm = ts.tlm;
-                out.push(op.clone());
+                next_line(&mut out, op, &ts, &mut line_moved, &mut text_moved);
             },
             Operator::Tm { a, b, c, d, e, f } => {
                 let m = Matrix {
@@ -357,6 +596,7 @@ pub fn redact_text_stream(
                 };
                 ts.tm = m;
                 ts.tlm = m;
+                (line_moved, text_moved) = (false, false);
                 out.push(op.clone());
             },
             Operator::TStar => {
@@ -370,118 +610,164 @@ pub fn redact_text_stream(
                 }
                 .multiply(&ts.tlm);
                 ts.tm = ts.tlm;
-                out.push(op.clone());
+                next_line(&mut out, op, &ts, &mut line_moved, &mut text_moved);
             },
-            Operator::Tj { text } => {
+            Operator::Tj { .. }
+            | Operator::TJ { .. }
+            | Operator::Quote { .. }
+            | Operator::DoubleQuote { .. } => {
                 if refuse_unsupported(fonts, &ts.font, regions, &mut result, &mut out, op) {
                     continue;
                 }
-                let ctm = stack.current().ctm;
-                let res = show_string(text, &mut ts, &ctm, fonts, regions, min_padding);
-                account(&mut result, text.len(), &res);
-                emit_runs(&mut out, &res);
-            },
-            Operator::Quote { text } => {
-                if refuse_unsupported(fonts, &ts.font, regions, &mut result, &mut out, op) {
-                    continue;
+                if let Operator::DoubleQuote {
+                    word_space,
+                    char_space,
+                    ..
+                } = op
+                {
+                    ts.tw = *word_space;
+                    ts.tc = *char_space;
                 }
-                // `'` = T* then show.
-                ts.tlm = Matrix {
-                    a: 1.0,
-                    b: 0.0,
-                    c: 0.0,
-                    d: 1.0,
-                    e: 0.0,
-                    f: -ts.leading,
-                }
-                .multiply(&ts.tlm);
-                ts.tm = ts.tlm;
-                let ctm = stack.current().ctm;
-                let res = show_string(text, &mut ts, &ctm, fonts, regions, min_padding);
-                account(&mut result, text.len(), &res);
-                emit_runs(&mut out, &res);
-            },
-            Operator::DoubleQuote {
-                word_space,
-                char_space,
-                text,
-            } => {
-                if refuse_unsupported(fonts, &ts.font, regions, &mut result, &mut out, op) {
-                    continue;
-                }
-                ts.tw = *word_space;
-                ts.tc = *char_space;
-                ts.tlm = Matrix {
-                    a: 1.0,
-                    b: 0.0,
-                    c: 0.0,
-                    d: 1.0,
-                    e: 0.0,
-                    f: -ts.leading,
-                }
-                .multiply(&ts.tlm);
-                ts.tm = ts.tlm;
-                let ctm = stack.current().ctm;
-                let res = show_string(text, &mut ts, &ctm, fonts, regions, min_padding);
-                account(&mut result, text.len(), &res);
-                emit_runs(&mut out, &res);
-            },
-            Operator::TJ { array } => {
-                if refuse_unsupported(fonts, &ts.font, regions, &mut result, &mut out, op) {
-                    continue;
-                }
-                // Concatenate the string elements (offsets are positional
-                // hints we deliberately discard on rewrite — G2). Per
-                // §9.4.4 a positive TJ number moves left by n/1000·Tfs·Th.
-                let ctm = stack.current().ctm;
-                let mut any_removed = false;
-                let mut tj_orig = 0usize;
-                let mut survived_runs = TextPruneResult::default();
-                for el in array {
-                    match el {
-                        TextElement::String(s) => {
-                            tj_orig += s.len();
-                            let r = show_string(s, &mut ts, &ctm, fonts, regions, min_padding);
-                            if r.glyphs_removed > 0 {
-                                any_removed = true;
-                            }
-                            for c in &r.removed_codes {
-                                if !survived_runs.removed_codes.contains(c) {
-                                    survived_runs.removed_codes.push(*c);
-                                }
-                            }
-                            survived_runs.glyphs_removed += r.glyphs_removed;
-                            survived_runs.runs.extend(r.runs);
-                        },
-                        TextElement::Offset(off) => {
-                            let dx = (-*off / 1000.0) * ts.tfs * ts.th;
-                            ts.tm = Matrix {
-                                a: 1.0,
-                                b: 0.0,
-                                c: 0.0,
-                                d: 1.0,
-                                e: dx,
-                                f: 0.0,
-                            }
-                            .multiply(&ts.tm);
-                        },
+                let new_line = matches!(op, Operator::Quote { .. } | Operator::DoubleQuote { .. });
+                if new_line {
+                    // `'` and `"` = T* then show.
+                    ts.tlm = Matrix {
+                        a: 1.0,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        e: 0.0,
+                        f: -ts.leading,
                     }
+                    .multiply(&ts.tlm);
+                    ts.tm = ts.tlm;
                 }
-                account(&mut result, tj_orig, &survived_runs);
-                if any_removed {
-                    emit_runs(&mut out, &survived_runs);
-                } else {
-                    // Nothing redacted in this TJ — emit it byte-identical
-                    // (perf + minimal diff; no side channel since nothing
-                    // was removed).
+                let start = ts.tm;
+                let ctm = stack.current().ctm;
+                let mut shown = TextPruneResult::default();
+                let mut length = 0usize;
+                let mut show = |s: &[u8], ts: &mut TextState| {
+                    length += s.len();
+                    let r = show_string(s, ts, &ctm, fonts, regions, min_padding);
+                    for c in &r.removed_codes {
+                        if !shown.removed_codes.contains(c) {
+                            shown.removed_codes.push(*c);
+                        }
+                    }
+                    shown.glyphs_removed += r.glyphs_removed;
+                    shown.runs.extend(r.runs);
+                };
+                match op {
+                    Operator::TJ { array } => {
+                        for el in array {
+                            match el {
+                                TextElement::String(s) => show(s, &mut ts),
+                                // Per §9.4.4 a positive TJ number moves left
+                                // by n/1000·Tfs·Th. On rewrite it is discarded:
+                                // the runs are placed (G2).
+                                TextElement::Offset(off) => {
+                                    let dx = (-*off / 1000.0) * ts.tfs * ts.th;
+                                    ts.tm = Matrix {
+                                        a: 1.0,
+                                        b: 0.0,
+                                        c: 0.0,
+                                        d: 1.0,
+                                        e: dx,
+                                        f: 0.0,
+                                    }
+                                    .multiply(&ts.tm);
+                                },
+                            }
+                        }
+                    },
+                    Operator::Tj { text }
+                    | Operator::Quote { text }
+                    | Operator::DoubleQuote { text, .. } => show(text, &mut ts),
+                    _ => {},
+                }
+                account(&mut result, length, &shown);
+                let placed = if new_line { line_moved } else { text_moved };
+                if shown.glyphs_removed == 0 && !placed {
+                    // Nothing redacted in this show, or before it on its line —
+                    // emit it byte-identical (perf + minimal diff; no side
+                    // channel since nothing was removed).
                     out.push(op.clone());
+                    text_moved = false;
+                } else {
+                    // `"` sets the spacings for what follows it as well.
+                    if let Operator::DoubleQuote {
+                        word_space,
+                        char_space,
+                        ..
+                    } = op
+                    {
+                        out.push(Operator::Tw {
+                            word_space: *word_space,
+                        });
+                        out.push(Operator::Tc {
+                            char_space: *char_space,
+                        });
+                    }
+                    if shown.glyphs_removed == 0 {
+                        out.push(text_matrix(&start));
+                        out.push(match op {
+                            Operator::TJ { array } => Operator::TJ {
+                                array: array.clone(),
+                            },
+                            Operator::Tj { text }
+                            | Operator::Quote { text }
+                            | Operator::DoubleQuote { text, .. } => {
+                                Operator::Tj { text: text.clone() }
+                            },
+                            other => other.clone(),
+                        });
+                        text_moved = false;
+                        line_moved = !new_line;
+                    } else {
+                        emit_runs(&mut out, &shown);
+                        (line_moved, text_moved) = (true, true);
+                    }
                 }
             },
             other => out.push(other.clone()),
         }
+        match op {
+            Operator::BeginMarkedContent { .. } | Operator::BeginMarkedContentDict { .. } => {
+                open_marks.push(out.len() - 1);
+            },
+            Operator::EndMarkedContent => {
+                open_marks.pop();
+            },
+            _ => {},
+        }
+        if result.glyphs_removed > removed_before {
+            touched_marks.extend(open_marks.iter().copied());
+        }
+    }
+
+    // A sequence that lost glyphs loses the text that stands in for them:
+    // `/ActualText` (§14.9.4), `/Alt` (§14.9.3) and `/E` (§14.9.5) would
+    // otherwise carry the redacted words through a property list re-emitted
+    // byte for byte.
+    for idx in touched_marks {
+        if let Some(Operator::BeginMarkedContentDict { properties, .. }) = out.get_mut(idx) {
+            match properties.as_mut() {
+                Object::Dictionary(d) => {
+                    for key in ["ActualText", "Alt", "E"] {
+                        d.remove(key);
+                    }
+                    if let Some(mcid) = d.get("MCID").and_then(|m| m.as_integer()) {
+                        result.touched_mcids.push(mcid);
+                    }
+                },
+                Object::Name(name) => result.touched_property_names.push(name.clone()),
+                _ => {},
+            }
+        }
     }
 
     result.operators = out;
+    result.state_overflowed = !regions.is_empty() && stack.overflowed();
     result
 }
 
@@ -550,357 +836,5 @@ fn account(result: &mut TextEngineResult, orig_len: usize, res: &TextPruneResult
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::redaction::region::{RedactionRegion, RegionSet, DEFAULT_EDGE_PADDING};
-
-    /// Fixed-pitch stub: every code is 500/1000 em wide, simple 1-byte.
-    struct Stub;
-    impl FontMetrics for Stub {
-        fn width(&self, _f: &str, _c: u32) -> f32 {
-            500.0
-        }
-    }
-
-    /// Composite-font stub: reports every font as non-simple.
-    struct CompositeStub;
-    impl FontMetrics for CompositeStub {
-        fn width(&self, _f: &str, _c: u32) -> f32 {
-            500.0
-        }
-        fn is_simple(&self, _f: &str) -> bool {
-            false
-        }
-    }
-
-    /// Identity-H stub: full-em (1000) glyphs, 2-byte codes (CID = code),
-    /// prunable, never a word space, odd-length shows refused — mirroring
-    /// `FontInfoMetrics`'s real Identity-H behaviour so the engine's
-    /// multi-byte pruning is testable in isolation.
-    struct IdentityHStub;
-    impl FontMetrics for IdentityHStub {
-        fn width(&self, _f: &str, _c: u32) -> f32 {
-            1000.0
-        }
-        fn is_simple(&self, _f: &str) -> bool {
-            false
-        }
-        fn can_prune(&self, _f: &str) -> bool {
-            true
-        }
-        fn decode(&self, _f: &str, s: &[u8]) -> Vec<(u32, Vec<u8>)> {
-            s.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| (u32::from(u16::from_be_bytes([p[0], p[1]])), p.to_vec()))
-                .collect()
-        }
-        fn is_word_space(&self, _f: &str, _c: u32) -> bool {
-            false
-        }
-        fn redaction_safe_show(&self, _f: &str, bytes: &[u8]) -> bool {
-            bytes.len().is_multiple_of(2)
-        }
-    }
-
-    fn regions(x0: f32, y0: f32, x1: f32, y1: f32) -> RegionSet {
-        let mut rs = RegionSet::new(0);
-        rs.push(RedactionRegion::from_rect(x0, y0, x1, y1, None));
-        rs
-    }
-
-    /// Build `BT /F1 10 Tf <tm> Tm (text) Tj ET`.
-    fn doc(tm: [f32; 6], text: &[u8]) -> Vec<Operator> {
-        vec![
-            Operator::BeginText,
-            Operator::Tf {
-                font: "F1".into(),
-                size: 10.0,
-            },
-            Operator::Tm {
-                a: tm[0],
-                b: tm[1],
-                c: tm[2],
-                d: tm[3],
-                e: tm[4],
-                f: tm[5],
-            },
-            Operator::Tj {
-                text: text.to_vec(),
-            },
-            Operator::EndText,
-        ]
-    }
-
-    fn tj_text(ops: &[Operator]) -> Vec<Vec<u8>> {
-        ops.iter()
-            .filter_map(|o| match o {
-                Operator::Tj { text } => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn text_fully_in_region_is_removed_no_offset() {
-        // 10pt font at (100,100); "SECRET" each glyph 5pt wide → x 100..130.
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], b"SECRET");
-        let r = regions(90.0, 95.0, 140.0, 115.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out.glyphs_removed, 6);
-        // No Tj survives, no compensating offset/TJ emitted.
-        assert!(tj_text(&out.operators).is_empty());
-        assert!(!out
-            .operators
-            .iter()
-            .any(|o| matches!(o, Operator::TJ { .. })));
-        // BT/ET/Tf/Tm structure preserved.
-        assert!(matches!(out.operators.first(), Some(Operator::BeginText)));
-        assert!(matches!(out.operators.last(), Some(Operator::EndText)));
-    }
-
-    #[test]
-    fn text_fully_outside_is_untouched() {
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], b"PUBLIC");
-        let r = regions(0.0, 0.0, 10.0, 10.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out.glyphs_removed, 0);
-        assert_eq!(tj_text(&out.operators), vec![b"PUBLIC".to_vec()]);
-    }
-
-    #[test]
-    fn straddle_splits_and_reanchors_absolutely() {
-        // "PUBxSECRET" at 10pt, each glyph 5pt: P[100,105] U[105,110]
-        // B[110,115] x[115,120] … Region starts at x=120 (padded left
-        // 119.5) so B clearly survives and x onward is removed.
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], b"PUBxSECRET");
-        let r = regions(120.0, 95.0, 400.0, 115.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-        assert!(out.glyphs_removed >= 7, "removed={}", out.glyphs_removed);
-        let surv = tj_text(&out.operators);
-        assert_eq!(surv, vec![b"PUB".to_vec()]);
-        // The surviving run is preceded by an absolute Tm anchored at the
-        // first glyph's position (x=100), not a relative offset.
-        let tm = out
-            .operators
-            .iter()
-            .find_map(|o| match o {
-                Operator::Tm { e, f, .. } => Some((*e, *f)),
-                _ => None,
-            })
-            .unwrap();
-        assert!((tm.0 - 100.0).abs() < 1e-3 && (tm.1 - 100.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn identity_h_middle_cid_removed_others_survive() {
-        // Identity-H: three 2-byte CIDs (1, 2, 3) → bytes 00 01 00 02 00 03.
-        // Full-em glyphs at 10pt from (100,100): CID1 [100,110], CID2
-        // [110,120], CID3 [120,130]. A tight region inside CID2 must remove
-        // exactly that CID's two bytes and keep CID1 and CID3 intact.
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], &[0, 1, 0, 2, 0, 3]);
-        let r = regions(113.0, 95.0, 117.0, 115.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &IdentityHStub);
-        assert!(!out.unsupported_font, "Identity-H must be prunable, not refused");
-        assert_eq!(out.glyphs_removed, 1, "only the middle CID is in the region");
-        // CID1 and CID3 survive as their original 2-byte codes, in order.
-        assert_eq!(tj_text(&out.operators), vec![vec![0u8, 1], vec![0u8, 3]]);
-    }
-
-    #[test]
-    fn identity_h_fully_covered_run_removed() {
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], &[0, 1, 0, 2, 0, 3]);
-        let r = regions(90.0, 95.0, 140.0, 115.0); // covers all three CIDs
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &IdentityHStub);
-        assert!(!out.unsupported_font);
-        assert_eq!(out.glyphs_removed, 3);
-        assert!(tj_text(&out.operators).is_empty(), "no target bytes may survive");
-    }
-
-    #[test]
-    fn identity_h_odd_length_show_is_refused_fail_closed() {
-        // A malformed 5-byte Identity-H show (not a whole number of 2-byte
-        // codes) must be refused rather than mis-decoded — fail closed.
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], &[0, 1, 0, 2, 9]);
-        let r = regions(90.0, 95.0, 140.0, 115.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &IdentityHStub);
-        assert!(out.unsupported_font, "odd-length Identity-H show must refuse");
-        // The original (unredacted) show is emitted unchanged; the caller
-        // discards the whole result on refusal, so nothing is persisted.
-        assert_eq!(tj_text(&out.operators), vec![vec![0u8, 1, 0, 2, 9]]);
-    }
-
-    #[test]
-    fn ctm_scaled_block_still_caught_no_under_redaction() {
-        // Regression for §9 risk 1: text drawn under `q 10 0 0 10 0 0 cm`
-        // at text (10,10) → page (100,100). A page-space region at
-        // 90..200 must still remove it.
-        let mut ops = vec![
-            Operator::SaveState,
-            Operator::Cm {
-                a: 10.0,
-                b: 0.0,
-                c: 0.0,
-                d: 10.0,
-                e: 0.0,
-                f: 0.0,
-            },
-        ];
-        ops.extend(doc([1.0, 0.0, 0.0, 1.0, 10.0, 10.0], b"HIDE"));
-        ops.push(Operator::RestoreState);
-        let r = regions(90.0, 90.0, 300.0, 300.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out.glyphs_removed, 4);
-        assert!(tj_text(&out.operators).is_empty());
-        // q/Q preserved (stack balance).
-        assert!(matches!(out.operators.first(), Some(Operator::SaveState)));
-        assert!(matches!(out.operators.last(), Some(Operator::RestoreState)));
-    }
-
-    #[test]
-    fn tj_array_with_offsets_redacted_drops_deltas() {
-        // [(AB) -200 (CD)] TJ at (100,100). Region covers everything.
-        let ops = vec![
-            Operator::BeginText,
-            Operator::Tf {
-                font: "F1".into(),
-                size: 10.0,
-            },
-            Operator::Tm {
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                e: 100.0,
-                f: 100.0,
-            },
-            Operator::TJ {
-                array: vec![
-                    TextElement::String(b"AB".to_vec()),
-                    TextElement::Offset(-200.0),
-                    TextElement::String(b"CD".to_vec()),
-                ],
-            },
-            Operator::EndText,
-        ];
-        let r = regions(90.0, 95.0, 300.0, 115.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out.glyphs_removed, 4);
-        // No TJ survives → no residual offset array that could encode
-        // removed-glyph advances (G2).
-        assert!(!out
-            .operators
-            .iter()
-            .any(|o| matches!(o, Operator::TJ { .. })));
-        assert!(tj_text(&out.operators).is_empty());
-    }
-
-    #[test]
-    fn untouched_tj_array_emitted_byte_identical() {
-        let ops = vec![
-            Operator::BeginText,
-            Operator::Tf {
-                font: "F1".into(),
-                size: 10.0,
-            },
-            Operator::Tm {
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                e: 100.0,
-                f: 100.0,
-            },
-            Operator::TJ {
-                array: vec![
-                    TextElement::String(b"AB".to_vec()),
-                    TextElement::Offset(-200.0),
-                    TextElement::String(b"CD".to_vec()),
-                ],
-            },
-            Operator::EndText,
-        ];
-        let r = regions(0.0, 0.0, 5.0, 5.0); // far away
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out.glyphs_removed, 0);
-        // Original TJ preserved verbatim.
-        let tj = out
-            .operators
-            .iter()
-            .filter(|o| matches!(o, Operator::TJ { .. }))
-            .count();
-        assert_eq!(tj, 1);
-    }
-
-    #[test]
-    fn composite_font_with_regions_refuses_and_keeps_original() {
-        // Fail-closed (§9 risk 6): a Type0/composite font we cannot
-        // reliably decode must NOT be silently passed through as redacted.
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], b"SECRET");
-        let r = regions(0.0, 0.0, 1000.0, 1000.0);
-        let out = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &CompositeStub);
-        assert!(out.unsupported_font, "must flag refusal");
-        assert_eq!(out.glyphs_removed, 0);
-        // Original show emitted unchanged (caller discards on refusal).
-        assert_eq!(tj_text(&out.operators), vec![b"SECRET".to_vec()]);
-    }
-
-    #[test]
-    fn composite_font_without_regions_is_not_a_refusal() {
-        // No regions ⇒ nothing to redact ⇒ no refusal even for Type0.
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 100.0, 100.0], b"hello");
-        let out =
-            redact_text_stream(&ops, &RegionSet::new(0), DEFAULT_EDGE_PADDING, &CompositeStub);
-        assert!(!out.unsupported_font);
-        assert_eq!(tj_text(&out.operators), vec![b"hello".to_vec()]);
-    }
-
-    #[test]
-    fn empty_and_no_region_are_safe() {
-        let out = redact_text_stream(&[], &RegionSet::new(0), DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out, TextEngineResult::default());
-        let ops = doc([1.0, 0.0, 0.0, 1.0, 10.0, 10.0], b"abc");
-        let out = redact_text_stream(&ops, &RegionSet::new(0), DEFAULT_EDGE_PADDING, &Stub);
-        assert_eq!(out.glyphs_removed, 0);
-        assert_eq!(tj_text(&out.operators), vec![b"abc".to_vec()]);
-    }
-
-    #[test]
-    fn text_rendering_matrix_matches_spec_9_4_4() {
-        // Tfs=12 Th=1 Trise=0, Tm=translate(50,60), CTM=identity.
-        // A glyph-space point (0,0) → page (50,60); (1,0) → (62,60)
-        // because x scales by Tfs·Th=12.
-        let trm = text_rendering_matrix(
-            12.0,
-            1.0,
-            0.0,
-            &Matrix {
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                e: 50.0,
-                f: 60.0,
-            },
-            &Matrix::identity(),
-        );
-        let o = trm.transform_point(0.0, 0.0);
-        let x1 = trm.transform_point(1.0, 0.0);
-        assert!((o.x - 50.0).abs() < 1e-3 && (o.y - 60.0).abs() < 1e-3);
-        assert!((x1.x - 62.0).abs() < 1e-3 && (x1.y - 60.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn unbalanced_q_and_malformed_do_not_panic() {
-        // Adversarial: stray Q, Tj before BT, no font set.
-        let ops = vec![
-            Operator::RestoreState,
-            Operator::Tj {
-                text: b"x".to_vec(),
-            },
-            Operator::RestoreState,
-        ];
-        let r = regions(0.0, 0.0, 1000.0, 1000.0);
-        let _ = redact_text_stream(&ops, &r, DEFAULT_EDGE_PADDING, &Stub);
-    }
-}
+#[path = "_tests/text_engine__tests.rs"]
+mod tests;

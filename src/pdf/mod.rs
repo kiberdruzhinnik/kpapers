@@ -1,6 +1,7 @@
 mod extract;
 mod images;
 mod layout;
+mod links;
 mod render;
 mod site;
 #[cfg(test)]

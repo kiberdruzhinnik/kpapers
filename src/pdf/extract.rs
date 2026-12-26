@@ -13,7 +13,7 @@ use super::site::newsdesk::strip_trailing_sponsr_navigation;
 use super::site::skladchik::remove_skladchik_ad_pages;
 use super::site::sponsr::{strip_sponsr_branding, strip_sponsr_preamble};
 
-pub(super) const EXTRACTION_PIPELINE_REVISION: u32 = 54;
+pub(super) const EXTRACTION_PIPELINE_REVISION: u32 = 55;
 
 pub fn cache_fingerprint(source_fingerprint: &str) -> String {
     format!("pdf-text-v{EXTRACTION_PIPELINE_REVISION}:pdf_oxide:{source_fingerprint}")
@@ -29,6 +29,7 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
 
     let document = PdfDocument::from_bytes(bytes.to_vec())
         .map_err(|error| format!("PDF document load failed: {error}"))?;
+    validate_page_tree_root(&document)?;
     let page_count = document
         .page_count()
         .map_err(|error| format!("PDF page count failed: {error}"))?;
@@ -48,17 +49,41 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
     finalize_pages_with_images(pages, page_images, page_count)
 }
 
+fn validate_page_tree_root(document: &PdfDocument) -> Result<(), String> {
+    let catalog = document.catalog().map_err(|error| error.to_string())?;
+    let pages = catalog
+        .as_dict()
+        .and_then(|catalog| catalog.get("Pages"))
+        .ok_or("PDF catalog has no page tree")?;
+    let root = document
+        .resolve_object(pages)
+        .map_err(|error| error.to_string())?;
+    let kids = root
+        .as_dict()
+        .and_then(|root| root.get("Kids"))
+        .ok_or("PDF page tree root has no /Kids entry")?;
+    let kids = document
+        .resolve_object(kids)
+        .map_err(|error| error.to_string())?;
+    if kids.as_array().is_none() {
+        return Err("PDF page tree root /Kids is not an array".into());
+    }
+
+    Ok(())
+}
+
 pub(super) fn extract_pdf_page(
     document: &PdfDocument,
     page_index: usize,
     budget: &mut ImageBudget,
 ) -> Result<(Vec<StyledLine>, Vec<PositionedImage>), String> {
-    let lines = document.extract_text_lines(page_index).map_err(|error| {
+    let mut lines = document.extract_text_lines(page_index).map_err(|error| {
         format!(
             "PDF text extraction failed on page {}: {error}",
             page_index + 1
         )
     })?;
+    super::links::repair_wrapped_urls(document, page_index, &mut lines);
     let mut lines = text_lines_to_styled_lines(lines);
     if let Ok(paths) = document.extract_paths(page_index) {
         let rules = paths
@@ -280,7 +305,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v54:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v55:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v53:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v47:pdf_oxide:{source}"));

@@ -37,6 +37,12 @@ fn russian_list_page_13_vector_chart_is_rendered_and_embedded_between_text_block
 
     assert_eq!(extracted.page_count, 27);
     assert!(
+        extracted
+            .full_text
+            .contains("finance.yahoo.com/news/france-approves-proposal-0055-161418750.html")
+    );
+
+    assert!(
         page_13_images.is_empty(),
         "page 13 is a vector figure rather than an image XObject"
     );

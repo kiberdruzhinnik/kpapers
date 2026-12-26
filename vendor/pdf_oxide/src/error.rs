@@ -102,7 +102,7 @@ pub enum Error {
 
     /// OCR error. Available whenever the OCR module is compiled —
     /// `ocr` (native ONNX Runtime) or `ocr-tract` (pure-Rust tract /
-    /// wasm, which `ml` implies — issue #524).
+    /// wasm, which `ml` implies — an earlier report).
     #[cfg(any(feature = "ocr", feature = "ocr-tract"))]
     #[error("OCR error: {0}")]
     Ocr(String),
@@ -143,7 +143,7 @@ pub enum Error {
     #[error("OCR unavailable: {reason:?}")]
     OcrUnavailable {
         /// Why OCR couldn't be initialised or invoked.
-        reason: crate::extractors::status::OcrUnavailableReason,
+        reason: crate::foundation::ocr_unavailable::OcrUnavailableReason,
     },
 
     /// Runtime error during PostScript Type 4 function evaluation
@@ -156,68 +156,64 @@ pub enum Error {
     /// rather than failing the entire page.
     #[error("Type 4 runtime error: {0}")]
     Type4Runtime(String),
+
+    /// A resource a page's content depends on could not be read, and the
+    /// document was opened in strict mode.
+    ///
+    /// Without strict mode the same condition is recovered from (a form
+    /// whose `/Resources` does not resolve uses the enclosing resources, a
+    /// font that cannot be built leaves its text without widths) and
+    /// reported as a structured warning
+    /// ([`WarningCategory::ResourcesUnresolved`] and
+    /// [`WarningCategory::FontLoadFailed`]). See
+    /// [`ParserOptions::strict`](crate::parser_config::ParserOptions::strict).
+    ///
+    /// [`WarningCategory::ResourcesUnresolved`]: crate::extractors::warnings::WarningCategory::ResourcesUnresolved
+    /// [`WarningCategory::FontLoadFailed`]: crate::extractors::warnings::WarningCategory::FontLoadFailed
+    #[error("Unreadable resource on page {page}: {resource}: {reason}")]
+    ResourceUnreadable {
+        /// Zero-based index of the page being extracted.
+        page: usize,
+        /// The resource involved: a form XObject's name, or a font's
+        /// resource name (without the leading slash).
+        resource: String,
+        /// Why it could not be read.
+        reason: String,
+    },
+}
+
+// The C ABI and the WASM binding read it; a wasm32 build without the WASM
+// binding has neither.
+#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
+impl Error {
+    /// The C ABI error code of this error (`src/ffi.rs`): 2 for I/O, 3 for a
+    /// document that does not parse, 4 for layout analysis, 1 for an invalid
+    /// operation and for a password that does not open the document (the
+    /// argument is what is wrong), 8 for an unsupported capability, and 5
+    /// otherwise. The bindings carry it as their errors' code.
+    pub(crate) fn c_abi_code(&self) -> i32 {
+        match self {
+            Error::Io(_) => 2,
+            Error::InvalidHeader(_)
+            | Error::UnsupportedVersion(_)
+            | Error::ParseError { .. }
+            | Error::ParseWarning { .. }
+            | Error::InvalidXref
+            | Error::ObjectNotFound(_, _)
+            | Error::InvalidObjectType { .. }
+            | Error::UnexpectedEof
+            | Error::InvalidPdf(_)
+            | Error::Decode(_)
+            | Error::ResourceUnreadable { .. } => 3,
+            Error::LayoutAnalysis(_) => 4,
+            Error::InvalidOperation(_) => 1,
+            Error::EncryptedPdf => 1,
+            Error::Unsupported(_) | Error::UnsupportedFilter(_) | Error::Barcode(_) => 8,
+            _ => 5,
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_invalid_header_error() {
-        let err = Error::InvalidHeader("NotAPDF".to_string());
-        let msg = format!("{}", err);
-        assert!(msg.contains("Invalid PDF header"));
-        assert!(msg.contains("NotAPDF"));
-    }
-
-    #[test]
-    fn test_unsupported_version_error() {
-        let err = Error::UnsupportedVersion("3.0".to_string());
-        let msg = format!("{}", err);
-        assert!(msg.contains("Unsupported PDF version"));
-        assert!(msg.contains("3.0"));
-    }
-
-    #[test]
-    fn test_parse_error() {
-        let err = Error::ParseError {
-            offset: 1234,
-            reason: "invalid token".to_string(),
-        };
-        let msg = format!("{}", err);
-        assert!(msg.contains("1234"));
-        assert!(msg.contains("invalid token"));
-    }
-
-    #[test]
-    fn test_object_not_found_error() {
-        let err = Error::ObjectNotFound(10, 0);
-        let msg = format!("{}", err);
-        assert!(msg.contains("10 0 R"));
-    }
-
-    #[test]
-    fn test_invalid_object_type_error() {
-        let err = Error::InvalidObjectType {
-            expected: "Dictionary".to_string(),
-            found: "Array".to_string(),
-        };
-        let msg = format!("{}", err);
-        assert!(msg.contains("Dictionary"));
-        assert!(msg.contains("Array"));
-    }
-
-    #[test]
-    fn test_error_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Error>();
-    }
-
-    #[test]
-    fn test_encrypted_pdf_error() {
-        let err = Error::EncryptedPdf;
-        let msg = format!("{}", err);
-        assert!(msg.contains("encrypted"));
-        assert!(msg.contains("password"));
-    }
-}
+#[path = "_tests/error__tests.rs"]
+mod tests;

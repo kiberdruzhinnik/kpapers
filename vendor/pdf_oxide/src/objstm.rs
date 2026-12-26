@@ -26,6 +26,13 @@
 //! The first part contains N pairs of integers (object number, byte offset relative
 //! to /First). The second part contains the actual object data.
 
+// Values read from the file enter here: a cast that truncates, wraps or drops
+// a sign turns an out-of-range value into a plausible wrong one.
+#![deny(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 use crate::error::{Error, Result};
 use crate::object::Object;
 use crate::parser::parse_object;
@@ -89,6 +96,32 @@ pub fn parse_object_stream_with_decryption(
     obj_num: u32,
     gen_num: u32,
 ) -> Result<HashMap<u32, Object>> {
+    Ok(decode_object_stream(stream_obj, decryption_fn, obj_num, gen_num)?.parse_all())
+}
+
+/// An object stream decoded and its pairs read, ready to parse every object
+/// it holds ([`Self::parse_all`]) or one of them ([`Self::parse_member`]).
+#[derive(Debug)]
+pub(crate) struct DecodedObjectStream {
+    /// The decoded stream data.
+    data: Vec<u8>,
+    /// Where the objects begin (`/First`).
+    first: usize,
+    /// The pairs that are read, in the stream's order: object number and the
+    /// span of its bytes from `first`. A pair whose offset is past the data
+    /// or was named by an earlier pair is left out.
+    spans: Vec<(u32, usize, usize)>,
+    /// For each object number, its positions in `spans`, in order.
+    by_number: HashMap<u32, Vec<usize>>,
+}
+
+/// Decode an object stream and read its pairs section (ISO 32000-1 §7.5.7).
+pub(crate) fn decode_object_stream(
+    stream_obj: &Object,
+    decryption_fn: Option<&dyn Fn(&[u8]) -> Result<Vec<u8>>>,
+    obj_num: u32,
+    gen_num: u32,
+) -> Result<DecodedObjectStream> {
     // Extract stream dictionary and data
     let dict = match stream_obj {
         Object::Stream { dict, .. } => dict,
@@ -118,17 +151,26 @@ pub fn parse_object_stream_with_decryption(
         .and_then(|o| o.as_integer())
         .ok_or_else(|| Error::InvalidPdf("object stream missing /First entry".to_string()))?;
 
-    // Validate parameters
-    if !(0..=1_000_000).contains(&n) {
-        return Err(Error::InvalidPdf(format!("invalid object stream /N value: {}", n)));
+    // Validate parameters. /N is bounded by the input, not by a number real
+    // files can exceed (Annex C has a reader accommodate 8,388,607 objects):
+    // each of its pairs of integers takes at least four bytes ("1 2 ")
+    // within the /First bytes before the objects, the last one three.
+    if n < 0 || (first >= 0 && n > first.saturating_add(1) / 4) {
+        return Err(Error::InvalidPdf(format!(
+            "invalid object stream /N value: {n} pairs cannot fit in /First {first} bytes"
+        )));
     }
 
-    if !(0..=10_000_000).contains(&first) {
+    // /First is checked against the decoded data below; only its sign here.
+    if first < 0 {
         return Err(Error::InvalidPdf(format!("invalid object stream /First value: {}", first)));
     }
 
-    let n = n as usize;
-    let first = first as usize;
+    // Both were range-checked just above.
+    let n = usize::try_from(n)
+        .map_err(|_| Error::InvalidPdf(format!("invalid object stream /N value: {n}")))?;
+    let first = usize::try_from(first)
+        .map_err(|_| Error::InvalidPdf(format!("invalid object stream /First value: {first}")))?;
 
     // Decode the stream data (with decryption if provided)
     let decoded_data =
@@ -147,42 +189,94 @@ pub fn parse_object_stream_with_decryption(
     let pairs_data = &decoded_data[..first];
     let pairs = parse_object_number_pairs(pairs_data, n)?;
 
-    // Parse the objects section (after /First)
-    let objects_data = &decoded_data[first..];
-    let mut result = HashMap::new();
-
+    let objects_len = decoded_data.len() - first;
+    // §7.5.7: "the offsets shall be in increasing order", so an object's bytes
+    // end where the next object's begin. Each is parsed from its own span,
+    // not to the end of the stream, and an offset a pair has already named is
+    // refused: parsing it again for every pair that repeats it multiplied the
+    // work by the number of pairs.
+    let mut starts: Vec<usize> = pairs.iter().map(|&(_, off)| off).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut seen = std::collections::HashSet::new();
+    let mut spans = Vec::with_capacity(pairs.len());
+    let mut by_number: HashMap<u32, Vec<usize>> = HashMap::new();
     for (obj_num, offset_in_data) in pairs {
-        // The offset is relative to the start of objects_data
-        if offset_in_data >= objects_data.len() {
+        // The offset is relative to the start of the objects section.
+        if offset_in_data >= objects_len {
             log::warn!(
-                "Object {} offset {} is beyond stream data length {}",
-                obj_num,
-                offset_in_data,
-                objects_data.len()
+                "Object {obj_num} offset {offset_in_data} is beyond stream data length {objects_len}"
             );
             continue;
         }
+        if !seen.insert(offset_in_data) {
+            log::warn!(
+                "Object {obj_num} names offset {offset_in_data} in its object stream, which an \
+                 earlier object already occupies; it is not read"
+            );
+            continue;
+        }
+        let end = starts
+            .get(starts.partition_point(|&s| s <= offset_in_data))
+            .copied()
+            .unwrap_or(objects_len)
+            .min(objects_len);
+        by_number.entry(obj_num).or_default().push(spans.len());
+        spans.push((obj_num, offset_in_data, end));
+    }
+    Ok(DecodedObjectStream {
+        data: decoded_data,
+        first,
+        spans,
+        by_number,
+    })
+}
 
-        // Parse the object starting at this offset
-        let obj_data = &objects_data[offset_in_data..];
-        match parse_object(obj_data) {
-            Ok((_remaining, obj)) => {
+impl DecodedObjectStream {
+    /// The bytes the decoded stream holds.
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// The heap the decoded stream and its member index hold.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.data.capacity()
+            + self.spans.capacity() * std::mem::size_of::<(u32, usize, usize)>()
+            + self.by_number.len() * (std::mem::size_of::<(u32, Vec<usize>)>() + 16)
+    }
+
+    /// Every object the stream holds, by number: a number read twice keeps
+    /// the later of its objects that parses.
+    pub(crate) fn parse_all(&self) -> HashMap<u32, Object> {
+        let mut result = HashMap::new();
+        for &(obj_num, start, end) in &self.spans {
+            if let Some(obj) = self.parse_span(obj_num, start, end) {
                 result.insert(obj_num, obj);
-            },
+            }
+        }
+        result
+    }
+
+    /// The object numbered `target`, as [`Self::parse_all`] gives it: the
+    /// last of its pairs that parses. Only that object's bytes are parsed.
+    pub(crate) fn parse_member(&self, target: u32) -> Option<Object> {
+        let positions = self.by_number.get(&target)?;
+        positions.iter().rev().find_map(|&i| {
+            let (obj_num, start, end) = self.spans[i];
+            self.parse_span(obj_num, start, end)
+        })
+    }
+
+    fn parse_span(&self, obj_num: u32, start: usize, end: usize) -> Option<Object> {
+        let obj_data = &self.data[self.first + start..self.first + end];
+        match parse_object(obj_data) {
+            Ok((_remaining, obj)) => Some(obj),
             Err(e) => {
-                log::warn!(
-                    "Failed to parse object {} from stream at offset {}: {:?}",
-                    obj_num,
-                    offset_in_data,
-                    e
-                );
-                // Continue parsing other objects even if one fails
-                continue;
+                log::warn!("Failed to parse object {obj_num} from stream at offset {start}: {e:?}");
+                None
             },
         }
     }
-
-    Ok(result)
 }
 
 /// Parse the pairs section of an object stream.
@@ -284,163 +378,5 @@ fn read_integer_string(data: &[u8]) -> Option<(&[u8], String)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use bytes::Bytes;
-    use std::collections::HashMap;
-
-    #[test]
-    fn test_skip_whitespace() {
-        assert_eq!(skip_whitespace(b"   hello"), b"hello");
-        assert_eq!(skip_whitespace(b"\t\n\r hello"), b"hello");
-        assert_eq!(skip_whitespace(b"hello"), b"hello");
-        assert_eq!(skip_whitespace(b""), b"");
-    }
-
-    #[test]
-    fn test_read_integer_string() {
-        assert_eq!(read_integer_string(b"123 rest"), Some((&b" rest"[..], "123".to_string())));
-        assert_eq!(read_integer_string(b"-456 rest"), Some((&b" rest"[..], "-456".to_string())));
-        assert_eq!(read_integer_string(b"+789"), Some((&b""[..], "+789".to_string())));
-        assert_eq!(read_integer_string(b"notanumber"), None);
-        assert_eq!(read_integer_string(b""), None);
-    }
-
-    #[test]
-    fn test_parse_object_number_pairs() {
-        let data = b"10 0 11 15 12 28";
-        let pairs = parse_object_number_pairs(data, 3).unwrap();
-
-        assert_eq!(pairs.len(), 3);
-        assert_eq!(pairs[0], (10, 0));
-        assert_eq!(pairs[1], (11, 15));
-        assert_eq!(pairs[2], (12, 28));
-    }
-
-    #[test]
-    fn test_parse_object_number_pairs_with_whitespace() {
-        let data = b"  10   0   11  15  12   28  ";
-        let pairs = parse_object_number_pairs(data, 3).unwrap();
-
-        assert_eq!(pairs.len(), 3);
-        assert_eq!(pairs[0], (10, 0));
-        assert_eq!(pairs[1], (11, 15));
-        assert_eq!(pairs[2], (12, 28));
-    }
-
-    #[test]
-    fn test_parse_object_stream_basic() {
-        // Create a simple object stream with two objects
-        // Object 10: integer 42
-        // Object 11: name /Test
-
-        let pairs_data = b"10 0 11 3"; // obj 10 at offset 0, obj 11 at offset 3
-        let objects_data = b"42 /Test"; // "42 " is 3 bytes, then "/Test"
-
-        let mut combined = Vec::new();
-        combined.extend_from_slice(pairs_data);
-        combined.push(b' '); // separator
-        combined.extend_from_slice(objects_data);
-
-        let mut dict = HashMap::new();
-        dict.insert("Type".to_string(), Object::Name("ObjStm".to_string()));
-        dict.insert("N".to_string(), Object::Integer(2));
-        dict.insert("First".to_string(), Object::Integer(9)); // Length of pairs section
-        dict.insert("Length".to_string(), Object::Integer(combined.len() as i64));
-
-        let stream = Object::Stream {
-            dict,
-            data: Bytes::from(combined),
-        };
-
-        let objects = parse_object_stream(&stream).unwrap();
-        assert_eq!(objects.len(), 2);
-        assert_eq!(objects.get(&10).unwrap().as_integer(), Some(42));
-        assert_eq!(objects.get(&11).unwrap().as_name(), Some("Test"));
-    }
-
-    #[test]
-    fn test_parse_object_stream_not_stream() {
-        let obj = Object::Integer(42);
-        let result = parse_object_stream(&obj);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_object_stream_missing_type() {
-        let mut dict = HashMap::new();
-        dict.insert("N".to_string(), Object::Integer(1));
-        dict.insert("First".to_string(), Object::Integer(5));
-
-        let stream = Object::Stream {
-            dict,
-            data: Bytes::from(b"1 0 42".to_vec()),
-        };
-
-        // Should still work - Type is optional if we trust the caller
-        let result = parse_object_stream(&stream);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_parse_object_stream_missing_n() {
-        let mut dict = HashMap::new();
-        dict.insert("Type".to_string(), Object::Name("ObjStm".to_string()));
-        dict.insert("First".to_string(), Object::Integer(5));
-
-        let stream = Object::Stream {
-            dict,
-            data: Bytes::from(b"1 0 42".to_vec()),
-        };
-
-        let result = parse_object_stream(&stream);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_object_stream_missing_first() {
-        let mut dict = HashMap::new();
-        dict.insert("Type".to_string(), Object::Name("ObjStm".to_string()));
-        dict.insert("N".to_string(), Object::Integer(1));
-
-        let stream = Object::Stream {
-            dict,
-            data: Bytes::from(b"1 0 42".to_vec()),
-        };
-
-        let result = parse_object_stream(&stream);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_object_stream_invalid_n() {
-        let mut dict = HashMap::new();
-        dict.insert("Type".to_string(), Object::Name("ObjStm".to_string()));
-        dict.insert("N".to_string(), Object::Integer(-1));
-        dict.insert("First".to_string(), Object::Integer(5));
-
-        let stream = Object::Stream {
-            dict,
-            data: Bytes::from(b"1 0 42".to_vec()),
-        };
-
-        let result = parse_object_stream(&stream);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_object_stream_data_too_short() {
-        let mut dict = HashMap::new();
-        dict.insert("Type".to_string(), Object::Name("ObjStm".to_string()));
-        dict.insert("N".to_string(), Object::Integer(1));
-        dict.insert("First".to_string(), Object::Integer(100)); // Too large
-
-        let stream = Object::Stream {
-            dict,
-            data: Bytes::from(b"1 0 42".to_vec()),
-        };
-
-        let result = parse_object_stream(&stream);
-        assert!(result.is_err());
-    }
-}
+#[path = "_tests/objstm__tests.rs"]
+mod tests;

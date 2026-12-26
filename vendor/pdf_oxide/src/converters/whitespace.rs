@@ -6,7 +6,13 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-static RE_MULTI_NEWLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
+/// `\n{3,}`: kept for the tests, which check [`normalize_whitespace`]'s loop
+/// against it.
+#[cfg(test)]
+static RE_MULTI_NEWLINE: LazyLock<Regex> = LazyLock::new(|| {
+    crate::work::add(crate::work::Work::PlainTextPatterns, 1);
+    Regex::new(r"\n{3,}").unwrap()
+});
 static RE_PAGE_NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Page\s+\d+\s*$").unwrap());
 static RE_DASH_PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*-\s*\d+\s*-\s*$").unwrap());
@@ -40,9 +46,21 @@ static RE_EQUALS_SEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[\s=]
 /// assert_eq!(output, "Line 1\n\n\nLine 2");
 /// ```
 pub fn normalize_whitespace(text: &str) -> String {
-    // Pattern: 3 or more consecutive newlines
-    // Replace with exactly 3 newlines (2 blank lines)
-    RE_MULTI_NEWLINE.replace_all(text, "\n\n\n").to_string()
+    // 3 or more consecutive newlines become exactly 3 (2 blank lines), as
+    // `\n{3,}` replaced by them did, without compiling the pattern.
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0usize;
+    for c in text.chars() {
+        if c == '\n' {
+            run += 1;
+            continue;
+        }
+        out.extend(std::iter::repeat_n('\n', run.min(3)));
+        run = 0;
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n('\n', run.min(3)));
+    out
 }
 
 /// Remove common page artifacts from markdown text.
@@ -196,9 +214,11 @@ pub fn remove_duplicate_words(text: &str) -> String {
 
 /// Apply full whitespace cleanup pipeline to markdown text.
 ///
-/// This is a convenience function that applies all cleanup steps including
-/// artifact removal, bold marker merging, duplicate word removal, and
-/// whitespace normalization in the correct order.
+/// Normalises blank lines only. Lines that look like page numbers or rules
+/// are content and are kept: pagination is the file's `/Artifact` marked
+/// content (ISO 32000-1:2008 §14.8.2.2) and the running-artifact pass, not
+/// a pattern on the text. [`remove_page_artifacts`] still does the pattern
+/// deletion for a caller who asks for it by name.
 ///
 /// # Arguments
 ///
@@ -215,18 +235,19 @@ pub fn remove_duplicate_words(text: &str) -> String {
 ///
 /// let input = "Content\n\n\n\n\nPage 1\n\n\n\n\nMore content";
 /// let output = cleanup_markdown(input);
-/// assert!(!output.contains("Page 1"));
+/// assert!(output.contains("Page 1"));
 /// // Should have max 2 consecutive blank lines
 /// assert!(!output.contains("\n\n\n\n"));
 /// ```
 pub fn cleanup_markdown(text: &str) -> String {
-    // Apply PDF spec-compliant cleanup pipeline:
-    // 1. Remove page artifacts (headers, footers, page numbers)
-    // 2. Normalize whitespace (limit excessive blank lines)
-    // NOTE: We do NOT apply heuristics like duplicate word removal or bold marker merging
-    // because they are not spec-compliant and can corrupt legitimate text.
-    let without_artifacts = remove_page_artifacts(text);
-    normalize_whitespace(&without_artifacts)
+    // Only the blank lines are normalised. A line that looks like a page
+    // number ("(12)", "42", "Page 3") is content until the file says
+    // otherwise: pagination is declared by /Artifact marked content
+    // (ISO 32000-1:2008 §14.8.2.2) and found by the running-artifact pass,
+    // both before the text reaches this point. Deleting by the line's
+    // spelling removed equation numbers and numeric rows, and spared the
+    // same lines written in other digits or other languages.
+    normalize_whitespace(text)
 }
 
 /// Normalize horizontal whitespace for plain text output.
@@ -257,8 +278,6 @@ pub fn cleanup_markdown(text: &str) -> String {
 /// assert_eq!(output, "The quick brown fox");
 /// ```
 pub fn normalize_horizontal_whitespace(text: &str) -> String {
-    static RE_MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" {2,}").unwrap());
-
     // Process line by line to preserve indentation at start of lines
     let mut result = String::with_capacity(text.len());
 
@@ -276,9 +295,16 @@ pub fn normalize_horizontal_whitespace(text: &str) -> String {
             result.push(' ');
         }
 
-        // Normalize internal spaces (2+ spaces -> 1 space)
-        let normalized = RE_MULTI_SPACE.replace_all(trimmed_start, " ");
-        result.push_str(&normalized);
+        // Normalize internal spaces (2+ spaces -> 1 space), as ` {2,}`
+        // replaced by one did: a space directly after a space is dropped.
+        let mut after_space = false;
+        for c in trimmed_start.chars() {
+            if c == ' ' && after_space {
+                continue;
+            }
+            after_space = c == ' ';
+            result.push(c);
+        }
     }
 
     result
@@ -309,11 +335,30 @@ pub fn normalize_horizontal_whitespace(text: &str) -> String {
 /// assert_eq!(output, "The quick brown fox\n\n\njumps over");
 /// ```
 pub fn cleanup_plain_text(text: &str) -> String {
+    cleanup_plain_text_with(text, false)
+}
+
+/// [`cleanup_plain_text`], keeping a hyphen at a wrap when `hyphens_declared`:
+/// in Tagged PDF the producer writes a word division as a soft hyphen
+/// (U+00AD) and a U+002D is a real hyphen (ISO 32000-1 §14.8.2.2.3), so a
+/// compound broken at its own hyphen rejoins with it (`self-contained`).
+pub fn cleanup_plain_text_with(text: &str, hyphens_declared: bool) -> String {
+    cleanup_plain_text_with_words(text, hyphens_declared, None)
+}
+
+/// [`cleanup_plain_text_with`], keeping the hyphen of a wrap that forms one
+/// of the document's own hyphenated words (see
+/// [`dehyphenate_line_breaks_with_words`]).
+pub(crate) fn cleanup_plain_text_with_words(
+    text: &str,
+    hyphens_declared: bool,
+    compounds: Option<&std::collections::HashSet<String>>,
+) -> String {
     // Apply plain text cleanup pipeline:
     // 1. Dehyphenate line-broken words (B8)
     // 2. Normalize horizontal whitespace (reduce double spaces)
     // 3. Normalize vertical whitespace (limit excessive blank lines)
-    let dehyphenated = dehyphenate_line_breaks(text);
+    let dehyphenated = dehyphenate_line_breaks_with_words(text, hyphens_declared, compounds);
     let horizontal_normalized = normalize_horizontal_whitespace(&dehyphenated);
     normalize_whitespace(&horizontal_normalized)
 }
@@ -335,31 +380,160 @@ pub fn cleanup_plain_text(text: &str) -> String {
 /// Conservative: requires the tail to be lowercase letters so we don't
 /// concatenate unrelated tokens like a numbered bullet or a caps header.
 pub fn dehyphenate_line_breaks(text: &str) -> String {
+    dehyphenate_line_breaks_with(text, false)
+}
+
+/// [`dehyphenate_line_breaks`]; with `keep_hyphen` the hyphen stays and only
+/// the break is closed (see [`cleanup_plain_text_with`]).
+pub fn dehyphenate_line_breaks_with(text: &str, keep_hyphen: bool) -> String {
+    dehyphenate_line_breaks_with_words(text, keep_hyphen, None)
+}
+
+/// [`dehyphenate_line_breaks_with`], also keeping the hyphen of a wrap whose
+/// two halves form a word in `compounds` — the hyphenated words the document
+/// draws with the hyphen mid-line, its own spelling of them.
+pub(crate) fn dehyphenate_line_breaks_with_words(
+    text: &str,
+    keep_hyphen: bool,
+    compounds: Option<&std::collections::HashSet<String>>,
+) -> String {
     // Pre-size: dehyphenation only removes bytes, never adds.
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0usize;
+    // A number set between the halves of a joined word, written on its own
+    // line after the line the word ends on.
+    let mut set_aside: Option<&str> = None;
     while i < bytes.len() {
         let c = bytes[i];
-        // Look for ASCII "<lowercase>-[ \t]*\n[ \t]*<lowercase>". Only ASCII
-        // matches trigger the rewrite, so non-ASCII bytes can flow through
-        // unchanged below. This keeps us UTF-8-safe without splitting
-        // multi-byte sequences.
-        if c == b'-' && i > 0 && bytes[i - 1].is_ascii_lowercase() {
+        if c == b'\n' {
+            if let Some(number) = set_aside.take() {
+                out.push('\n');
+                out.push_str(number);
+            }
+        }
+        // Look for "<letter>-[ \t]*\n[ \t]*<letter>", both letters of one
+        // script (see `wraps_one_word`). The hyphen and everything skipped after it are
+        // ASCII, so `j` stays on a character boundary; the letters either
+        // side are read as whole characters.
+        let before = out.chars().next_back();
+        if c == b'-' && before.is_some_and(crate::pipeline::converters::breaks_a_word) {
             let mut j = i + 1;
-            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'\r' {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'\n' {
-                j += 1;
-                while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                    j += 1;
+            let skip_ws = |j: &mut usize| {
+                while *j < bytes.len() && (bytes[*j] == b' ' || bytes[*j] == b'\t') {
+                    *j += 1;
                 }
-                if j < bytes.len() && bytes[j].is_ascii_lowercase() {
-                    // Skip the hyphen + intervening whitespace + newline.
+            };
+            let skip_eol = |j: &mut usize| -> bool {
+                if *j < bytes.len() && bytes[*j] == b'\r' {
+                    *j += 1;
+                }
+                if *j < bytes.len() && bytes[*j] == b'\n' {
+                    *j += 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            // A journal superscript glued to the hyphen (`formu-58,59\n`) is
+            // a citation list: integers separated by commas, starting and
+            // ending with a digit. Only that shape is skipped in the seam.
+            // A number that ends a clause carries the clause's punctuation
+            // (`gpt-4,` / `which`, `covid-19,`) and a lone number may be the
+            // text itself (`step-` / `2` / `below`, a compositor's line
+            // number): skipping those deleted drawn digits.
+            let skip_citation_list = |j: &mut usize| -> bool {
+                let start = *j;
+                let mut comma = false;
+                while *j < bytes.len()
+                    && (bytes[*j].is_ascii_digit() || bytes[*j] == b',' || bytes[*j] == b'.')
+                {
+                    if bytes[*j] == b',' {
+                        comma = true;
+                    }
+                    *j += 1;
+                }
+                let run = &bytes[start..*j];
+                // A quantity written in digit groups (`1,000,000`, `12,500`)
+                // has exactly three digits after every comma; it is text,
+                // not a list of note numbers.
+                let digit_groups = run
+                    .split(|&b| b == b',')
+                    .skip(1)
+                    .all(|group| group.len() == 3 && group.iter().all(u8::is_ascii_digit));
+                let citation = comma
+                    && !digit_groups
+                    && run.first().is_some_and(u8::is_ascii_digit)
+                    && run.last().is_some_and(u8::is_ascii_digit);
+                if !citation {
+                    *j = start;
+                }
+                citation
+            };
+            skip_ws(&mut j);
+            skip_citation_list(&mut j);
+            skip_ws(&mut j);
+            if skip_eol(&mut j) {
+                skip_ws(&mut j);
+                // A citation list can sit on its own line between the two
+                // halves (`formu-\n58,59\nlations`).
+                let after_cite = j;
+                if skip_citation_list(&mut j) {
+                    skip_ws(&mut j);
+                    if skip_eol(&mut j) {
+                        skip_ws(&mut j);
+                    } else {
+                        j = after_cite;
+                    }
+                }
+                // So can a lone number: a page number in a contents list, a
+                // line or note number set in the margin. It is no part of
+                // the word, whose halves are each a line of the paragraph:
+                // the number is kept, on its own line after the joined one.
+                // (A number in a compound, `step-2 below`, continues on the
+                // next words' line and is left as it is.)
+                let mut number: Option<&str> = None;
+                if j == after_cite {
+                    let start = j;
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    let end = j;
+                    skip_ws(&mut j);
+                    if end > start && skip_eol(&mut j) {
+                        skip_ws(&mut j);
+                        number = Some(&text[start..end]);
+                    } else {
+                        j = after_cite;
+                    }
+                }
+                let after = text[j..].chars().next();
+                if after.is_some_and(crate::pipeline::converters::continues_a_wrapped_word) {
+                    // Skip the hyphen, any in-seam citation, and the break.
+                    // Across a change of script the hyphen is a compound's
+                    // (`α-` / `synuclein`) and stays; see `wraps_one_word`.
+                    let attested = compounds.is_some_and(|words| {
+                        crate::pipeline::converters::compound_attested_at_wrap(
+                            &out,
+                            &text[j..],
+                            words,
+                        )
+                    });
+                    let one_word = before
+                        .zip(after)
+                        .is_some_and(|(b, a)| crate::pipeline::converters::wraps_one_word(b, a));
+                    // A URL's or a path's hyphens are its own: a wrap inside
+                    // an address keeps them (see `word_is_an_address`).
+                    let address = out
+                        .rsplit(char::is_whitespace)
+                        .next()
+                        .is_some_and(crate::pipeline::converters::word_is_an_address);
+                    if keep_hyphen || attested || address || !one_word {
+                        out.push('-');
+                    }
+                    if let Some(number) = number {
+                        set_aside = Some(number);
+                    }
                     i = j;
                     continue;
                 }
@@ -378,143 +552,13 @@ pub fn dehyphenate_line_breaks(text: &str) -> String {
             i += ch.len_utf8();
         }
     }
+    if let Some(number) = set_aside {
+        out.push('\n');
+        out.push_str(number);
+    }
     out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dehyphenate_rejoins_soft_hyphen_line_break() {
-        assert_eq!(dehyphenate_line_breaks("scruti-\nneer"), "scrutineer");
-        assert_eq!(dehyphenate_line_breaks("scruti-\r\nneer"), "scrutineer");
-        assert_eq!(dehyphenate_line_breaks("scruti-   \n   neer"), "scrutineer");
-    }
-
-    #[test]
-    fn dehyphenate_does_not_merge_proper_noun_fragment() {
-        // Uppercase start on next line: likely a new sentence / proper noun.
-        assert_eq!(dehyphenate_line_breaks("co-\nWorker"), "co-\nWorker");
-    }
-
-    #[test]
-    fn dehyphenate_requires_hyphen_and_lowercase_both_sides() {
-        assert_eq!(dehyphenate_line_breaks("no\nhyphen"), "no\nhyphen");
-        assert_eq!(dehyphenate_line_breaks("bullet-\n• point"), "bullet-\n• point");
-    }
-
-    #[test]
-    fn dehyphenate_preserves_intentional_hyphens() {
-        // No line break after hyphen → leave it alone.
-        assert_eq!(
-            dehyphenate_line_breaks("state-of-the-art solution"),
-            "state-of-the-art solution"
-        );
-    }
-
-    #[test]
-    fn test_normalize_whitespace_reduces_excessive_blanks() {
-        let input = "Line 1\n\n\n\n\n\n\n\nLine 2";
-        let output = normalize_whitespace(input);
-        assert_eq!(output, "Line 1\n\n\nLine 2");
-        assert!(!output.contains("\n\n\n\n")); // No 4+ consecutive newlines
-    }
-
-    #[test]
-    fn test_normalize_whitespace_preserves_single_and_double_blanks() {
-        let input = "A\nB\n\nC\n\n\nD";
-        let output = normalize_whitespace(input);
-        assert_eq!(output, "A\nB\n\nC\n\n\nD");
-    }
-
-    #[test]
-    fn test_normalize_whitespace_handles_no_blanks() {
-        let input = "Line 1\nLine 2\nLine 3";
-        let output = normalize_whitespace(input);
-        assert_eq!(output, input);
-    }
-
-    #[test]
-    fn test_remove_page_artifacts_page_numbers() {
-        let input = "Content\n\nPage 1\n\nMore content\n\nPage 2\n\nEnd";
-        let output = remove_page_artifacts(input);
-        assert!(output.contains("Content"));
-        assert!(output.contains("More content"));
-        assert!(output.contains("End"));
-        assert!(!output.contains("Page 1"));
-        assert!(!output.contains("Page 2"));
-    }
-
-    #[test]
-    fn test_remove_page_artifacts_dash_style() {
-        let input = "Content\n\n- 1 -\n\nMore content\n\n- 2 -\n\nEnd";
-        let output = remove_page_artifacts(input);
-        assert!(!output.contains("- 1 -"));
-        assert!(!output.contains("- 2 -"));
-    }
-
-    #[test]
-    fn test_remove_page_artifacts_bracket_style() {
-        let input = "Content\n\n[1]\n\nMore\n\n(2)\n\nEnd";
-        let output = remove_page_artifacts(input);
-        assert!(!output.contains("[1]"));
-        assert!(!output.contains("(2)"));
-    }
-
-    #[test]
-    fn test_remove_page_artifacts_standalone_numbers() {
-        let input = "Content\n\n1\n\nMore\n\n42\n\nEnd";
-        let output = remove_page_artifacts(input);
-        // Standalone numbers should be removed
-        assert!(!output.contains("\n1\n"));
-        assert!(!output.contains("\n42\n"));
-    }
-
-    #[test]
-    fn test_remove_page_artifacts_preserves_inline_numbers() {
-        let input = "There are 42 items in the list.";
-        let output = remove_page_artifacts(input);
-        // Inline numbers should be preserved
-        assert_eq!(output, input);
-    }
-
-    #[test]
-    fn test_remove_page_artifacts_separators() {
-        let input = "Section 1\n\n-----------\n\nSection 2\n\n===========\n\nEnd";
-        let output = remove_page_artifacts(input);
-        assert!(!output.contains("-----------"));
-        assert!(!output.contains("==========="));
-    }
-
-    #[test]
-    fn test_cleanup_markdown_full_pipeline() {
-        let input = "Content\n\n\n\n\n\nPage 1\n\n\n\n\n\nMore content\n\n-----------\n\n\n\n\nEnd";
-        let output = cleanup_markdown(input);
-
-        // Artifacts removed
-        assert!(!output.contains("Page 1"));
-        assert!(!output.contains("-----------"));
-
-        // Whitespace normalized (max 3 newlines = 2 blank lines)
-        assert!(!output.contains("\n\n\n\n"));
-
-        // Content preserved
-        assert!(output.contains("Content"));
-        assert!(output.contains("More content"));
-        assert!(output.contains("End"));
-    }
-
-    #[test]
-    fn test_cleanup_markdown_empty_string() {
-        let output = cleanup_markdown("");
-        assert_eq!(output, "");
-    }
-
-    #[test]
-    fn test_cleanup_markdown_no_changes_needed() {
-        let input = "Line 1\n\nLine 2\n\nLine 3";
-        let output = cleanup_markdown(input);
-        assert_eq!(output, input);
-    }
-}
+#[path = "_tests/whitespace__tests.rs"]
+mod tests;

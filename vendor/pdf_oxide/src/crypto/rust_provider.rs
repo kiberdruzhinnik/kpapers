@@ -46,22 +46,23 @@ impl CryptoProvider for RustCryptoProvider {
     }
 
     fn is_legacy_allowed(&self) -> bool {
-        cfg!(feature = "legacy-crypto")
+        cfg!(legacy_crypto)
     }
 
     fn hasher(&self, algo: HashAlgorithm) -> Result<Box<dyn Hasher>> {
         Ok(match algo {
             HashAlgorithm::Md5 => {
-                #[cfg(feature = "legacy-crypto")]
+                #[cfg(legacy_crypto)]
                 {
                     Box::new(Md5Hasher::new())
                 }
-                #[cfg(not(feature = "legacy-crypto"))]
+                #[cfg(not(legacy_crypto))]
                 {
                     return Err(Error::AlgorithmNotPermitted {
                         kind: crate::crypto::error::AlgorithmKind::Hash,
                         name: "MD5",
-                        reason: "legacy-crypto feature disabled at compile time",
+                        reason:
+                            "legacy algorithms not compiled in (`legacy-crypto` off or `fips` on)",
                     });
                 }
             },
@@ -111,16 +112,16 @@ impl CryptoProvider for RustCryptoProvider {
 // crypto module.
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 struct Md5Hasher(md5::Md5);
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 impl Md5Hasher {
     fn new() -> Self {
         use md5::Digest;
         Self(md5::Md5::new())
     }
 }
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 impl Hasher for Md5Hasher {
     fn update(&mut self, data: &[u8]) {
         use md5::Digest;
@@ -255,17 +256,17 @@ impl SymmetricCipher for RustSymmetric {
         }
     }
 
-    #[cfg_attr(not(feature = "legacy-crypto"), allow(unused_variables))]
+    #[cfg_attr(not(legacy_crypto), allow(unused_variables))]
     fn rc4(&self, key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        #[cfg(not(feature = "legacy-crypto"))]
+        #[cfg(not(legacy_crypto))]
         {
             Err(Error::AlgorithmNotPermitted {
                 kind: crate::crypto::error::AlgorithmKind::SymmetricCipher,
                 name: "RC4",
-                reason: "legacy-crypto feature disabled at compile time",
+                reason: "legacy algorithms not compiled in (`legacy-crypto` off or `fips` on)",
             })
         }
-        #[cfg(feature = "legacy-crypto")]
+        #[cfg(legacy_crypto)]
         {
             if key.is_empty() || key.len() > 256 {
                 return Err(Error::InvalidInput("RC4 key must be 1..=256 bytes"));
@@ -385,7 +386,7 @@ impl SignatureVerifier for RustVerifier {
     ) -> Result<()> {
         use crate::signatures::crypto::digest_info_prefix;
         use rsa::pkcs1v15::Pkcs1v15Sign;
-        use rsa::RsaPublicKey as RcRsa;
+        use rsa::PublicKey as RcRsa;
 
         let (oid, digest) = match hash {
             HashAlgorithm::Sha1 => {
@@ -434,7 +435,7 @@ impl SignatureVerifier for RustVerifier {
     ) -> Result<()> {
         use rsa::pss::{Signature as PssSignature, VerifyingKey};
         use rsa::signature::Verifier;
-        use rsa::RsaPublicKey as RcRsa;
+        use rsa::PublicKey as RcRsa;
 
         let n = rsa::BoxedUint::from_be_slice_vartime(pubkey.modulus_be);
         let e = rsa::BoxedUint::from_be_slice_vartime(pubkey.exponent_be);
@@ -498,6 +499,49 @@ impl SignatureVerifier for RustVerifier {
             },
         }
     }
+
+    fn verify_ecdsa_with_hash(
+        &self,
+        curve: EcCurve,
+        hash: HashAlgorithm,
+        pubkey_sec1: &[u8],
+        message: &[u8],
+        signature_der: &[u8],
+    ) -> Result<()> {
+        use sha2::Digest;
+        // The digest is taken here, with the hash the signature names, and
+        // checked as a prehash: the key's curve does not fix the hash.
+        let digest: Vec<u8> = match hash {
+            HashAlgorithm::Sha256 => sha2::Sha256::digest(message).to_vec(),
+            HashAlgorithm::Sha384 => sha2::Sha384::digest(message).to_vec(),
+            HashAlgorithm::Sha512 => sha2::Sha512::digest(message).to_vec(),
+            _ => {
+                return Err(Error::Backend(
+                    "ECDSA verification supports SHA-256, SHA-384 and SHA-512",
+                ))
+            },
+        };
+        match curve {
+            EcCurve::P256 => {
+                use p256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
+                let vk = VerifyingKey::from_sec1_bytes(pubkey_sec1)
+                    .map_err(|_| Error::InvalidInput("invalid SEC1 P-256 public key"))?;
+                let sig = Signature::from_der(signature_der)
+                    .map_err(|_| Error::InvalidInput("malformed P-256 ECDSA signature DER"))?;
+                vk.verify_prehash(&digest, &sig)
+                    .map_err(|_| Error::Verification("P-256 ECDSA signature did not verify"))
+            },
+            EcCurve::P384 => {
+                use p384::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
+                let vk = VerifyingKey::from_sec1_bytes(pubkey_sec1)
+                    .map_err(|_| Error::InvalidInput("invalid SEC1 P-384 public key"))?;
+                let sig = Signature::from_der(signature_der)
+                    .map_err(|_| Error::InvalidInput("malformed P-384 ECDSA signature DER"))?;
+                vk.verify_prehash(&digest, &sig)
+                    .map_err(|_| Error::Verification("P-384 ECDSA signature did not verify"))
+            },
+        }
+    }
 }
 
 #[cfg(not(feature = "signatures"))]
@@ -546,7 +590,7 @@ mod signing {
     use super::*;
     use rsa::pkcs1v15::Pkcs1v15Sign;
     use rsa::pkcs8::DecodePrivateKey;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey as RsaPrivateKey;
 
     pub(super) fn build_signer(key: &SigningKeyMaterial<'_>) -> Result<Box<dyn Signer>> {
         let (priv_key, algo, scheme) = match key {
@@ -618,185 +662,5 @@ mod signing {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn provider() -> RustCryptoProvider {
-        RustCryptoProvider::new()
-    }
-
-    #[test]
-    fn name_and_legacy_policy() {
-        let p = provider();
-        assert_eq!(p.name(), "rust-crypto");
-        #[cfg(feature = "legacy-crypto")]
-        assert!(p.is_legacy_allowed());
-        #[cfg(not(feature = "legacy-crypto"))]
-        assert!(!p.is_legacy_allowed());
-    }
-
-    // --- Hash vectors (RFCs / NIST FIPS 180-4) ---
-
-    use hex_literal::hex;
-
-    #[cfg(feature = "legacy-crypto")]
-    #[test]
-    fn md5_empty() {
-        let p = provider();
-        let mut h = p.hasher(HashAlgorithm::Md5).unwrap();
-        h.update(b"");
-        assert_eq!(h.finalize(), hex!("d41d8cd98f00b204e9800998ecf8427e"));
-    }
-
-    #[cfg(feature = "legacy-crypto")]
-    #[test]
-    fn md5_abc() {
-        let p = provider();
-        let mut h = p.hasher(HashAlgorithm::Md5).unwrap();
-        h.update(b"abc");
-        assert_eq!(h.finalize(), hex!("900150983cd24fb0d6963f7d28e17f72"));
-    }
-
-    #[test]
-    fn sha256_abc() {
-        let p = provider();
-        let mut h = p.hasher(HashAlgorithm::Sha256).unwrap();
-        h.update(b"abc");
-        assert_eq!(
-            h.finalize(),
-            hex!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        );
-    }
-
-    #[test]
-    fn sha384_abc() {
-        let p = provider();
-        let mut h = p.hasher(HashAlgorithm::Sha384).unwrap();
-        h.update(b"abc");
-        assert_eq!(
-            h.finalize(),
-            hex!(
-                "cb00753f45a35e8bb5a03d699ac65007"
-                "272c32ab0eded1631a8b605a43ff5bed"
-                "8086072ba1e7cc2358baeca134c825a7"
-            )
-        );
-    }
-
-    #[test]
-    fn sha512_abc() {
-        let p = provider();
-        let mut h = p.hasher(HashAlgorithm::Sha512).unwrap();
-        h.update(b"abc");
-        assert_eq!(
-            h.finalize(),
-            hex!(
-                "ddaf35a193617abacc417349ae204131"
-                "12e6fa4e89a97ea20a9eeee64b55d39a"
-                "2192992a274fc1a836ba3c23a3feebbd"
-                "454d4423643ce80e2a9ac94fa54ca49f"
-            )
-        );
-    }
-
-    #[cfg(feature = "signatures")]
-    #[test]
-    fn sha1_abc() {
-        let p = provider();
-        let mut h = p.hasher(HashAlgorithm::Sha1).unwrap();
-        h.update(b"abc");
-        assert_eq!(h.finalize(), hex!("a9993e364706816aba3e25717850c26c9cd0d89d"));
-    }
-
-    // --- AES round-trip (NIST CAVP would need fixed inputs — round-trip
-    // is sufficient to prove the provider plumbs both directions correctly;
-    // byte-equal tests against the existing aes::aes128_encrypt come in
-    // Phase 3 once that module routes through the trait).
-
-    #[test]
-    fn aes128_cbc_pkcs7_round_trip() {
-        let p = provider();
-        let key = [0x42u8; 16];
-        let iv = [0x13u8; 16];
-        let plaintext = b"PDF Standard Security Handler V=4 stream content.";
-        let ct = p
-            .symmetric()
-            .aes_cbc_encrypt(AesKeySize::Aes128, &key, &iv, plaintext, Padding::Pkcs7)
-            .unwrap();
-        let pt = p
-            .symmetric()
-            .aes_cbc_decrypt(AesKeySize::Aes128, &key, &iv, &ct, Padding::Pkcs7)
-            .unwrap();
-        assert_eq!(pt, plaintext);
-    }
-
-    #[test]
-    fn aes256_cbc_no_pad_round_trip() {
-        let p = provider();
-        let key = [0x07u8; 32];
-        let iv = [0u8; 16]; // matches V=5 key-wrap zero IV
-        let plaintext = [0xa5u8; 32]; // exactly 2 blocks (UE/OE shape)
-        let ct = p
-            .symmetric()
-            .aes_cbc_encrypt(AesKeySize::Aes256, &key, &iv, &plaintext, Padding::None)
-            .unwrap();
-        let pt = p
-            .symmetric()
-            .aes_cbc_decrypt(AesKeySize::Aes256, &key, &iv, &ct, Padding::None)
-            .unwrap();
-        assert_eq!(pt, plaintext);
-    }
-
-    #[test]
-    fn aes_cbc_no_pad_rejects_unaligned_input() {
-        let p = provider();
-        let key = [0u8; 16];
-        let iv = [0u8; 16];
-        let result = p.symmetric().aes_cbc_encrypt(
-            AesKeySize::Aes128,
-            &key,
-            &iv,
-            b"15 bytes only..",
-            Padding::None,
-        );
-        assert!(matches!(result, Err(Error::InvalidInput(_))));
-    }
-
-    #[test]
-    fn aes_rejects_wrong_key_length() {
-        let p = provider();
-        let result = p.symmetric().aes_cbc_encrypt(
-            AesKeySize::Aes128,
-            &[0u8; 8], // too short
-            &[0u8; 16],
-            b"data1234data1234",
-            Padding::None,
-        );
-        assert!(matches!(result, Err(Error::InvalidInput(_))));
-    }
-
-    // --- RC4 round-trip (PDF R≤4 path).
-
-    #[cfg(feature = "legacy-crypto")]
-    #[test]
-    fn rc4_round_trip() {
-        let p = provider();
-        let key = b"PDF-encrypt-key";
-        let plaintext = b"Sensitive PDF content stream.";
-        let ct = p.symmetric().rc4(key, plaintext).unwrap();
-        let pt = p.symmetric().rc4(key, &ct).unwrap();
-        assert_eq!(pt, plaintext);
-    }
-
-    // --- Random bytes — non-zero output, non-determinism.
-
-    #[test]
-    fn random_bytes_are_non_constant() {
-        let p = provider();
-        let mut a = [0u8; 32];
-        let mut b = [0u8; 32];
-        p.random_bytes(&mut a).unwrap();
-        p.random_bytes(&mut b).unwrap();
-        assert_ne!(a, b, "random_bytes must not return constant data");
-    }
-}
+#[path = "_tests/rust_provider__tests.rs"]
+mod tests;

@@ -4,6 +4,7 @@
 .podman-data/
 backups/
 /target/
+/vendor/pdf_oxide/Cargo.lock
 
 .env.ui-e2e
 .tmp/

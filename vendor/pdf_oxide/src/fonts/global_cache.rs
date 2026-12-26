@@ -37,6 +37,142 @@ use std::sync::{Arc, OnceLock, RwLock};
 /// 5-15 fonts, so this handles ~70-200 unique documents before eviction).
 const DEFAULT_MAX_ENTRIES: usize = 1024;
 
+/// Default budget for the bytes the cache retains, 256 MiB.
+///
+/// Every cached font keeps its embedded program alive, and a CJK program
+/// runs to tens of megabytes, so an entry count alone is size-blind: a
+/// process that had met heavy documents held their fonts for the rest of
+/// its life and reached 4.15 GB resident after 250 documents while no single
+/// document peaked above 51 MB. The budget is the bound the
+/// cache was always meant to be; the entry count stays as a second one.
+const DEFAULT_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+/// The SHA-256 digest of a font's resolved object graph: its full identity.
+///
+/// A 64-bit cache key alone cannot tell two fonts apart once their keys
+/// collide, and with a public, unkeyed hash a collision can be produced on
+/// purpose. The digest is stored with each cached font and must match on a
+/// hit, so a cached font is only ever served for a font with the same content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FontDigest(pub(crate) [u8; 32]);
+
+impl FontDigest {
+    /// The 64-bit cache key: the digest's first eight bytes, big-endian.
+    pub(crate) fn key(&self) -> u64 {
+        let mut head = [0u8; 8];
+        head.copy_from_slice(&self.0[..8]);
+        u64::from_be_bytes(head)
+    }
+}
+
+/// A SHA-256 accumulator that produces a [`FontDigest`].
+///
+/// The font identity walk feeds it explicit bytes through [`Self::update`]
+/// and [`Self::update_len_prefixed`]. It also implements
+/// [`std::hash::Hasher`]; every integer write is overridden to feed fixed
+/// little-endian bytes (`usize`/`isize` as 64-bit), so a digest never
+/// depends on the platform's endianness or pointer width. A `str` written
+/// through `Hash` goes through the standard library's unstable `write_str`
+/// default; feed strings with [`Self::update_len_prefixed`] instead.
+#[derive(Default)]
+pub(crate) struct FontDigestHasher(sha2::Sha256);
+
+impl FontDigestHasher {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed `bytes` as they are.
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        use sha2::Digest;
+        self.0.update(bytes);
+    }
+
+    /// Feed `bytes` behind their length as a little-endian `u64`, so two
+    /// adjacent fields can never run together.
+    pub(crate) fn update_len_prefixed(&mut self, bytes: &[u8]) {
+        self.update(&(bytes.len() as u64).to_le_bytes());
+        self.update(bytes);
+    }
+
+    /// The digest of everything written so far.
+    pub(crate) fn digest(self) -> FontDigest {
+        use sha2::Digest;
+        let out = self.0.finalize();
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&out[..]);
+        FontDigest(bytes)
+    }
+}
+
+impl std::hash::Hasher for FontDigestHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        use sha2::Digest;
+        self.0.update(bytes);
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.update(&[i]);
+    }
+
+    fn write_u16(&mut self, i: u16) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_u128(&mut self, i: u128) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_i8(&mut self, i: i8) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_i16(&mut self, i: i16) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_i64(&mut self, i: i64) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_i128(&mut self, i: i128) {
+        self.update(&i.to_le_bytes());
+    }
+
+    fn write_isize(&mut self, i: isize) {
+        self.write_i64(i as i64);
+    }
+
+    fn finish(&self) -> u64 {
+        FontDigestHasher(self.0.clone()).digest().key()
+    }
+}
+
+/// A cached font and the digest it was stored under, if any.
+struct CachedFont {
+    /// `None` for an entry stored through the public, key-only
+    /// [`global_font_cache_insert`]; such an entry never satisfies a
+    /// digest-checked lookup.
+    digest: Option<FontDigest>,
+    font: Arc<FontInfo>,
+}
+
 /// A bounded font cache with FIFO eviction.
 ///
 /// Lookups are read-only (`&self`) so the cache can live behind an `RwLock`
@@ -45,36 +181,70 @@ const DEFAULT_MAX_ENTRIES: usize = 1024;
 /// rather than LRU; the cache is correctness-neutral (a miss just re-parses the
 /// same font to the same result), so the policy only affects memory/perf.
 struct FifoFontCache {
-    entries: HashMap<u64, Arc<FontInfo>>,
+    entries: HashMap<u64, CachedFont>,
     /// Keys in insertion order, for FIFO eviction.
     order: VecDeque<u64>,
     max_entries: usize,
+    /// Bytes the cached fonts retain, by [`FontInfo::retained_bytes`].
+    bytes: usize,
+    max_bytes: usize,
 }
 
 impl FifoFontCache {
-    fn new(max_entries: usize) -> Self {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: HashMap::with_capacity(max_entries / 2),
+            entries: HashMap::with_capacity(max_entries.min(512)),
             order: VecDeque::new(),
             max_entries,
+            bytes: 0,
+            max_bytes,
         }
     }
 
     fn get(&self, key: u64) -> Option<Arc<FontInfo>> {
-        self.entries.get(&key).map(Arc::clone)
+        self.entries.get(&key).map(|e| Arc::clone(&e.font))
+    }
+
+    /// The font under `key` only when it was stored with `digest`; an entry
+    /// under the same key with another digest (or none) is a miss.
+    fn get_checked(&self, key: u64, digest: &FontDigest) -> Option<Arc<FontInfo>> {
+        self.entries
+            .get(&key)
+            .filter(|e| e.digest.as_ref() == Some(digest))
+            .map(|e| Arc::clone(&e.font))
     }
 
     fn insert(&mut self, key: u64, font: Arc<FontInfo>) {
+        self.insert_entry(key, None, font);
+    }
+
+    fn insert_checked(&mut self, key: u64, digest: FontDigest, font: Arc<FontInfo>) {
+        self.insert_entry(key, Some(digest), font);
+    }
+
+    fn insert_entry(&mut self, key: u64, digest: Option<FontDigest>, font: Arc<FontInfo>) {
         // A present key is replaced in place, keeping its FIFO position; a new
-        // key gets an `order` entry and may evict the oldest if over capacity.
-        if self.entries.insert(key, font).is_some() {
+        // key gets an `order` entry and may evict the oldest while either
+        // bound is exceeded.
+        let size = font.retained_bytes();
+        if let Some(previous) = self.entries.insert(key, CachedFont { digest, font }) {
+            self.bytes = self.bytes - previous.font.retained_bytes() + size;
+            self.evict_to_bounds();
             return;
         }
+        self.bytes += size;
         self.order.push_back(key);
-        while self.entries.len() > self.max_entries {
+        self.evict_to_bounds();
+    }
+
+    /// Drop the oldest entries until both the entry and the byte bound hold.
+    fn evict_to_bounds(&mut self) {
+        while self.entries.len() > self.max_entries || self.bytes > self.max_bytes {
             match self.order.pop_front() {
                 Some(old) => {
-                    self.entries.remove(&old);
+                    if let Some(entry) = self.entries.remove(&old) {
+                        self.bytes = self.bytes.saturating_sub(entry.font.retained_bytes());
+                    }
                 },
                 None => break,
             }
@@ -92,18 +262,17 @@ impl FifoFontCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.bytes = 0;
     }
 
     fn set_capacity(&mut self, new_max: usize) {
         self.max_entries = new_max;
-        while self.entries.len() > self.max_entries {
-            match self.order.pop_front() {
-                Some(old) => {
-                    self.entries.remove(&old);
-                },
-                None => break,
-            }
-        }
+        self.evict_to_bounds();
+    }
+
+    fn set_byte_budget(&mut self, new_max: usize) {
+        self.max_bytes = new_max;
+        self.evict_to_bounds();
     }
 }
 
@@ -112,30 +281,58 @@ static GLOBAL_FONT_CACHE: OnceLock<RwLock<FifoFontCache>> = OnceLock::new();
 
 /// Get or initialize the global font cache.
 fn cache() -> &'static RwLock<FifoFontCache> {
-    GLOBAL_FONT_CACHE.get_or_init(|| RwLock::new(FifoFontCache::new(DEFAULT_MAX_ENTRIES)))
+    GLOBAL_FONT_CACHE
+        .get_or_init(|| RwLock::new(FifoFontCache::new(DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BYTES)))
 }
 
-/// Look up a font in the global cross-document cache.
+/// Look up a font in the global cross-document cache by a bare 64-bit key.
 ///
-/// Returns `Some(Arc<FontInfo>)` if a font with the given identity hash was
-/// previously cached (from any document), or `None` on cache miss.
-///
-/// This is called from `PdfDocument::load_fonts()` before attempting to parse
-/// a font from its dictionary.
+/// Returns the entry stored under `identity_hash`, whatever font it is: the
+/// key is not checked against the font's content. Document loading does not
+/// use this function; it looks fonts up by their full SHA-256 identity, and
+/// an entry stored through [`global_font_cache_insert`] is never served to it.
+#[deprecated(
+    since = "0.3.80",
+    note = "unchecked 64-bit key; document loading looks fonts up by their full SHA-256 \
+            identity and never reads entries stored through `global_font_cache_insert`"
+)]
 pub fn global_font_cache_get(identity_hash: u64) -> Option<Arc<FontInfo>> {
     // Concurrent read lock; on poison (another thread panicked) skip the cache
     // rather than propagating the panic — font loading should still work.
     cache().read().ok()?.get(identity_hash)
 }
 
-/// Insert a parsed font into the global cross-document cache.
+/// Insert a font into the global cross-document cache under a bare 64-bit
+/// key, replacing any entry under that key.
 ///
-/// Called after successfully parsing a `FontInfo` from a font dictionary.
-/// The font is keyed by its identity hash so that structurally identical fonts
-/// in other documents will get a cache hit.
+/// The entry carries no content digest, so document loading — which looks
+/// fonts up by their full SHA-256 identity — never serves it; only
+/// [`global_font_cache_get`] reads it back. It does count toward the cache's
+/// entry and byte bounds.
+#[deprecated(
+    since = "0.3.80",
+    note = "unchecked 64-bit key; document loading never serves an entry stored here, \
+            it caches fonts by their full SHA-256 identity itself"
+)]
 pub fn global_font_cache_insert(identity_hash: u64, font: Arc<FontInfo>) {
     if let Ok(mut guard) = cache().write() {
         guard.insert(identity_hash, font);
+    }
+}
+
+/// Look up a font whose full identity is `digest`: a hit requires the entry
+/// under `digest.key()` to have been stored with the same digest, so two
+/// different fonts whose 64-bit keys collide never share an entry.
+pub(crate) fn global_font_cache_get_checked(digest: &FontDigest) -> Option<Arc<FontInfo>> {
+    cache().read().ok()?.get_checked(digest.key(), digest)
+}
+
+/// Insert a parsed font under `digest.key()`, recording `digest` so that only
+/// a lookup for the same font content can hit it. A previous entry under the
+/// same key is replaced.
+pub(crate) fn global_font_cache_insert_checked(digest: FontDigest, font: Arc<FontInfo>) {
+    if let Ok(mut guard) = cache().write() {
+        guard.insert_checked(digest.key(), digest, font);
     }
 }
 
@@ -198,183 +395,40 @@ pub fn set_global_font_cache_capacity(max_entries: usize) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fonts::font_dict::Encoding;
-    use std::collections::HashMap;
+/// The bytes the global font cache currently retains, and its byte budget.
+///
+/// The size counts each font's embedded program and its larger tables
+/// ([`FontInfo::retained_bytes`]); it is an estimate of heap use, not a
+/// measurement. The budget defaults to 256 MiB.
+pub fn global_font_cache_byte_stats() -> (usize, usize) {
+    cache()
+        .read()
+        .map(|guard| (guard.bytes, guard.max_bytes))
+        .unwrap_or((0, 0))
+}
 
-    /// Create a minimal FontInfo for testing.
-    fn make_test_font(name: &str) -> FontInfo {
-        FontInfo {
-            base_font: name.to_string(),
-            subtype: "Type1".to_string(),
-            encoding: Encoding::Standard("WinAnsiEncoding".to_string()),
-            to_unicode: None,
-            font_weight: None,
-            flags: None,
-            stem_v: None,
-            ascent: 0.95,
-            descent: -0.35,
-            embedded_font_data: None,
-            truetype_cmap: std::sync::OnceLock::new(),
-            embedded_glyph_names: std::sync::OnceLock::new(),
-            is_truetype_font: false,
-            cid_to_gid_map: None,
-            cid_system_info: None,
-            cid_font_type: None,
-            widths: None,
-            first_char: None,
-            last_char: None,
-            font_matrix_a: 0.001,
-            default_width: 600.0,
-            cid_widths: None,
-            cid_default_width: 1000.0,
-            has_explicit_dw: false,
-            cff_gid_map: None,
-            cff_cid_to_gid: None,
-            multi_char_map: HashMap::new(),
-            byte_to_char_table: std::sync::OnceLock::new(),
-            type0_unicode_memo: std::sync::Arc::new(std::sync::Mutex::new(
-                std::collections::HashMap::new(),
-            )),
-            byte_to_width_table: std::sync::OnceLock::new(),
-            weight_memo: std::sync::OnceLock::new(),
-            italic_memo: std::sync::OnceLock::new(),
-            std14_memo: std::sync::OnceLock::new(),
-            diff_glyph_names: std::collections::HashMap::new(),
-            wmode: 0,
-            cid_vertical_metrics: None,
-            cid_default_vertical_metrics: crate::fonts::VerticalMetrics::SPEC_DEFAULT,
-            cjk_substitution: None,
-        }
-    }
-
-    // ---- Unit tests for FifoFontCache (no global state, safe for parallel execution) ----
-
-    #[test]
-    fn test_fifo_cache_insert_and_get() {
-        let mut cache = FifoFontCache::new(16);
-        let font = Arc::new(make_test_font("Helvetica"));
-
-        assert!(cache.get(100).is_none());
-
-        cache.insert(100, Arc::clone(&font));
-        let cached = cache.get(100);
-        assert!(cached.is_some());
-        assert_eq!(cached.unwrap().base_font, "Helvetica");
-    }
-
-    #[test]
-    fn test_fifo_cache_eviction() {
-        let mut cache = FifoFontCache::new(3);
-
-        cache.insert(10, Arc::new(make_test_font("F1")));
-        cache.insert(20, Arc::new(make_test_font("F2")));
-        cache.insert(30, Arc::new(make_test_font("F3")));
-
-        // Reads do not affect eviction order (FIFO, not LRU).
-        cache.get(10);
-
-        // Insert F4 — evicts F1 (first in).
-        cache.insert(40, Arc::new(make_test_font("F4")));
-
-        assert!(cache.get(10).is_none(), "F1 (oldest) should have been evicted");
-        assert!(cache.get(20).is_some(), "F2 should still be cached");
-        assert!(cache.get(30).is_some(), "F3 should still be cached");
-        assert!(cache.get(40).is_some(), "F4 should be cached");
-    }
-
-    #[test]
-    fn test_fifo_cache_clear() {
-        let mut cache = FifoFontCache::new(16);
-        cache.insert(1, Arc::new(make_test_font("A")));
-        cache.insert(2, Arc::new(make_test_font("B")));
-        assert_eq!(cache.len(), 2);
-
-        cache.clear();
-        assert_eq!(cache.len(), 0);
-        assert!(cache.get(1).is_none());
-    }
-
-    #[test]
-    fn test_fifo_cache_set_capacity() {
-        let mut cache = FifoFontCache::new(16);
-
-        for i in 0..5 {
-            cache.insert(i, Arc::new(make_test_font(&format!("Font{}", i))));
-        }
-        assert_eq!(cache.len(), 5);
-
-        // Shrink to 2 — evicts the 3 oldest entries (0,1,2); 3,4 survive.
-        cache.set_capacity(2);
-        assert_eq!(cache.len(), 2);
-        assert_eq!(cache.capacity(), 2);
-        assert!(cache.get(3).is_some());
-        assert!(cache.get(4).is_some());
-    }
-
-    #[test]
-    fn test_fifo_cache_duplicate_key_update() {
-        let mut cache = FifoFontCache::new(16);
-
-        cache.insert(50, Arc::new(make_test_font("OldFont")));
-        assert_eq!(cache.get(50).unwrap().base_font, "OldFont");
-
-        cache.insert(50, Arc::new(make_test_font("NewFont")));
-        assert_eq!(cache.get(50).unwrap().base_font, "NewFont");
-        assert_eq!(cache.len(), 1, "Duplicate key should not increase size");
-    }
-
-    #[test]
-    fn test_fifo_cache_eviction_order_is_insertion_order() {
-        let mut cache = FifoFontCache::new(3);
-        cache.insert(1, Arc::new(make_test_font("A")));
-        cache.insert(2, Arc::new(make_test_font("B")));
-        cache.insert(3, Arc::new(make_test_font("C")));
-
-        // Reads don't change order; inserting evicts the first-inserted key.
-        cache.get(1);
-        cache.get(3);
-        cache.insert(4, Arc::new(make_test_font("D")));
-        assert!(cache.get(1).is_none(), "Key 1 (first in) should be evicted");
-        assert!(cache.get(2).is_some());
-        assert!(cache.get(3).is_some());
-        assert!(cache.get(4).is_some());
-    }
-
-    // ---- Integration test for global API (single test to avoid parallel interference) ----
-
-    #[test]
-    fn test_global_api_insert_get_clear_stats() {
-        // Use very high unique keys to avoid collisions with other tests
-        let key_base = 9_000_000u64;
-
-        // Insert
-        let font = Arc::new(make_test_font("GlobalTestFont"));
-        global_font_cache_insert(key_base, Arc::clone(&font));
-
-        // Get (hit)
-        let cached = global_font_cache_get(key_base);
-        assert!(cached.is_some());
-        assert_eq!(cached.unwrap().base_font, "GlobalTestFont");
-
-        // Get (miss)
-        assert!(global_font_cache_get(key_base + 999).is_none());
-
-        // Stats: size should be at least 1
-        let (size, cap) = global_font_cache_stats();
-        assert!(size >= 1);
-        assert!(cap > 0);
-
-        // Clear and verify
-        clear_global_font_cache();
-        assert!(global_font_cache_get(key_base).is_none());
-
-        let (size_after, _) = global_font_cache_stats();
-        assert_eq!(size_after, 0);
-
-        // Restore capacity in case another test changed it
-        set_global_font_cache_capacity(DEFAULT_MAX_ENTRIES);
+/// Set the byte budget of the global font cache.
+///
+/// The oldest fonts are evicted at once until the retained size fits. A
+/// long-lived service that meets heavy CJK documents wants this bound, not
+/// the entry count: a thousand fonts of a few kilobytes and a thousand of
+/// twenty megabytes are the same number of entries. Setting
+/// it to 0 disables caching.
+///
+/// # Example
+///
+/// ```no_run
+/// use pdf_oxide::fonts::global_cache::set_global_font_cache_byte_budget;
+///
+/// // A worker with 2 GB to spend keeps fonts to 64 MiB of it.
+/// set_global_font_cache_byte_budget(64 * 1024 * 1024);
+/// ```
+pub fn set_global_font_cache_byte_budget(max_bytes: usize) {
+    if let Ok(mut guard) = cache().write() {
+        guard.set_byte_budget(max_bytes);
     }
 }
+
+#[cfg(test)]
+#[path = "_tests/global_cache__tests.rs"]
+mod tests;

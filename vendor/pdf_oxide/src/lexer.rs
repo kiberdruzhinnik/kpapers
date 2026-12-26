@@ -16,15 +16,28 @@
 //!
 //! Whitespace (space, \t, \r, \n, \0, \f) and comments (% to EOL) are skipped.
 
+// Values read from the file enter here: a cast that truncates, wraps or drops
+// a sign turns an out-of-range value into a plausible wrong one.
+#![deny(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 use nom::{
     branch::alt,
     bytes::complete::{tag, take_till, take_while},
-    character::complete::{char, digit1, one_of},
-    combinator::{map, opt, value},
+    character::complete::char,
+    combinator::{map, value},
     multi::many0,
-    sequence::{delimited, preceded},
+    sequence::preceded,
     IResult, Parser,
 };
+
+/// Work counters for the tests: how many sub-parsers a token went through
+/// and how many `String`s were built to read a number.
+#[cfg(test)]
+#[path = "_tests/lexer__probe.rs"]
+pub(crate) mod probe;
 
 /// Token types recognized by the PDF lexer.
 ///
@@ -87,6 +100,13 @@ pub enum Token<'a> {
     R,
 }
 
+/// Whether `b` is a PDF white-space character (ISO 32000-1:2008 §7.2.2,
+/// Table 1): NUL, TAB, LF, FF, CR or SPACE. Unlike `u8::is_ascii_whitespace`
+/// it includes NUL.
+pub(crate) fn is_pdf_whitespace(b: u8) -> bool {
+    matches!(b, 0x00 | b'\t' | b'\n' | 0x0C | b'\r' | b' ')
+}
+
 /// Parse whitespace characters (PDF Ref 1.7, Table 3.1).
 ///
 /// PDF whitespace: space (0x20), tab (0x09), CR (0x0D), LF (0x0A),
@@ -94,8 +114,7 @@ pub enum Token<'a> {
 ///
 /// Returns an error if no whitespace is found (requires at least one whitespace char).
 fn whitespace(input: &[u8]) -> IResult<&[u8], ()> {
-    let (remaining, ws) =
-        take_while(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0C)).parse(input)?;
+    let (remaining, ws) = take_while(is_pdf_whitespace).parse(input)?;
 
     // Require at least one whitespace character
     if ws.is_empty() {
@@ -116,12 +135,11 @@ fn comment(input: &[u8]) -> IResult<&[u8], ()> {
 ///
 /// This is used before parsing each token to handle arbitrary
 /// amounts of whitespace and comments between tokens.
-fn skip_ws(input: &[u8]) -> IResult<&[u8], &[u8]> {
+#[inline]
+pub(crate) fn skip_ws(input: &[u8]) -> IResult<&[u8], &[u8]> {
     let mut remaining = input;
 
     loop {
-        let before = remaining;
-
         // Try to consume whitespace
         if let Ok((rest, _)) = whitespace(remaining) {
             remaining = rest;
@@ -134,10 +152,10 @@ fn skip_ws(input: &[u8]) -> IResult<&[u8], &[u8]> {
             continue;
         }
 
-        // No more whitespace or comments
-        if remaining == before {
-            break;
-        }
+        // No more whitespace or comments. (Comparing `remaining` with where
+        // the pass began compared the whole unconsumed input byte by byte,
+        // once per token.)
+        break;
     }
 
     Ok((remaining, input))
@@ -151,77 +169,111 @@ fn skip_ws(input: &[u8]) -> IResult<&[u8], &[u8]> {
 ///
 /// Note: PDF allows leading +/- signs and numbers starting with decimal point.
 fn parse_number(input: &[u8]) -> IResult<&[u8], Token<'_>> {
-    // Parse optional sign
-    let (input, sign) = opt(one_of("+-")).parse(input)?;
+    #[cfg(test)]
+    probe::attempt();
+    // The number is read from its bytes: an optional sign, digits, and an
+    // optional point with digits after it (the shape the spec gives, with the
+    // tolerant forms `.5`, `5.` and a bare sign).
+    let sign_len = usize::from(matches!(input.first(), Some(b'+' | b'-')));
+    let negative = input.first() == Some(&b'-');
+    let digits_from = |at: usize| {
+        input[at..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let int_len = digits_from(sign_len);
+    let int_part = &input[sign_len..sign_len + int_len];
+    let point = sign_len + int_len;
+    let has_point = input.get(point) == Some(&b'.');
+    let frac_len = if has_point { digits_from(point + 1) } else { 0 };
+    let frac_part = if has_point {
+        &input[point + 1..point + 1 + frac_len]
+    } else {
+        &input[..0]
+    };
+    let rest = &input[point + usize::from(has_point) + frac_len..];
 
-    // Parse digits before decimal point (optional if starts with .)
-    let (input, int_part) = opt(digit1).parse(input)?;
-
-    // Parse optional decimal point and fractional part
-    let (input, frac_part) = opt(preceded(char('.'), opt(digit1))).parse(input)?;
-
-    // Must have either integer part or fractional part
-    if int_part.is_none() && frac_part.is_none() {
-        if sign.is_some() {
+    // Must have either an integer part or a point.
+    if int_len == 0 && !has_point {
+        if sign_len == 1 {
             // Bare sign (e.g., `-` or `+`) without digits — treat as integer 0.
             // This occurs in malformed TJ arrays like `(v)-(e)` where `-` is a bare offset.
-            return Ok((input, Token::Integer(0)));
+            return Ok((rest, Token::Integer(0)));
         }
         return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit)));
     }
 
-    // Determine if this is a real or integer
-    if frac_part.is_some() {
-        // Real number - reconstruct the string and parse
-        let mut num_str = String::new();
-        if sign == Some('-') {
-            num_str.push('-');
-        }
-        if let Some(int) = int_part {
-            num_str.push_str(std::str::from_utf8(int).map_err(|_| {
-                nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-            })?);
+    if has_point {
+        const POW10: [f64; 16] = [
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+        ];
+        // Up to 15 digits are exact in an f64 and so is a power of ten up to
+        // 1e22, so one division rounds once, to the nearest f64: the value
+        // the decimal text parses to.
+        let mut num: f64 = if int_len + frac_len <= 15 {
+            let mantissa = int_part
+                .iter()
+                .chain(frac_part)
+                .fold(0u64, |acc, b| acc * 10 + u64::from(b - b'0'));
+            mantissa as f64 / POW10[frac_len]
         } else {
-            num_str.push('0'); // .5 becomes 0.5
-        }
-        num_str.push('.');
-        if let Some(Some(frac)) = frac_part {
-            num_str.push_str(std::str::from_utf8(frac).map_err(|_| {
-                nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-            })?);
-        } else {
-            num_str.push('0'); // 5. becomes 5.0
-        }
-
-        let mut num: f64 = num_str.parse().map_err(|_| {
-            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-        })?;
-        // PDF 32000-1:2008 Annex C.2, Table C.1: real values are bounded to
-        // approximately ±3.403×10^38. `f64::from_str` saturates an
-        // oversized all-digit literal to `f64::INFINITY` rather than
-        // erroring, and that Infinity can poison downstream arithmetic
-        // into NaN (e.g. combined with a degenerate CTM component,
-        // `0.0 * Infinity`). Clamp to the spec's implementation limit
-        // instead of propagating an out-of-spec magnitude.
-        if num.is_infinite() {
-            num = f64::from(f32::MAX).copysign(num);
-        }
-        Ok((input, Token::Real(num)))
-    } else {
-        // Integer - we know int_part exists here
-        let int_bytes = int_part.ok_or_else(|| {
-            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-        })?;
-        let int_str = std::str::from_utf8(int_bytes).map_err(|_| {
-            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-        })?;
-        let mut num: i64 = int_str.parse().map_err(|_| {
-            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-        })?;
-        if sign == Some('-') {
+            #[cfg(test)]
+            probe::string_built();
+            let mut num_str = String::with_capacity(int_len + frac_len + 3);
+            if negative {
+                num_str.push('-');
+            }
+            // The parts are ASCII digits.
+            if int_len == 0 {
+                num_str.push('0'); // .5 becomes 0.5
+            } else {
+                num_str.push_str(&String::from_utf8_lossy(int_part));
+            }
+            num_str.push('.');
+            if frac_len == 0 {
+                num_str.push('0'); // 5. becomes 5.0
+            } else {
+                num_str.push_str(&String::from_utf8_lossy(frac_part));
+            }
+            let parsed: f64 = num_str.parse().map_err(|_| {
+                nom::Err::Error(nom::error::Error::new(rest, nom::error::ErrorKind::Digit))
+            })?;
+            // PDF 32000-1:2008 Annex C.2, Table C.1: real values are bounded to
+            // approximately ±3.403×10^38. `f64::from_str` saturates an
+            // oversized all-digit literal to `f64::INFINITY` rather than
+            // erroring, and that Infinity can poison downstream arithmetic
+            // into NaN (e.g. combined with a degenerate CTM component,
+            // `0.0 * Infinity`). Clamp to the spec's implementation limit
+            // instead of propagating an out-of-spec magnitude.
+            return Ok((
+                rest,
+                Token::Real(if parsed.is_infinite() {
+                    f64::from(f32::MAX).copysign(parsed)
+                } else {
+                    parsed
+                }),
+            ));
+        };
+        if negative {
             num = -num;
         }
-        Ok((input, Token::Integer(num)))
+        Ok((rest, Token::Real(num)))
+    } else {
+        // Annex C: an integer past the reader's range is still an integer,
+        // and the entry it belongs to stays; it saturates at the 64-bit
+        // bounds (file offsets past 2^31 are real, so not at 32 bits).
+        let magnitude = int_part.iter().try_fold(0i64, |acc, b| {
+            acc.checked_mul(10)
+                .and_then(|v| v.checked_add(i64::from(b - b'0')))
+        });
+        let num = match magnitude {
+            Some(n) if negative => -n,
+            Some(n) => n,
+            None if negative => i64::MIN,
+            None => i64::MAX,
+        };
+        Ok((rest, Token::Integer(num)))
     }
 }
 
@@ -239,56 +291,50 @@ fn parse_number(input: &[u8]) -> IResult<&[u8], Token<'_>> {
 /// Decoding happens at the parser level.
 fn parse_literal_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     // Start with opening parenthesis
-    let (mut remaining, _) = char('(')(input)?;
-    let mut depth = 1;
-    let mut pos = 0;
+    let (remaining, _) = char('(')(input)?;
 
-    // Scan through the string tracking parenthesis depth
-    while depth > 0 && pos < remaining.len() {
-        match remaining[pos] {
+    // Find the balancing `)`. Each step takes the next byte, so the scan
+    // always advances and ends at the data's end at the latest.
+    //
+    // An escape matters to the scan only when the escaped byte is a
+    // delimiter: `\(`, `\)` and `\\` are text. The digits of an octal
+    // escape `\ddd` are never delimiters, so skipping the one byte after a
+    // backslash, whatever it is, finds the same end (§7.3.4.2); the string's
+    // content is decoded later.
+    let mut depth = 1usize;
+    let mut close = None;
+    let mut bytes = remaining.iter().enumerate();
+    while let Some((i, &b)) = bytes.next() {
+        match b {
             b'\\' => {
-                // Skip escape sequence
-                pos += 1;
-                if pos < remaining.len() {
-                    // Check for octal escape \ddd
-                    if remaining[pos].is_ascii_digit() {
-                        pos += 1;
-                        // Octal can be 1-3 digits
-                        if pos < remaining.len() && remaining[pos].is_ascii_digit() {
-                            pos += 1;
-                        }
-                        if pos < remaining.len() && remaining[pos].is_ascii_digit() {
-                            pos += 1;
-                        }
-                    } else {
-                        pos += 1; // Skip the escaped character
-                    }
-                }
+                bytes.next();
             },
-            b'(' => {
-                depth += 1;
-                pos += 1;
-            },
+            b'(' => depth += 1,
             b')' => {
                 depth -= 1;
-                pos += 1;
+                if depth == 0 {
+                    close = Some(i);
+                    break;
+                }
             },
-            _ => {
-                pos += 1;
-            },
+            _ => {},
         }
     }
 
-    if depth != 0 {
-        // Unbalanced parentheses
-        return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
-    }
+    let Some(close) = close else {
+        // Unbalanced parentheses: the data ended inside the string. §7.3.4.2
+        // requires balance, so the data is corrupt from the opening `(` on
+        // and nothing says where the string was meant to end; pdf.js and
+        // MuPDF take the end of the data as its end, and so does this
+        // lexer. Reporting an error here instead sent the content-stream
+        // parser into its one-byte-skip recovery, and every later `(` in
+        // the corrupt tail rescanned to the end in turn — quadratic in the
+        // tail, 55 s for one page of a 425 KB file.
+        return Ok((&remaining[remaining.len()..], Token::LiteralString(remaining)));
+    };
 
-    // Extract string content (excluding the closing parenthesis)
-    let content = &remaining[..pos - 1];
-    remaining = &remaining[pos..];
-
-    Ok((remaining, Token::LiteralString(content)))
+    // The content excludes the closing parenthesis.
+    Ok((&remaining[close + 1..], Token::LiteralString(&remaining[..close])))
 }
 
 /// Parse a hexadecimal string enclosed in angle brackets.
@@ -304,8 +350,17 @@ fn parse_hex_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
         return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
     }
 
-    delimited(char('<'), map(take_while(|c: u8| c != b'>'), Token::HexString), char('>'))
-        .parse(input)
+    // An unterminated hex string likewise runs to the end of the data
+    // (§7.3.4.3 wants the closing `>`; when there is none, its absence is
+    // the end).
+    let (rest, _) = char('<')(input)?;
+    let end = rest.iter().position(|&c| c == b'>').unwrap_or(rest.len());
+    let after = if end < rest.len() {
+        &rest[end + 1..]
+    } else {
+        &rest[end..]
+    };
+    Ok((after, Token::HexString(&rest[..end])))
 }
 
 /// Decode #XX escape sequences in PDF names.
@@ -332,41 +387,104 @@ fn parse_hex_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
 /// assert_eq!(decode_name_escapes("A#"), "A#"); // Invalid sequence preserved
 /// ```
 pub fn decode_name_escapes(name: &str) -> String {
-    let mut result = String::with_capacity(name.len());
-    let mut chars = name.chars().peekable();
+    decode_name_bytes(name.as_bytes())
+}
 
-    while let Some(ch) = chars.next() {
-        if ch == '#' {
-            // Try to read next two hex digits
-            let hex1 = chars.next();
-            let hex2 = chars.next();
+/// The first of the 128 private-use code points that stand for a name byte
+/// which is not part of valid UTF-8: byte `b` is `NAME_BYTE_BASE + b`.
+const NAME_BYTE_BASE: u32 = 0xF_0000;
 
-            if let (Some(h1), Some(h2)) = (hex1, hex2) {
-                // Try to parse as hex
-                let hex_str = format!("{}{}", h1, h2);
-                if let Ok(byte) = u8::from_str_radix(&hex_str, 16) {
-                    // Valid hex escape - decode it
-                    result.push(byte as char);
-                    continue;
-                }
-                // Invalid hex - treat as literal characters
-                result.push('#');
-                result.push(h1);
-                result.push(h2);
-            } else if let Some(h1) = hex1 {
-                // Only one character after # - invalid escape
-                result.push('#');
-                result.push(h1);
-            } else {
-                // # at end of string
-                result.push('#');
-            }
-        } else {
-            result.push(ch);
+/// Decode a name's bytes, as they follow the `/`, into its [`Object::Name`]
+/// string. The one decoder for every name the crate reads.
+///
+/// A name is "a sequence of any characters (8-bit values) except null", and a
+/// byte may be written raw or as `#XX` (ISO 32000-1:2008 §7.3.5), so `#XX` is
+/// decoded to the byte first and both spellings give one name. The bytes are
+/// then read as UTF-8, which §7.3.5 recommends when a name is used as text; a
+/// byte that is not part of valid UTF-8 becomes a private-use code point
+/// (U+F0080–U+F00FF) that [`name_to_bytes`] turns back into the same byte, so
+/// no name is lost or merged with another and every name writes back as it
+/// was read.
+///
+/// [`Object::Name`]: crate::object::Object::Name
+pub fn decode_name_bytes(raw: &[u8]) -> String {
+    // Most names hold no `#` and are UTF-8 already: one copy, nothing to
+    // decode.
+    if !raw.contains(&b'#') {
+        if let Ok(text) = std::str::from_utf8(raw) {
+            return text.to_owned();
         }
     }
+    let mut bytes = Vec::with_capacity(raw.len());
+    let hex = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'#' && i + 2 < raw.len() {
+            if let (Some(h), Some(l)) = (hex(raw[i + 1]), hex(raw[i + 2])) {
+                bytes.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for &b in chunk.invalid() {
+            out.push(char::from_u32(NAME_BYTE_BASE + b as u32).expect("plane 15 private use"));
+        }
+    }
+    out
+}
 
-    result
+/// The name `name` as a token, `/` and its bytes (see [`name_to_bytes`]),
+/// the one writer of names: every byte that is not a regular character — a
+/// byte outside 0x21–0x7E, a delimiter `( ) < > [ ] { } / %`, or `#` itself —
+/// is written as `#XX`, which "any character that is not a regular character
+/// shall be written using" (ISO 32000-1:2008 §7.3.5). [`decode_name_bytes`]
+/// reads the token back as `name`.
+pub fn name_token(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 1);
+    out.push('/');
+    for b in name_to_bytes(name) {
+        let regular = (0x21..=0x7E).contains(&b)
+            && !matches!(
+                b,
+                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#'
+            );
+        if regular {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("#{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The bytes of the name `name` as [`decode_name_bytes`] read it: the exact
+/// inverse, so a name written back is the name that was read.
+pub fn name_to_bytes(name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    for c in name.chars() {
+        match u32::from(c)
+            .checked_sub(NAME_BYTE_BASE)
+            .and_then(|d| u8::try_from(d).ok())
+        {
+            Some(b) if b >= 0x80 => out.push(b),
+            _ => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            },
+        }
+    }
+    out
 }
 
 /// Parse a name starting with /.
@@ -379,6 +497,8 @@ pub fn decode_name_escapes(name: &str) -> String {
 ///
 /// Note: # escape sequences ARE decoded at lexer level per PDF spec.
 fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
+    #[cfg(test)]
+    probe::attempt();
     preceded(
         char('/'),
         map(
@@ -390,17 +510,9 @@ fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
                     b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' // Delimiters
                 )
             }),
-            |bytes| {
-                // Convert to str - names should be ASCII or encoded with #XX
-                let name_str = std::str::from_utf8(bytes).unwrap_or("");
-
-                // SPEC COMPLIANCE: PDF Spec ISO 32000-1:2008, Section 7.3.5
-                // requires decoding #XX escape sequences in names.
-                //
-                // Empty names (e.g., "/ ") are technically invalid per spec but
-                // we allow them in lenient mode for compatibility with malformed PDFs.
-                Token::Name(decode_name_escapes(name_str))
-            },
+            // Empty names (e.g., "/ ") are technically invalid per spec but
+            // we allow them in lenient mode for compatibility with malformed PDFs.
+            |bytes| Token::Name(decode_name_bytes(bytes)),
         ),
     )
     .parse(input)
@@ -418,15 +530,33 @@ fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
 /// Note: Order matters! Check multi-character keywords before single characters.
 /// Also check << before < and >> before >.
 fn parse_keyword(input: &[u8]) -> IResult<&[u8], Token<'_>> {
+    #[cfg(test)]
+    probe::attempt();
+    // A keyword begins with one of these bytes. Any other first byte refuses
+    // every alternative, and the error is that of the last, `R`, as `alt`
+    // returns it; the names, numbers and strings that make most tokens are
+    // refused here without trying each keyword.
+    if let Some(first) = input.first() {
+        if !matches!(
+            first,
+            b'f' | b't' | b'n' | b'o' | b'e' | b's' | b'<' | b'>' | b'[' | b']' | b'R'
+        ) {
+            return parse_r_token(input);
+        }
+    }
+    parse_keyword_alternatives(input)
+}
+
+fn parse_keyword_alternatives(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     alt((
         // Multi-character keywords (check first)
-        value(Token::False, tag(&b"false"[..])),
-        value(Token::True, tag(&b"true"[..])),
-        value(Token::Null, tag(&b"null"[..])),
-        value(Token::ObjStart, tag(&b"obj"[..])),
-        value(Token::ObjEnd, tag(&b"endobj"[..])),
-        value(Token::StreamEnd, tag(&b"endstream"[..])), // Check before "stream"
-        value(Token::StreamStart, tag(&b"stream"[..])),
+        keyword(b"false", Token::False),
+        keyword(b"true", Token::True),
+        keyword(b"null", Token::Null),
+        keyword(b"obj", Token::ObjStart),
+        keyword(b"endobj", Token::ObjEnd),
+        keyword(b"endstream", Token::StreamEnd), // Check before "stream"
+        keyword(b"stream", Token::StreamStart),
         // Multi-character delimiters
         value(Token::DictStart, tag(&b"<<"[..])),
         value(Token::DictEnd, tag(&b">>"[..])),
@@ -437,6 +567,29 @@ fn parse_keyword(input: &[u8]) -> IResult<&[u8], Token<'_>> {
         parse_r_token,
     ))
     .parse(input)
+}
+
+/// Match the keyword `word` as a whole token.
+///
+/// §7.2.2: a keyword is a run of regular characters, so it ends at white
+/// space or a delimiter: `truex` is one token, not `true` followed by `x`.
+/// As for `R`, only a letter right after the word refuses it: a digit or a
+/// second keyword glued on (`endstreamendobj`) is a malformed join that
+/// readers split, and is still read as the keyword.
+fn keyword<'a>(
+    word: &'static [u8],
+    token: Token<'a>,
+) -> impl FnMut(&'a [u8]) -> IResult<&'a [u8], Token<'a>> {
+    move |input: &'a [u8]| {
+        let rest = input.strip_prefix(word).ok_or_else(|| {
+            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag))
+        })?;
+        let glued_keyword = word == b"endstream" && rest.starts_with(b"endobj");
+        if rest.first().is_some_and(|b| b.is_ascii_alphabetic()) && !glued_keyword {
+            return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
+        }
+        Ok((rest, token.clone()))
+    }
 }
 
 /// Parse the `R` reference marker token.
@@ -497,6 +650,15 @@ pub fn token(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     // Skip whitespace first
     let (input, _) = skip_ws(input)?;
 
+    // A byte that can only begin a number, or a name, goes to that reader:
+    // no keyword, name or string reader accepts such a token or reports an
+    // error that the one reader would not.
+    match input.first() {
+        Some(b'0'..=b'9' | b'+' | b'-' | b'.') => return parse_number(input),
+        Some(b'/') => return parse_name(input),
+        _ => {},
+    }
+
     // Then parse token
     alt((
         parse_keyword,        // Check keywords first (true, false, null, etc.)
@@ -517,6 +679,13 @@ pub fn token(input: &[u8]) -> IResult<&[u8], Token<'_>> {
 pub(crate) fn token_lenient(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     // Skip whitespace first
     let (input, _) = skip_ws(input)?;
+
+    // As in `token`: these bytes can only begin a number or a name.
+    match input.first() {
+        Some(b'0'..=b'9' | b'+' | b'-' | b'.') => return parse_number(input),
+        Some(b'/') => return parse_name(input),
+        _ => {},
+    }
 
     alt((
         parse_keyword,
@@ -540,412 +709,16 @@ pub fn tokens(input: &[u8]) -> IResult<&[u8], Vec<Token<'_>>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // 3.14 is a common PDF test value, not trying to use PI constant
-    #[allow(clippy::approx_constant)]
-    fn _allow_approx_const() {}
-
-    // ========================================================================
-    // Basic Token Tests
-    // ========================================================================
-
-    #[test]
-    fn test_parse_positive_integer() {
-        let result = token(b"42");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(42))));
-    }
-
-    #[test]
-    fn test_parse_negative_integer() {
-        let result = token(b"-123");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(-123))));
-    }
-
-    #[test]
-    fn test_parse_zero() {
-        let result = token(b"0");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(0))));
-    }
-
-    #[test]
-    #[allow(clippy::approx_constant)]
-    fn test_parse_positive_real() {
-        let result = token(b"3.14");
-        assert_eq!(result, Ok((&b""[..], Token::Real(3.14))));
-    }
-
-    #[test]
-    fn test_parse_negative_real() {
-        let result = token(b"-2.5");
-        assert_eq!(result, Ok((&b""[..], Token::Real(-2.5))));
-    }
-
-    #[test]
-    fn test_parse_real_starting_with_dot() {
-        let result = token(b".5");
-        assert_eq!(result, Ok((&b""[..], Token::Real(0.5))));
-    }
-
-    #[test]
-    fn test_parse_real_ending_with_dot() {
-        let result = token(b"5.");
-        assert_eq!(result, Ok((&b""[..], Token::Real(5.0))));
-    }
-
-    #[test]
-    fn test_parse_negative_real_starting_with_dot() {
-        let result = token(b"-.002");
-        assert_eq!(result, Ok((&b""[..], Token::Real(-0.002))));
-    }
-
-    /// A real literal with enough digits to overflow `f64` (well past the
-    /// PDF 32000-1 Annex C.2 implementation limit of ±3.403×10^38) must
-    /// clamp to a finite value instead of becoming `Infinity` — an infinite
-    /// coordinate can poison downstream arithmetic into NaN.
-    #[test]
-    fn test_parse_oversized_real_clamps_to_finite() {
-        let huge = "9".repeat(400) + ".0";
-        let (rest, tok) = token(huge.as_bytes()).unwrap();
-        assert!(rest.is_empty());
-        match tok {
-            Token::Real(n) => assert!(n.is_finite(), "expected a finite clamp, got {n}"),
-            other => panic!("expected Token::Real, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_parse_oversized_negative_real_clamps_to_finite_negative() {
-        let huge = "-".to_string() + &"9".repeat(400) + ".0";
-        let (rest, tok) = token(huge.as_bytes()).unwrap();
-        assert!(rest.is_empty());
-        match tok {
-            Token::Real(n) => {
-                assert!(n.is_finite() && n < 0.0, "expected a finite negative clamp, got {n}")
-            },
-            other => panic!("expected Token::Real, got {other:?}"),
-        }
-    }
-
-    // ========================================================================
-    // String Tests
-    // ========================================================================
-
-    #[test]
-    fn test_parse_literal_string() {
-        let result = token(b"(Hello)");
-        assert_eq!(result, Ok((&b""[..], Token::LiteralString(b"Hello"))));
-    }
-
-    #[test]
-    fn test_parse_literal_string_with_spaces() {
-        let result = token(b"(Hello World)");
-        assert_eq!(result, Ok((&b""[..], Token::LiteralString(b"Hello World"))));
-    }
-
-    #[test]
-    fn test_parse_literal_string_with_nested_parens() {
-        let result = token(b"(Hello (nested) World)");
-        assert_eq!(result, Ok((&b""[..], Token::LiteralString(b"Hello (nested) World"))));
-    }
-
-    #[test]
-    fn test_parse_literal_string_with_escape() {
-        let result = token(b"(Line1\\nLine2)");
-        assert_eq!(result, Ok((&b""[..], Token::LiteralString(b"Line1\\nLine2"))));
-    }
-
-    #[test]
-    fn test_parse_literal_string_with_escaped_paren() {
-        let result = token(b"(Open \\( Close \\))");
-        assert_eq!(result, Ok((&b""[..], Token::LiteralString(b"Open \\( Close \\)"))));
-    }
-
-    #[test]
-    fn test_parse_empty_literal_string() {
-        let result = token(b"()");
-        assert_eq!(result, Ok((&b""[..], Token::LiteralString(b""))));
-    }
-
-    #[test]
-    fn test_parse_hex_string() {
-        let result = token(b"<48656C6C6F>");
-        assert_eq!(result, Ok((&b""[..], Token::HexString(b"48656C6C6F"))));
-    }
-
-    #[test]
-    fn test_parse_hex_string_with_whitespace() {
-        let result = token(b"<48 65 6C 6C 6F>");
-        assert_eq!(result, Ok((&b""[..], Token::HexString(b"48 65 6C 6C 6F"))));
-    }
-
-    #[test]
-    fn test_parse_empty_hex_string() {
-        let result = token(b"<>");
-        assert_eq!(result, Ok((&b""[..], Token::HexString(b""))));
-    }
-
-    // ========================================================================
-    // Name Tests
-    // ========================================================================
-
-    #[test]
-    fn test_parse_name() {
-        let result = token(b"/Type");
-        assert_eq!(result, Ok((&b""[..], Token::Name("Type".to_string()))));
-    }
-
-    #[test]
-    fn test_parse_name_with_special_chars() {
-        let result = token(b"/A;Name_With-Various***Characters");
-        assert_eq!(
-            result,
-            Ok((&b""[..], Token::Name("A;Name_With-Various***Characters".to_string())))
-        );
-    }
-
-    #[test]
-    fn test_parse_empty_name() {
-        // Empty name is technically invalid per spec but we accept in lenient mode
-        let result = token(b"/ ");
-        assert_eq!(result, Ok((&b" "[..], Token::Name("".to_string()))));
-    }
-
-    #[test]
-    fn test_parse_name_with_hex_escape() {
-        // /A#20B should decode to "A B"
-        let result = token(b"/A#20B");
-        assert_eq!(result, Ok((&b""[..], Token::Name("A B".to_string()))));
-    }
-
-    #[test]
-    fn test_parse_name_with_multiple_hex_escapes() {
-        // /A#20B#23C should decode to "A B#C"
-        let result = token(b"/A#20B#23C");
-        assert_eq!(result, Ok((&b""[..], Token::Name("A B#C".to_string()))));
-    }
-
-    #[test]
-    fn test_parse_name_with_invalid_hex_escape() {
-        // /A#ZZ has invalid hex - should keep # literal
-        let result = token(b"/A#ZZ");
-        assert_eq!(result, Ok((&b""[..], Token::Name("A#ZZ".to_string()))));
-    }
-
-    #[test]
-    fn test_decode_name_escapes_directly() {
-        // Test the decoder function directly
-        assert_eq!(decode_name_escapes("Type"), "Type");
-        assert_eq!(decode_name_escapes("A#20B"), "A B");
-        assert_eq!(decode_name_escapes("A#20B#23C"), "A B#C");
-        assert_eq!(decode_name_escapes("A#"), "A#"); // Invalid - # at end
-        assert_eq!(decode_name_escapes("A#2"), "A#2"); // Invalid - only 1 digit
-        assert_eq!(decode_name_escapes("A#ZZ"), "A#ZZ"); // Invalid hex
-    }
-
-    // ========================================================================
-    // Keyword Tests
-    // ========================================================================
-
-    #[test]
-    fn test_parse_true() {
-        let result = token(b"true");
-        assert_eq!(result, Ok((&b""[..], Token::True)));
-    }
-
-    #[test]
-    fn test_parse_false() {
-        let result = token(b"false");
-        assert_eq!(result, Ok((&b""[..], Token::False)));
-    }
-
-    #[test]
-    fn test_parse_null() {
-        let result = token(b"null");
-        assert_eq!(result, Ok((&b""[..], Token::Null)));
-    }
-
-    #[test]
-    fn test_parse_array_start() {
-        let result = token(b"[");
-        assert_eq!(result, Ok((&b""[..], Token::ArrayStart)));
-    }
-
-    #[test]
-    fn test_parse_array_end() {
-        let result = token(b"]");
-        assert_eq!(result, Ok((&b""[..], Token::ArrayEnd)));
-    }
-
-    #[test]
-    fn test_parse_dict_start() {
-        let result = token(b"<<");
-        assert_eq!(result, Ok((&b""[..], Token::DictStart)));
-    }
-
-    #[test]
-    fn test_parse_dict_end() {
-        let result = token(b">>");
-        assert_eq!(result, Ok((&b""[..], Token::DictEnd)));
-    }
-
-    #[test]
-    fn test_parse_obj_start() {
-        let result = token(b"obj");
-        assert_eq!(result, Ok((&b""[..], Token::ObjStart)));
-    }
-
-    #[test]
-    fn test_parse_obj_end() {
-        let result = token(b"endobj");
-        assert_eq!(result, Ok((&b""[..], Token::ObjEnd)));
-    }
-
-    #[test]
-    fn test_parse_stream_start() {
-        let result = token(b"stream");
-        assert_eq!(result, Ok((&b""[..], Token::StreamStart)));
-    }
-
-    #[test]
-    fn test_parse_stream_end() {
-        let result = token(b"endstream");
-        assert_eq!(result, Ok((&b""[..], Token::StreamEnd)));
-    }
-
-    #[test]
-    fn test_parse_reference_marker() {
-        let result = token(b"R");
-        assert_eq!(result, Ok((&b""[..], Token::R)));
-    }
-
-    // ========================================================================
-    // Whitespace and Comment Tests
-    // ========================================================================
-
-    #[test]
-    fn test_skip_leading_whitespace() {
-        let result = token(b"  \n\t42");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(42))));
-    }
-
-    #[test]
-    fn test_skip_comment() {
-        let result = token(b"% This is a comment\n42");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(42))));
-    }
-
-    #[test]
-    fn test_skip_multiple_comments() {
-        let result = token(b"% Comment 1\n% Comment 2\n42");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(42))));
-    }
-
-    #[test]
-    fn test_skip_mixed_whitespace_and_comments() {
-        let result = token(b"  % Comment\n  \t% Another\n  42");
-        assert_eq!(result, Ok((&b""[..], Token::Integer(42))));
-    }
-
-    // ========================================================================
-    // Edge Cases
-    // ========================================================================
-
-    #[test]
-    fn test_multiple_tokens() {
-        let input = b"42 /Type (Hello) true";
-        let (input, tok1) = token(input).unwrap();
-        assert_eq!(tok1, Token::Integer(42));
-
-        let (input, tok2) = token(input).unwrap();
-        assert_eq!(tok2, Token::Name("Type".to_string()));
-
-        let (input, tok3) = token(input).unwrap();
-        assert_eq!(tok3, Token::LiteralString(b"Hello"));
-
-        let (input, tok4) = token(input).unwrap();
-        assert_eq!(tok4, Token::True);
-        assert_eq!(input, &b""[..]);
-    }
-
-    #[test]
-    fn test_tokens_function() {
-        let input = b"42 /Type (Hello) true";
-        let (remaining, toks) = tokens(input).unwrap();
-        assert_eq!(remaining, &b""[..]);
-        assert_eq!(toks.len(), 4);
-        assert_eq!(toks[0], Token::Integer(42));
-        assert_eq!(toks[1], Token::Name("Type".to_string()));
-        assert_eq!(toks[2], Token::LiteralString(b"Hello"));
-        assert_eq!(toks[3], Token::True);
-    }
-
-    #[test]
-    fn test_dict_vs_hex_string() {
-        // << should parse as dict start, not hex string
-        let result = token(b"<<");
-        assert_eq!(result, Ok((&b""[..], Token::DictStart)));
-
-        // < should parse as hex string
-        let result = token(b"<ABC>");
-        assert_eq!(result, Ok((&b""[..], Token::HexString(b"ABC"))));
-    }
-
-    #[test]
-    fn test_complex_pdf_snippet() {
-        // Realistic PDF snippet
-        let input = b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj";
-        let (input, tok1) = token(input).unwrap();
-        assert_eq!(tok1, Token::Integer(1));
-
-        let (input, tok2) = token(input).unwrap();
-        assert_eq!(tok2, Token::Integer(0));
-
-        let (input, tok3) = token(input).unwrap();
-        assert_eq!(tok3, Token::ObjStart);
-
-        let (input, tok4) = token(input).unwrap();
-        assert_eq!(tok4, Token::DictStart);
-
-        let (input, tok5) = token(input).unwrap();
-        assert_eq!(tok5, Token::Name("Type".to_string()));
-
-        let (input, tok6) = token(input).unwrap();
-        assert_eq!(tok6, Token::Name("Catalog".to_string()));
-
-        let (input, tok7) = token(input).unwrap();
-        assert_eq!(tok7, Token::Name("Pages".to_string()));
-
-        let (input, tok8) = token(input).unwrap();
-        assert_eq!(tok8, Token::Integer(2));
-
-        let (input, tok9) = token(input).unwrap();
-        assert_eq!(tok9, Token::Integer(0));
-
-        let (input, tok10) = token(input).unwrap();
-        assert_eq!(tok10, Token::R);
-
-        let (input, tok11) = token(input).unwrap();
-        assert_eq!(tok11, Token::DictEnd);
-
-        let (input, tok12) = token(input).unwrap();
-        assert_eq!(tok12, Token::ObjEnd);
-
-        assert_eq!(input, &b""[..]);
-    }
-
-    #[test]
-    fn test_real_vs_integer_distinction() {
-        // These should parse as integers
-        assert!(matches!(token(b"0").unwrap().1, Token::Integer(0)));
-        assert!(matches!(token(b"42").unwrap().1, Token::Integer(42)));
-        assert!(matches!(token(b"-123").unwrap().1, Token::Integer(-123)));
-
-        // These should parse as reals
-        assert!(matches!(token(b"0.0").unwrap().1, Token::Real(_)));
-        assert!(matches!(token(b"3.14").unwrap().1, Token::Real(_)));
-        assert!(matches!(token(b".5").unwrap().1, Token::Real(_)));
-        assert!(matches!(token(b"5.").unwrap().1, Token::Real(_)));
-    }
-}
+#[path = "_tests/lexer__tests.rs"]
+mod tests;
+
+/// The number and token readers as they were before numbers were read from
+/// their bytes and tokens were dispatched on their first byte: the oracle the
+/// current readers must agree with, byte for byte.
+#[cfg(test)]
+#[path = "_tests/lexer__reference.rs"]
+mod reference;
+
+#[cfg(test)]
+#[path = "_tests/lexer__number_dispatch_tests.rs"]
+mod number_dispatch_tests;

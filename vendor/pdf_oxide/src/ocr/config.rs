@@ -104,7 +104,8 @@ impl OcrConfig {
     /// Create a configuration tuned for PP-OCRv5 server models.
     ///
     /// Uses `MinSide` resize strategy to preserve high-resolution input,
-    /// which is essential for PP-OCRv5 server detection models.
+    /// which is essential for PP-OCRv5 server detection models. Automatic OCR
+    /// does not use this preset; it uses [`Self::document_scan`].
     pub fn v5() -> Self {
         Self {
             det_resize_strategy: DetResizeStrategy::MinSide {
@@ -112,6 +113,32 @@ impl OcrConfig {
                 max_side_limit: 4000,
             },
             box_threshold: 0.6,
+            ..Default::default()
+        }
+    }
+
+    /// A configuration for the images automatic OCR reads, from page scans to
+    /// small images of a single line.
+    ///
+    /// The default detector resize scales an image *down* until its longest
+    /// side is 960 px, which takes a 300 dpi page scan to about a quarter of
+    /// its resolution and loses text a few points high. This one keeps an
+    /// image at its own pixel size: the longest side is capped at 4000 px,
+    /// and only an image whose shorter side is under 64 px is enlarged (the
+    /// general-purpose bound detectors of this family use). A floor of 736 px
+    /// enlarged small images of one line of text several times over, and the
+    /// detector then found nothing in some scripts and pieces of words in
+    /// others; a page scan is already past any such floor.
+    ///
+    /// Its own setting, not [`Self::v5`]'s, though the two sizes agree today:
+    /// automatic OCR runs the V4 detector on images down to a single line,
+    /// and a retuning of the V5 server preset must not reach it.
+    pub fn document_scan() -> Self {
+        Self {
+            det_resize_strategy: DetResizeStrategy::MinSide {
+                min_side: 64,
+                max_side_limit: 4000,
+            },
             ..Default::default()
         }
     }
@@ -227,52 +254,5 @@ impl OcrConfigBuilder {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_default_config() {
-        let config = OcrConfig::default();
-        assert!((config.det_threshold - 0.3).abs() < f32::EPSILON);
-        assert!((config.box_threshold - 0.6).abs() < f32::EPSILON);
-        assert_eq!(config.num_threads, 4);
-        assert!(config.detect_styles);
-        assert_eq!(config.det_resize_strategy, DetResizeStrategy::MaxSide { max_side: 960 });
-    }
-
-    #[test]
-    fn test_v5_config() {
-        let config = OcrConfig::v5();
-        assert!(matches!(
-            config.det_resize_strategy,
-            DetResizeStrategy::MinSide {
-                min_side: 64,
-                max_side_limit: 4000
-            }
-        ));
-    }
-
-    #[test]
-    fn test_builder() {
-        let config = OcrConfig::builder()
-            .det_threshold(0.5)
-            .num_threads(8)
-            .detect_styles(false)
-            .build();
-
-        assert!((config.det_threshold - 0.5).abs() < f32::EPSILON);
-        assert_eq!(config.num_threads, 8);
-        assert!(!config.detect_styles);
-    }
-
-    #[test]
-    fn test_builder_clamping() {
-        let config = OcrConfig::builder()
-            .det_threshold(1.5) // Should clamp to 1.0
-            .num_threads(0) // Should clamp to 1
-            .build();
-
-        assert!((config.det_threshold - 1.0).abs() < f32::EPSILON);
-        assert_eq!(config.num_threads, 1);
-    }
-}
+#[path = "_tests/config__tests.rs"]
+mod tests;

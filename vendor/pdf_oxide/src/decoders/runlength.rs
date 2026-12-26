@@ -15,10 +15,16 @@ pub struct RunLengthDecoder;
 
 impl StreamDecoder for RunLengthDecoder {
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>> {
+        // A two-byte run writes 128 bytes, so the output can be 64 times the
+        // input; it is stopped at the decompression limit as it grows.
+        let limit = super::flate::decompression_limit();
         let mut output = Vec::new();
         let mut i = 0;
 
         while i < input.len() {
+            if output.len() as u64 > limit {
+                return Err(super::flate::limit_reached("RunLengthDecode", limit));
+            }
             let length = input[i];
             i += 1;
 
@@ -28,11 +34,13 @@ impl StreamDecoder for RunLengthDecoder {
                     let count = length as usize + 1;
 
                     if i + count > input.len() {
-                        return Err(Error::Decode(format!(
-                            "RunLengthDecode: not enough data for literal run (need {}, have {})",
-                            count,
-                            input.len() - i
-                        )));
+                        // The bytes that are there are data; the rest of
+                        // the run, and of the stream, is lost.
+                        output.extend_from_slice(&input[i..]);
+                        return recovered_prefix(
+                            output,
+                            format!("a literal run of {count} bytes has {} left", input.len() - i),
+                        );
                     }
 
                     output.extend_from_slice(&input[i..i + count]);
@@ -47,9 +55,7 @@ impl StreamDecoder for RunLengthDecoder {
                     let count = 257 - length as usize;
 
                     if i >= input.len() {
-                        return Err(Error::Decode(
-                            "RunLengthDecode: missing byte for run".to_string(),
-                        ));
+                        return recovered_prefix(output, "a repeat run has no byte".to_string());
                     }
 
                     let byte = input[i];
@@ -57,6 +63,9 @@ impl StreamDecoder for RunLengthDecoder {
                     output.resize(output.len() + count, byte);
                 },
             }
+        }
+        if output.len() as u64 > limit {
+            return Err(super::flate::limit_reached("RunLengthDecode", limit));
         }
 
         Ok(output)
@@ -67,96 +76,28 @@ impl StreamDecoder for RunLengthDecoder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_runlength_decode_literal() {
-        let decoder = RunLengthDecoder;
-        // Length 4 (copy 5 bytes), then "Hello"
-        let input = vec![4, b'H', b'e', b'l', b'l', b'o'];
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output, b"Hello");
+/// A stream cut short (§7.4.5 says nothing of recovery): the bytes decoded
+/// before the fault are the stream, as LZWDecode keeps its prefix, and the
+/// loss is reported. Nothing decoded is still an error.
+fn recovered_prefix(output: Vec<u8>, fault: String) -> Result<Vec<u8>> {
+    if output.is_empty() {
+        return Err(Error::Decode(format!("RunLengthDecode: {fault}")));
     }
-
-    #[test]
-    fn test_runlength_decode_run() {
-        let decoder = RunLengthDecoder;
-        // Repeat 'A' 5 times (257-252=5)
-        let input = vec![252, b'A'];
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output, b"AAAAA");
-    }
-
-    #[test]
-    fn test_runlength_decode_mixed() {
-        let decoder = RunLengthDecoder;
-        // Literal "Hi" (length 1 = 2 bytes), then repeat 'X' 3 times (257-254=3)
-        let input = vec![1, b'H', b'i', 254, b'X'];
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output, b"HiXXX");
-    }
-
-    #[test]
-    fn test_runlength_decode_eod_marker() {
-        let decoder = RunLengthDecoder;
-        // Literal "Hi", EOD marker (128), garbage after
-        let input = vec![1, b'H', b'i', 128, 99, 99, 99];
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output, b"Hi");
-    }
-
-    #[test]
-    fn test_runlength_decode_max_literal() {
-        let decoder = RunLengthDecoder;
-        // Max literal run: 127 -> copy 128 bytes
-        let mut input = vec![127];
-        input.extend_from_slice(&[b'A'; 128]);
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output.len(), 128);
-        assert_eq!(output, vec![b'A'; 128]);
-    }
-
-    #[test]
-    fn test_runlength_decode_max_run() {
-        let decoder = RunLengthDecoder;
-        // Max run: 129 -> repeat 128 times (257-129=128)
-        let input = vec![129, b'B'];
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output.len(), 128);
-        assert_eq!(output, vec![b'B'; 128]);
-    }
-
-    #[test]
-    fn test_runlength_decode_empty() {
-        let decoder = RunLengthDecoder;
-        let input = vec![];
-        let output = decoder.decode(&input).unwrap();
-        assert_eq!(output, b"");
-    }
-
-    #[test]
-    fn test_runlength_decode_insufficient_data_literal() {
-        let decoder = RunLengthDecoder;
-        // Says copy 5 bytes but only provides 3
-        let input = vec![4, b'A', b'B', b'C'];
-        let result = decoder.decode(&input);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_runlength_decode_missing_run_byte() {
-        let decoder = RunLengthDecoder;
-        // Says repeat but doesn't provide the byte to repeat
-        let input = vec![252];
-        let result = decoder.decode(&input);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_runlength_decoder_name() {
-        let decoder = RunLengthDecoder;
-        assert_eq!(decoder.name(), "RunLengthDecode");
-    }
+    let message = format!(
+        "RunLengthDecode stream recovered only in part, the rest is lost: {} bytes decoded \
+         before the fault ({fault})",
+        output.len()
+    );
+    log::warn!("{message}");
+    crate::extractors::warnings::push_global_warning(crate::extractors::warnings::Warning {
+        category: crate::extractors::warnings::WarningCategory::ContentSkipped,
+        page: None,
+        message,
+        spec_section: Some("7.4.5"),
+    });
+    Ok(output)
 }
+
+#[cfg(test)]
+#[path = "_tests/runlength__tests.rs"]
+mod tests;

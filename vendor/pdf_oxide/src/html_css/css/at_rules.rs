@@ -1,14 +1,14 @@
 //! At-rule handlers — `@media`, `@page`, `@font-face`, `@import`,
-//! `@supports`, `@keyframes` (CSS-9).
+//! `@supports`, `@keyframes`.
 //!
-//! Stylesheet from CSS-2 carries every at-rule unfiltered. Phase
-//! LAYOUT and Phase PAINT need a *resolved* stylesheet — only the
+//! Stylesheet from the CSS parser carries every at-rule unfiltered. Layout
+//! and painting need a *resolved* stylesheet — only the
 //! rules whose `@media` queries currently apply, the page-context
 //! configuration from `@page` rules, and the `@font-face` descriptor
 //! list ready for `SystemFontDb` (writer module, `system-fonts` feature) to
 //! load. This module does that resolution against a [`MediaContext`].
 //!
-//! v0.3.35 surface:
+//! The supported surface:
 //!
 //! - `@media print { ... }` always matches in the PDF pipeline; the
 //!   inverse `@media screen { ... }` always loses. `@media (min-width:
@@ -17,18 +17,18 @@
 //! - `@page` extracts page size, margin, and per-page-name overrides
 //!   (`:first`, `:left`, `:right`, `:blank`). Margin boxes
 //!   (`@top-center` etc.) are preserved as unparsed bodies for the
-//!   paginator (PAGINATE-5) to consume.
+//!   paginator to consume.
 //! - `@font-face` parses `font-family`, `src` (local() and url()
 //!   tuples), `font-weight`, `font-style`, `font-stretch`, `font-display`
-//!   into a [`FontFaceDescriptor`]. FONT-4's `SystemFontDb` extends
+//!   into a [`FontFaceDescriptor`]. A system font database extends
 //!   itself with these.
 //! - `@import` is **forwarded** with the URL preserved; an HTML→PDF
-//!   driver (Phase API) decides whether to fetch (when the `net`
+//!   driver (the API layer) decides whether to fetch (when the `net`
 //!   feature is on) or to log-and-skip.
 //! - `@supports` evaluates against [`supports_supported`] —
-//!   conservatively true only for the v0.3.35 supported surface.
+//!   conservatively true only for the supported surface.
 //! - `@keyframes` is parsed-and-ignored. The descriptor is preserved
-//!   so a future v0.3.36 can wire animations without re-parsing.
+//!   so a future version can wire animations without re-parsing.
 
 use std::borrow::Cow;
 
@@ -203,7 +203,7 @@ fn process_at_rule<'i>(at: &AtRule<'i>, media: MediaContext, out: &mut ResolvedS
             }
         },
         // @keyframes, @charset, @namespace, @counter-style, @property,
-        // @layer — all parsed-and-ignored for v0.3.35.
+        // @layer — all parsed-and-ignored for now.
         _ => {},
     }
 }
@@ -298,7 +298,7 @@ fn evaluate_media_feature(body: &[ComponentValue<'_>], media: MediaContext) -> b
         j += 1;
     }
     if j >= trimmed.len() {
-        // Boolean feature query like (color) — true for v0.3.35 if the
+        // Boolean feature query like (color) — true for now if the
         // feature exists; we just say true for the print-relevant ones.
         return matches!(name.as_str(), "color");
     }
@@ -619,7 +619,7 @@ fn parse_src_value(value: &[ComponentValue<'_>]) -> Vec<SrcEntry> {
                 }
             } else if let ComponentValue::Token(Token::Url(s)) = cv {
                 // url("...") with a quoted argument is tokenized as a
-                // single Token::Url by the CSS-1 path; the function
+                // single Token::Url by the tokenizer; the function
                 // form (Function "url") only appears for unusual cases.
                 // Either way we look for a trailing format(...).
                 let format = trimmed[idx + 1..].iter().find_map(|c| match c {
@@ -670,7 +670,7 @@ fn extract_import_url(prelude: &[ComponentValue<'_>]) -> Option<String> {
 
 fn evaluate_supports_query(prelude: &[ComponentValue<'_>]) -> bool {
     // (property: value) — true iff the property is in our supported
-    // surface (CSS-8 parse_property doesn't return Unsupported for it).
+    // surface (`parse_property` doesn't return Unsupported for it).
     let trimmed = trim_ws(prelude);
     if let [ComponentValue::Parens(body)] = trimmed {
         let body_str = render_back(body);
@@ -686,7 +686,7 @@ fn evaluate_supports_query(prelude: &[ComponentValue<'_>]) -> bool {
     false
 }
 
-/// Return whether a property can be parsed by CSS-8 — useful for
+/// Return whether a property can be parsed by `parse_property` — useful for
 /// `@supports (foo: bar) { ... }` decisions.
 pub fn supports_supported(property: &str, value: &[ComponentValue<'_>]) -> bool {
     matches!(
@@ -713,6 +713,7 @@ fn parse_block_as_rules<'i>(_block: &AtRuleBlock<'i>) -> Vec<Rule<'i>> {
                 prelude: q.prelude.into_iter().map(cv_to_owned).collect(),
                 declarations: q.declarations.into_iter().map(decl_to_owned).collect(),
                 location: q.location,
+                selector_cache: Default::default(),
             }),
             Rule::AtRule(at) => Rule::AtRule(AtRule {
                 name: Cow::Owned(at.name.into_owned()),
@@ -888,154 +889,5 @@ fn render_token(t: &Token<'_>, s: &mut String) {
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::html_css::css::parser::parse_stylesheet;
-
-    fn ctx_a4() -> MediaContext {
-        MediaContext {
-            width_px: 595.0,
-            height_px: 842.0,
-            print: true,
-        }
-    }
-
-    #[test]
-    fn media_print_matches() {
-        let ss = parse_stylesheet("@media print { body { color: red; } }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.rules.len(), 1);
-    }
-
-    #[test]
-    fn media_screen_does_not_match_print() {
-        let ss = parse_stylesheet("@media screen { body { color: red; } }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert!(r.rules.is_empty());
-    }
-
-    #[test]
-    fn media_min_width_matches() {
-        let ss = parse_stylesheet("@media (min-width: 300px) { body { color: red; } }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.rules.len(), 1);
-    }
-
-    #[test]
-    fn media_min_width_does_not_match_when_too_narrow() {
-        let ss = parse_stylesheet("@media (min-width: 1000px) { body { color: red; } }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert!(r.rules.is_empty());
-    }
-
-    #[test]
-    fn media_and_combination() {
-        let ss = parse_stylesheet("@media print and (min-width: 300px) { body { color: red; } }")
-            .unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.rules.len(), 1);
-    }
-
-    #[test]
-    fn media_comma_alternatives() {
-        let ss =
-            parse_stylesheet("@media screen, (min-width: 1px) { body { color: red; } }").unwrap();
-        // Second branch matches.
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.rules.len(), 1);
-    }
-
-    #[test]
-    fn at_page_extracts_size_margin() {
-        let ss = parse_stylesheet("@page { size: A4; margin: 20mm; }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.page_rules.len(), 1);
-        assert_eq!(r.page_rules[0].selectors.len(), 0);
-        assert_eq!(r.page_rules[0].declarations.len(), 2);
-    }
-
-    #[test]
-    fn at_page_first_selector() {
-        let ss = parse_stylesheet("@page :first { margin-top: 0; }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.page_rules[0].selectors, vec![PageSelector::First]);
-    }
-
-    #[test]
-    fn at_page_left_right_blank() {
-        let ss = parse_stylesheet("@page :left { } @page :right { } @page :blank { }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.page_rules[0].selectors, vec![PageSelector::Left]);
-        assert_eq!(r.page_rules[1].selectors, vec![PageSelector::Right]);
-        assert_eq!(r.page_rules[2].selectors, vec![PageSelector::Blank]);
-    }
-
-    #[test]
-    fn font_face_basic() {
-        let ss = parse_stylesheet(
-            r#"@font-face {
-                font-family: "MyFont";
-                src: url("my.ttf") format("truetype");
-                font-weight: 700;
-                font-style: italic;
-            }"#,
-        )
-        .unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.font_faces.len(), 1);
-        let f = &r.font_faces[0];
-        assert_eq!(f.family, "MyFont");
-        assert_eq!(f.weight, 700);
-        assert!(f.italic);
-        assert_eq!(f.sources.len(), 1);
-        match &f.sources[0] {
-            SrcEntry::Url { url, format } => {
-                assert_eq!(url, "my.ttf");
-                assert_eq!(format.as_deref(), Some("truetype"));
-            },
-            other => panic!("expected url, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn font_face_local_source() {
-        let ss = parse_stylesheet(r#"@font-face { font-family: "X"; src: local("Helvetica"); }"#)
-            .unwrap();
-        let r = resolve(&ss, ctx_a4());
-        match &r.font_faces[0].sources[0] {
-            SrcEntry::Local(name) => assert_eq!(name, "Helvetica"),
-            _ => panic!(),
-        }
-    }
-
-    #[test]
-    fn at_import_collected() {
-        let ss = parse_stylesheet(r#"@import "reset.css"; body { color: red; }"#).unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.imports, vec!["reset.css".to_string()]);
-        assert_eq!(r.rules.len(), 1);
-    }
-
-    #[test]
-    fn supports_known_property_passes() {
-        let ss = parse_stylesheet("@supports (display: flex) { body { color: red; } }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.rules.len(), 1);
-    }
-
-    #[test]
-    fn keyframes_silently_dropped() {
-        let ss = parse_stylesheet("@keyframes spin { from { color: red; } to { color: blue; } }")
-            .unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert!(r.rules.is_empty());
-        assert!(r.page_rules.is_empty());
-    }
-
-    #[test]
-    fn rules_outside_media_pass_through() {
-        let ss = parse_stylesheet("body { color: red; } p { font-size: 14px; }").unwrap();
-        let r = resolve(&ss, ctx_a4());
-        assert_eq!(r.rules.len(), 2);
-    }
-}
+#[path = "_tests/at_rules__tests.rs"]
+mod tests;

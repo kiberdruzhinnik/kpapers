@@ -21,13 +21,46 @@ pub enum Fallback {
 /// font suffices, otherwise the bundled fallback that should render it.
 pub fn classify(c: char) -> Option<Fallback> {
     let cp = c as u32;
-    if cp <= 0x00FF {
-        return None; // Latin-1 — representable by the field's /DA font.
+    // Latin-1 and the rest of WinAnsi (the euro sign, curly quotes, dashes,
+    // `Š`, `Ž`, `Œ`, ...) — representable by the field's /DA font.
+    if cp <= 0x00FF || crate::fonts::encoding::unicode_to_winansi(cp).is_some() {
+        return None;
     }
     if is_emoji(cp) {
         return Some(Fallback::Emoji);
     }
     Some(Fallback::Cjk)
+}
+
+/// The bundled face that has a glyph for `c`, or `None` when no bundled face
+/// covers it, or when flattening cannot embed one: that takes the
+/// `cjk-form-fonts` feature, whatever other features bundle the same font for
+/// the renderer. [`classify`] names the
+/// kind a character would need; this says whether that kind can show it, so a
+/// script the faces lack (Arabic, Hebrew, Thai, ...) is told apart from one
+/// they have.
+pub fn face_for(c: char) -> Option<Fallback> {
+    let kind = classify(c)?;
+    covers(kind, c).then_some(kind)
+}
+
+#[cfg(feature = "cjk-form-fonts")]
+fn covers(kind: Fallback, c: char) -> bool {
+    use std::sync::OnceLock;
+    static CJK: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
+    static EMOJI: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
+    let cell = match kind {
+        Fallback::Cjk => &CJK,
+        Fallback::Emoji => &EMOJI,
+    };
+    cell.get_or_init(|| ttf_parser::Face::parse(font_bytes(kind), 0).ok())
+        .as_ref()
+        .is_some_and(|face| face.glyph_index(c).is_some())
+}
+
+#[cfg(not(feature = "cjk-form-fonts"))]
+fn covers(_kind: Fallback, _c: char) -> bool {
+    false
 }
 
 fn is_emoji(cp: u32) -> bool {
@@ -96,29 +129,5 @@ pub fn render_cjk_fallback_bytes() -> &'static [u8] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn latin_needs_no_fallback() {
-        assert_eq!(classify('A'), None);
-        assert_eq!(classify('ñ'), None); // U+00F1, within Latin-1
-    }
-
-    #[test]
-    fn cjk_and_emoji_classified() {
-        assert_eq!(classify('や'), Some(Fallback::Cjk));
-        assert_eq!(classify('東'), Some(Fallback::Cjk));
-        assert_eq!(classify('🍺'), Some(Fallback::Emoji));
-    }
-
-    #[test]
-    fn runs_split_mixed_cjk_emoji() {
-        let runs = split_runs("やまだ🍺A");
-        let classes: Vec<_> = runs.iter().map(|r| r.fallback).collect();
-        assert_eq!(classes, vec![Some(Fallback::Cjk), Some(Fallback::Emoji), None]);
-        assert_eq!(runs[0].text, "やまだ");
-        assert_eq!(runs[1].text, "🍺");
-        assert_eq!(runs[2].text, "A");
-    }
-}
+#[path = "_tests/form_fallback__tests.rs"]
+mod tests;

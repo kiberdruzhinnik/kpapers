@@ -11,29 +11,32 @@
 
 [package]
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.92"
 name = "pdf_oxide"
-version = "0.3.78"
-
+version = "0.3.81"
 authors = ["Yury Fedoseev <yfedoseev@gmail.com>"]
-build = false
+build = "build.rs"
 include = [
     "/src/**/*",
     "/benches/**/*",
     "/Cargo.toml",
+    "/build.rs",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
     "/NOTICE",
     "/TRADEMARKS.md",
     "/README.md",
     "/include/**/*",
+    "!/src/**/_tests/**",
+    "!/src/**/*_tests.rs",
+    "!/src/**/test_support.rs",
 ]
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "The fastest Rust PDF library — 0.8ms mean, 5× faster than the industry leaders, 100% pass rate on 3,830 real-world PDFs. Text extraction, Markdown/HTML conversion, PDF creation and editing."
+description = "The fastest Rust PDF library — median 0.8 ms per document and 5× faster than the industry leaders on 3,830 conformance and regression PDFs, all of which pass. Text extraction, Markdown/HTML conversion, PDF creation and editing."
 homepage = "https://oxide.fyi"
 documentation = "https://pdf.oxide.fyi/docs/getting-started/rust"
 readme = "README.md"
@@ -53,10 +56,14 @@ repository = "https://github.com/yfedoseev/pdf_oxide"
 
 [package.metadata.docs.rs]
 features = [
-    "python",
     "logging",
     "debug-span-merging",
     "parallel",
+    "rendering",
+    "signatures",
+    "tsa-client",
+    "barcodes",
+    "ocr",
 ]
 rustdoc-args = [
     "--cfg",
@@ -66,8 +73,8 @@ rustdoc-args = [
 [package.metadata.cargo-machete]
 ignored = [
     "crc32fast", "criterion", "jpeg-encoder", "linfa", "linfa-clustering",
-    "getrandom_02", "md-5", "pdfium-render", "pkcs8", "spki", "tempfile",
-    "wasm-bindgen-test", "web-sys",
+    "fax", "getrandom_02", "hex-literal", "pdfium-render", "pkcs8",
+    "stringprep", "tokio", "wasm-bindgen-test", "weezl", "web-sys",
 ]
 
 [package.metadata.maturin]
@@ -78,20 +85,24 @@ python-source = "python"
 barcodes = [
     "dep:qrcode",
     "dep:barcoders",
+    "dep:datamatrix",
 ]
 cjk-form-fonts = []
 cjk-render-fallback = []
+corpus-tests = []
 debug-span-merging = []
 default = [
     "icc",
     "legacy-crypto",
+    "office",
 ]
+dev-tools = ["dep:env_logger"]
 fips = [
     "dep:aws-lc-rs",
     "aws-lc-rs/fips",
 ]
 gpu = [
-    "dep:ort",
+    "ocr-ort",
     "ml",
 ]
 icc = ["icc-qcms"]
@@ -100,20 +111,21 @@ icc-qcms = ["dep:qcms"]
 jpeg2000 = ["dep:hayro-jpeg2000"]
 legacy-crypto = ["dep:md-5"]
 logging = []
-ml = [
-    "ocr-tract",
-    "dep:linfa",
-    "dep:linfa-clustering",
-]
+ml = ["ocr-tract"]
 ocr = [
-    "dep:ort",
-    "dep:ndarray",
+    "ocr-tract",
     "dep:ureq",
+]
+ocr-model-tests = ["ocr"]
+ocr-ort = [
+    "ocr",
+    "dep:ort",
 ]
 ocr-tract = [
     "dep:tract-onnx",
     "dep:ndarray",
 ]
+office = ["dep:office_oxide"]
 parallel = ["dep:rayon"]
 python = [
     "pyo3",
@@ -150,10 +162,6 @@ system-fonts = [
     "dep:fontdb",
     "dep:harfrust",
 ]
-table-ml = [
-    "ml",
-    "dep:pdfium-render",
-]
 test-support = []
 tsa-client = [
     "signatures",
@@ -180,16 +188,13 @@ wasm-ocr = [
 
 [lib]
 name = "pdf_oxide"
-crate-type = [
-    "cdylib",
-    "rlib",
-    "staticlib",
-]
+crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [[bin]]
 name = "analyze_gaps"
 path = "src/bin/analyze_gaps.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "analyze_pdf_features"
@@ -214,6 +219,7 @@ path = "src/bin/debug_extract_text.rs"
 [[bin]]
 name = "debug_extraction"
 path = "src/bin/debug_extraction.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "export_to_html"
@@ -222,6 +228,7 @@ path = "src/bin/export_to_html.rs"
 [[bin]]
 name = "export_to_markdown"
 path = "src/bin/export_to_markdown.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "export_to_text"
@@ -242,10 +249,12 @@ path = "src/bin/validate_content.rs"
 [[bin]]
 name = "validate_dataset"
 path = "src/bin/validate_dataset.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "validate_structured"
 path = "src/bin/validate_structured.rs"
+required-features = ["dev-tools"]
 
 [dependencies.aes]
 version = "0.9"
@@ -257,7 +266,6 @@ optional = true
 
 [dependencies.barcoders]
 version = "2.0"
-features = ["image"]
 optional = true
 
 [dependencies.base64]
@@ -278,11 +286,8 @@ version = "1.12"
 [dependencies.cbc]
 version = "0.2"
 
-[dependencies.chrono]
-version = "0.4"
-
 [dependencies.cms]
-version = "0.3.0-pre.1"
+version = "0.3.0-rc.2"
 optional = true
 
 [dependencies.console_error_panic_hook]
@@ -294,6 +299,10 @@ version = "1"
 features = ["color"]
 optional = true
 
+[dependencies.datamatrix]
+version = "0.3"
+optional = true
+
 [dependencies.der]
 version = "0.8"
 optional = true
@@ -303,13 +312,11 @@ version = "0.8"
 
 [dependencies.env_logger]
 version = "0.11"
+optional = true
 
 [dependencies.fast_image_resize]
 version = "6"
 optional = true
-
-[dependencies.fax]
-version = "0.3"
 
 [dependencies.flate2]
 version = "1.1"
@@ -330,16 +337,16 @@ optional = true
 package = "getrandom"
 
 [dependencies.harfrust]
-version = "0.13"
+version = "0.16"
 optional = true
 
 [dependencies.hayro-jbig2]
-version = "0.3"
+version = "=0.4.0"
 optional = true
 default-features = false
 
 [dependencies.hayro-jpeg2000]
-version = "0.4"
+version = "=0.5.0"
 optional = true
 default-features = false
 
@@ -366,14 +373,6 @@ optional = true
 [dependencies.libc]
 version = "0.2"
 
-[dependencies.linfa]
-version = "0.8"
-optional = true
-
-[dependencies.linfa-clustering]
-version = "0.8"
-optional = true
-
 [dependencies.log]
 version = "0.4"
 
@@ -393,11 +392,12 @@ optional = true
 version = "8.0"
 
 [dependencies.office_oxide]
-version = "0.1.9"
+version = "0.1.12"
+optional = true
 default-features = false
 
 [dependencies.ort]
-version = "=2.0.0-rc.13"
+version = "=2.0.0-rc.15"
 features = [
     "ndarray",
     "load-dynamic",
@@ -406,7 +406,7 @@ optional = true
 default-features = false
 
 [dependencies.p12-keystore]
-version = "0.3.1"
+version = "0.4.1"
 optional = true
 
 [dependencies.p256]
@@ -417,16 +417,12 @@ optional = true
 version = "0.14"
 optional = true
 
-[dependencies.pdfium-render]
-version = "0.9"
-optional = true
-
 [dependencies.phf]
 version = "0.14"
 features = ["macros"]
 
 [dependencies.pkcs1]
-version = "0.8.0-rc.4"
+version = "0.8"
 optional = true
 
 [dependencies.pkcs8]
@@ -434,9 +430,9 @@ version = "0.11"
 optional = true
 
 [dependencies.pyo3]
-version = "0.29"
+version = "0.30"
 features = [
-    "abi3-py38",
+    "abi3-py311",
     "generate-import-lib",
     "multiple-pymethods",
 ]
@@ -451,7 +447,7 @@ version = "0.3"
 optional = true
 
 [dependencies.qrcode]
-version = "0.14"
+version = "0.15"
 optional = true
 
 [dependencies.quick-xml]
@@ -465,7 +461,8 @@ optional = true
 version = "1.13"
 
 [dependencies.rsa]
-version = "0.10.0-rc.18"
+version = "0.10.0"
+features = ["pkcs1v15"]
 optional = true
 
 [dependencies.serde]
@@ -497,18 +494,16 @@ version = "1.16"
 version = "0.8"
 optional = true
 
-[dependencies.stringprep]
-version = "0.1"
-
 [dependencies.subsetter]
 version = "0.2"
 
 [dependencies.taffy]
-version = "0.14"
+version = "0.15"
 features = [
     "std",
     "taffy_tree",
     "block_layout",
+    "float_layout",
     "flexbox",
     "grid",
 ]
@@ -522,7 +517,7 @@ version = "0.12"
 optional = true
 
 [dependencies.tract-onnx]
-version = "0.22"
+version = "0.23"
 optional = true
 
 [dependencies.ttf-parser]
@@ -530,6 +525,10 @@ version = "0.25"
 
 [dependencies.unicode-bidi]
 version = "0.3"
+features = [
+    "hardcoded-data",
+    "std",
+]
 default-features = false
 
 [dependencies.unicode-linebreak]
@@ -537,6 +536,12 @@ version = "0.1"
 
 [dependencies.unicode-normalization]
 version = "0.1"
+
+[dependencies.unicode-script]
+version = "0.5"
+
+[dependencies.unicode-segmentation]
+version = "1"
 
 [dependencies.ureq]
 version = "3"
@@ -560,9 +565,6 @@ version = "0.3"
 features = ["console"]
 optional = true
 
-[dependencies.weezl]
-version = "0.2"
-
 [dependencies.x509-parser]
 version = "0.18"
 optional = true
@@ -570,17 +572,29 @@ optional = true
 [dev-dependencies.crc32fast]
 version = "1.5"
 
+[dev-dependencies.env_logger]
+version = "0.11"
+
+[dev-dependencies.fax]
+version = "0.3"
+
 [dev-dependencies.hex-literal]
 version = "1.1.0"
 
 [dev-dependencies.jpeg-encoder]
 version = "0.7.1"
 
+[dev-dependencies.stringprep]
+version = "0.1"
+
 [dev-dependencies.tempfile]
 version = "3.27"
 
 [dev-dependencies.wasm-bindgen-test]
 version = "0.3"
+
+[dev-dependencies.weezl]
+version = "0.2"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.getrandom]
 version = "0.4"
@@ -592,14 +606,42 @@ features = ["wasm_js"]
 optional = true
 package = "getrandom"
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.js-sys]
+version = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.jiff]
+version = "1.0.1"
+features = [
+    "std",
+    "tz-system",
+    "tzdb-zoneinfo",
+]
+default-features = false
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies.criterion]
 version = "0.8"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread"]
+default-features = false
+
+[target.'cfg(target_os = "android")'.dependencies.jiff]
+version = "1.0.1"
+features = ["tzdb-concatenated"]
+default-features = false
+
+[target."cfg(windows)".dependencies.jiff]
+version = "1.0.1"
+features = ["tzdb-bundle-platform"]
+default-features = false
 
 [lints.clippy]
 collapsible_match = "allow"
 doc_overindented_list_items = "allow"
 enum_variant_names = "allow"
 explicit_counter_loop = "allow"
+iter_over_hash_type = "warn"
 manual_checked_ops = "allow"
 manual_find = "allow"
 match_like_matches_macro = "allow"
@@ -614,6 +656,27 @@ wrong_self_convention = "allow"
 [profile.bench]
 opt-level = 3
 lto = true
+
+[profile.dev.package.tract-core]
+opt-level = 3
+
+[profile.dev.package.tract-data]
+opt-level = 3
+
+[profile.dev.package.tract-hir]
+opt-level = 3
+
+[profile.dev.package.tract-linalg]
+opt-level = 3
+
+[profile.dev.package.tract-nnef]
+opt-level = 3
+
+[profile.dev.package.tract-onnx]
+opt-level = 3
+
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

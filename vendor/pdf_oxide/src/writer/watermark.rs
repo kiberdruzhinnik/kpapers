@@ -258,7 +258,7 @@ impl WatermarkAnnotation {
 
         // Calculate text position (centered in rect)
         // Approximate text width based on font size and character count
-        let approx_width = self.text.len() as f32 * self.font_size * 0.5;
+        let approx_width = self.text.chars().count() as f32 * self.font_size * 0.5;
         let text_x = (self.rect.width - approx_width) / 2.0;
         let text_y = (self.rect.height - self.font_size) / 2.0;
 
@@ -345,6 +345,8 @@ impl WatermarkAnnotation {
         f1.insert("Type".to_string(), Object::Name("Font".to_string()));
         f1.insert("Subtype".to_string(), Object::Name("Type1".to_string()));
         f1.insert("BaseFont".to_string(), Object::Name(self.font_name.clone()));
+        // The text is written as WinAnsi bytes (`escape_pdf_string`).
+        f1.insert("Encoding".to_string(), Object::Name("WinAnsiEncoding".to_string()));
         font_dict.insert("F1".to_string(), Object::Dictionary(f1));
         resources.insert("Font".to_string(), Object::Dictionary(font_dict));
 
@@ -377,112 +379,11 @@ impl WatermarkAnnotation {
     }
 }
 
-/// Escape special characters in PDF string.
+/// A literal string body for the text, in the WinAnsi encoding the font declares.
 fn escape_pdf_string(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '(' => result.push_str("\\("),
-            ')' => result.push_str("\\)"),
-            '\\' => result.push_str("\\\\"),
-            _ => result.push(c),
-        }
-    }
-    result
+    crate::fonts::encoding::winansi_literal_body(s)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_watermark_new() {
-        let wm = WatermarkAnnotation::new("TEST");
-        assert_eq!(wm.text(), "TEST");
-        assert_eq!(wm.opacity, 0.3);
-        assert_eq!(wm.rotation, 0.0);
-    }
-
-    #[test]
-    fn test_watermark_confidential() {
-        let wm = WatermarkAnnotation::confidential();
-        assert_eq!(wm.text(), "CONFIDENTIAL");
-        assert_eq!(wm.rotation, 45.0);
-        assert_eq!(wm.color, (0.8, 0.0, 0.0));
-    }
-
-    #[test]
-    fn test_watermark_with_settings() {
-        let wm = WatermarkAnnotation::new("DRAFT")
-            .with_rect(Rect::new(100.0, 200.0, 400.0, 200.0))
-            .with_opacity(0.5)
-            .with_rotation(30.0)
-            .with_font("Courier", 36.0)
-            .with_color(0.0, 0.0, 1.0);
-
-        assert_eq!(wm.opacity, 0.5);
-        assert_eq!(wm.rotation, 30.0);
-        assert_eq!(wm.font_name, "Courier");
-        assert_eq!(wm.font_size, 36.0);
-        assert_eq!(wm.color, (0.0, 0.0, 1.0));
-    }
-
-    #[test]
-    fn test_watermark_fixed_print() {
-        let wm = WatermarkAnnotation::new("PRINT ONLY").fixed_print(true);
-        assert!(wm.fixed_print.is_some());
-
-        let wm2 = WatermarkAnnotation::new("NO PRINT").fixed_print(false);
-        assert!(wm2.fixed_print.is_none());
-    }
-
-    #[test]
-    fn test_watermark_build() {
-        let wm = WatermarkAnnotation::new("TEST").with_rect(Rect::new(100.0, 200.0, 300.0, 100.0));
-
-        let page_ref = ObjectRef::new(5, 0);
-        let dict = wm.build(page_ref);
-
-        assert!(dict.contains_key("Type"));
-        assert!(dict.contains_key("Subtype"));
-        assert!(dict.contains_key("Rect"));
-        assert!(dict.contains_key("AP"));
-
-        if let Some(Object::Name(subtype)) = dict.get("Subtype") {
-            assert_eq!(subtype, "Watermark");
-        }
-    }
-
-    #[test]
-    fn test_watermark_with_fixed_print_build() {
-        let wm = WatermarkAnnotation::new("PRINT ONLY")
-            .with_rect(Rect::new(0.0, 0.0, 612.0, 792.0))
-            .with_fixed_print(10.0, 20.0);
-
-        let page_ref = ObjectRef::new(5, 0);
-        let dict = wm.build(page_ref);
-
-        assert!(dict.contains_key("FixedPrint"));
-
-        if let Some(Object::Dictionary(fp)) = dict.get("FixedPrint") {
-            assert!(fp.contains_key("H"));
-            assert!(fp.contains_key("V"));
-        }
-    }
-
-    #[test]
-    fn test_escape_pdf_string() {
-        assert_eq!(escape_pdf_string("hello"), "hello");
-        assert_eq!(escape_pdf_string("test(1)"), "test\\(1\\)");
-        assert_eq!(escape_pdf_string("back\\slash"), "back\\\\slash");
-    }
-
-    #[test]
-    fn test_opacity_clamping() {
-        let wm1 = WatermarkAnnotation::new("TEST").with_opacity(-0.5);
-        assert_eq!(wm1.opacity, 0.0);
-
-        let wm2 = WatermarkAnnotation::new("TEST").with_opacity(1.5);
-        assert_eq!(wm2.opacity, 1.0);
-    }
-}
+#[path = "_tests/watermark__tests.rs"]
+mod tests;

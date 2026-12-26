@@ -24,8 +24,29 @@ use std::collections::HashMap;
 /// definitions and extracts `dup CODE /GLYPHNAME put` entries.
 ///
 /// Returns a HashMap mapping character codes (u8) to Unicode characters,
-/// or None if no custom encoding is found.
+/// or None if no custom encoding is found. A code whose glyph name stands for
+/// several characters (`f_f_i`) has no single character and is left out;
+/// `parse_type1_encoding_text` keeps it.
 pub fn parse_type1_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
+    let map = super::font_dict::single_char_entries(&parse_type1_encoding_text(font_data)?);
+    (!map.is_empty()).then_some(map)
+}
+
+/// [`parse_type1_encoding`] as code → text, the text of a compound glyph
+/// name being every component's character (Adobe Glyph List specification
+/// section 2: `f_f_i` → "ffi").
+pub(crate) fn parse_type1_encoding_text(font_data: &[u8]) -> Option<HashMap<u8, String>> {
+    parse_type1_encoding_text_with(font_data, |_| None)
+}
+
+/// [`parse_type1_encoding_text`], with `font_names` consulted for a glyph
+/// name the Adobe Glyph List does not know: a font's own glyph set, such as
+/// ZapfDingbats' `a1`…`a191` (ISO 32000-1:2008 Annex D.6), which a subset's
+/// built-in encoding names (`dup 51 /a19 put`).
+pub(crate) fn parse_type1_encoding_text_with(
+    font_data: &[u8],
+    font_names: impl Fn(&str) -> Option<char>,
+) -> Option<HashMap<u8, String>> {
     // Find the /Encoding keyword in the clear text section.
     // The clear text section ends at "currentfile eexec" or at binary data.
     // We search within the first portion of the file (clear text is typically <10KB).
@@ -65,8 +86,10 @@ pub fn parse_type1_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
         // Parse: whitespace CODE whitespace /GLYPHNAME whitespace put
         let remaining = &search_data[pos..search_limit.min(search_data.len())];
         if let Some((code, glyph_name, consumed)) = parse_dup_entry(remaining) {
-            if let Some(unicode_char) = super::font_dict::glyph_name_to_unicode(&glyph_name) {
-                encoding_map.insert(code, unicode_char);
+            let text = super::font_dict::glyph_name_to_unicode_string(&glyph_name)
+                .or_else(|| font_names(&glyph_name).map(String::from));
+            if let Some(text) = text {
+                encoding_map.insert(code, text);
             }
             pos += consumed;
         }
@@ -167,82 +190,5 @@ fn is_glyph_name_char(b: u8) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_type1_encoding_basic() {
-        let font_data = b"/Encoding 256 array\n\
-            0 1 255 {1 index exch /.notdef put} for\n\
-            dup 65 /A put\n\
-            dup 66 /B put\n\
-            dup 97 /a put\n\
-            readonly def\n";
-
-        let map = parse_type1_encoding(font_data).unwrap();
-        assert_eq!(map.get(&65), Some(&'A'));
-        assert_eq!(map.get(&66), Some(&'B'));
-        assert_eq!(map.get(&97), Some(&'a'));
-    }
-
-    #[test]
-    fn test_parse_type1_encoding_ligatures() {
-        let font_data = b"/Encoding 256 array\n\
-            0 1 255 {1 index exch /.notdef put} for\n\
-            dup 11 /ff put\n\
-            dup 12 /fi put\n\
-            dup 14 /ffi put\n\
-            readonly def\n";
-
-        let map = parse_type1_encoding(font_data).unwrap();
-        assert_eq!(map.get(&11), Some(&'\u{FB00}')); // ff ligature
-        assert_eq!(map.get(&12), Some(&'\u{FB01}')); // fi ligature
-        assert_eq!(map.get(&14), Some(&'\u{FB03}')); // ffi ligature
-    }
-
-    #[test]
-    fn test_parse_type1_encoding_standard() {
-        let font_data = b"/Encoding StandardEncoding def\n";
-        assert!(parse_type1_encoding(font_data).is_none());
-    }
-
-    #[test]
-    fn test_parse_type1_encoding_empty() {
-        let font_data = b"no encoding here";
-        assert!(parse_type1_encoding(font_data).is_none());
-    }
-
-    #[test]
-    fn test_parse_type1_cmr_style_encoding() {
-        // Simulate CMR-style Type1 font with ligatures and standard characters
-        let font_data = b"%!PS-AdobeFont-1.0: CMR9 003.002\n\
-            /Encoding 256 array\n\
-            0 1 255 {1 index exch /.notdef put} for\n\
-            dup 11 /ff put\n\
-            dup 12 /fi put\n\
-            dup 13 /fl put\n\
-            dup 14 /ffi put\n\
-            dup 15 /ffl put\n\
-            dup 65 /A put\n\
-            dup 97 /a put\n\
-            dup 48 /zero put\n\
-            dup 58 /colon put\n\
-            dup 123 /endash put\n\
-            readonly def\n\
-            currentdict end\n\
-            currentfile eexec\n";
-
-        let map = parse_type1_encoding(font_data).unwrap();
-        assert_eq!(map.len(), 10);
-        assert_eq!(map.get(&11), Some(&'\u{FB00}')); // ff ligature
-        assert_eq!(map.get(&12), Some(&'\u{FB01}')); // fi ligature
-        assert_eq!(map.get(&13), Some(&'\u{FB02}')); // fl ligature
-        assert_eq!(map.get(&14), Some(&'\u{FB03}')); // ffi ligature
-        assert_eq!(map.get(&15), Some(&'\u{FB04}')); // ffl ligature
-        assert_eq!(map.get(&65), Some(&'A'));
-        assert_eq!(map.get(&97), Some(&'a'));
-        assert_eq!(map.get(&48), Some(&'0'));
-        assert_eq!(map.get(&58), Some(&':'));
-        assert_eq!(map.get(&123), Some(&'\u{2013}')); // endash
-    }
-}
+#[path = "_tests/type1_encoding__tests.rs"]
+mod tests;

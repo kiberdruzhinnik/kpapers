@@ -1,4 +1,4 @@
-//! Flat arena DOM built from the HTML tokenizer (HTML-2).
+//! Flat arena DOM built from the HTML tokenizer.
 //!
 //! Trades expressiveness for cheap traversal: every node is an entry
 //! in `Dom::nodes`; references between nodes are `NodeId` (a `u32`
@@ -7,13 +7,13 @@
 //! [`DomElement`] is a `Copy` handle pairing a `NodeId` with a
 //! `&Dom`. It implements [`super::super::css::Element`] so the cascade
 //! engine matches selectors against real document nodes — closing the
-//! loop from CSS-4 (Element trait + matcher) through CSS-5 (cascade).
+//! loop from the selector matcher (Element trait + matcher) through the cascade.
 //!
 //! Tree construction handles the common implicit-close cases that
-//! showed up in the v0.3.35 fixtures (`<p>` auto-closes when another
+//! showed up in the fixtures (`<p>` auto-closes when another
 //! `<p>` opens; `<li>` auto-closes when another `<li>` opens). The
 //! full WHATWG insertion-mode state machine is *not* implemented —
-//! v0.3.35 documents that callers needing wild-HTML tolerance should
+//! The current implementation documents that callers needing wild-HTML tolerance should
 //! preprocess.
 
 use crate::html_css::css::matcher::{Element, ElementChildren};
@@ -165,11 +165,26 @@ const CLOSES_P_ON_OPEN: &[&str] = &[
     "ul",
 ];
 
+/// The deepest an element may be nested in a parsed [`Dom`].
+///
+/// Box-tree construction, layout and painting each walk the tree recursively,
+/// one stack frame per level, so an unbounded depth is a stack overflow. An
+/// element opened deeper than this is attached to the deepest element allowed
+/// — its content is kept, one level up — as browsers' HTML parsers cap their
+/// tree depth (Blink at 512).
+pub const MAX_DOM_DEPTH: usize = 256;
+
 /// Parse an HTML source string into a [`Dom`].
+///
+/// Nesting past [`MAX_DOM_DEPTH`] is flattened into the deepest element
+/// allowed.
 pub fn parse_document(input: &str) -> Dom {
     let tokens = tokenize(input);
     let mut dom = Dom::new();
     let mut stack: Vec<NodeId> = vec![Dom::ROOT];
+    // Tags opened past MAX_DOM_DEPTH: never pushed on `stack`, so their end
+    // tags are matched here rather than closing an ancestor.
+    let mut flattened: Vec<String> = Vec::new();
 
     for tok in tokens {
         match tok {
@@ -208,8 +223,8 @@ pub fn parse_document(input: &str) -> Dom {
             },
             HtmlToken::RawText { host_tag, body } => {
                 // Synthesize a host element with one RawText child so
-                // CSS-3 (selectors) can still match `style`, `script`,
-                // and HTML-3 can extract the body via NodeKind::RawText
+                // selectors can still match `style`, `script`,
+                // and stylesheet extraction can extract the body via NodeKind::RawText
                 // child.
                 let parent = *stack.last().unwrap();
                 let host = push_child(
@@ -260,10 +275,20 @@ pub fn parse_document(input: &str) -> Dom {
                     },
                 );
                 if !self_closing {
-                    stack.push(new_id);
+                    // `stack` holds the root too, so its length is the depth
+                    // a child of `new_id` would have.
+                    if stack.len() <= MAX_DOM_DEPTH {
+                        stack.push(new_id);
+                    } else {
+                        flattened.push(name);
+                    }
                 }
             },
             HtmlToken::EndTag { name } => {
+                if flattened.last() == Some(&name) {
+                    flattened.pop();
+                    continue;
+                }
                 // Pop until we find a matching open tag, or until we
                 // can't (forgive over-eager closes by leaving the
                 // stack alone).
@@ -285,7 +310,74 @@ pub fn parse_document(input: &str) -> Dom {
         }
     }
 
+    imply_html_and_body(&mut dom);
     dom
+}
+
+/// HTML §13.2.6.4: a document without `html` and `body` start tags has them
+/// implied — its content is body content. Without them a fragment's first
+/// element stood as the root element, so `body { … }` rules matched nothing
+/// and CSS 2.1 §14.2's canvas propagation read the wrong element. A document
+/// that writes `html` keeps it; a `body` is implied inside an `html` that
+/// lacks one, around everything but its `head`.
+fn imply_html_and_body(dom: &mut Dom) {
+    let is_tag = |dom: &Dom, id: NodeId, name: &str| matches!(&dom.nodes[id as usize].kind, NodeKind::Element { tag, .. } if tag == name);
+    let element_node = |tag: &str, parent: NodeId| Node {
+        kind: NodeKind::Element {
+            tag: tag.to_string(),
+            attrs: Vec::new(),
+        },
+        parent: Some(parent),
+        children: Vec::new(),
+    };
+    // Move `children` under `new_parent`, keeping their order.
+    fn reparent(dom: &mut Dom, children: &[NodeId], new_parent: NodeId) {
+        for &c in children {
+            dom.nodes[c as usize].parent = Some(new_parent);
+            dom.nodes[new_parent as usize].children.push(c);
+        }
+    }
+
+    let root_children = dom.nodes[Dom::ROOT as usize].children.clone();
+    let html = match root_children
+        .iter()
+        .copied()
+        .find(|&c| is_tag(dom, c, "html"))
+    {
+        Some(html) => html,
+        None => {
+            if root_children.is_empty() {
+                return;
+            }
+            dom.nodes[Dom::ROOT as usize].children.clear();
+            let html = push_child(dom, Dom::ROOT, element_node("html", Dom::ROOT));
+            // A doctype or comment ahead of the content stays where it is;
+            // elements and text are the document's body.
+            let (kept, moved): (Vec<NodeId>, Vec<NodeId>) = root_children
+                .iter()
+                .copied()
+                .partition(|&c| matches!(dom.nodes[c as usize].kind, NodeKind::Comment(_)));
+            let mut root_kids = kept;
+            root_kids.push(html);
+            dom.nodes[Dom::ROOT as usize].children = root_kids;
+            let body = push_child(dom, html, element_node("body", html));
+            reparent(dom, &moved, body);
+            return;
+        },
+    };
+    let html_children = dom.nodes[html as usize].children.clone();
+    if html_children.iter().any(|&c| is_tag(dom, c, "body")) {
+        return;
+    }
+    let (kept, moved): (Vec<NodeId>, Vec<NodeId>) = html_children.iter().copied().partition(|&c| {
+        is_tag(dom, c, "head") || matches!(dom.nodes[c as usize].kind, NodeKind::Comment(_))
+    });
+    if moved.is_empty() {
+        return;
+    }
+    dom.nodes[html as usize].children = kept;
+    let body = push_child(dom, html, element_node("body", html));
+    reparent(dom, &moved, body);
 }
 
 fn push_child(dom: &mut Dom, parent: NodeId, mut node: Node) -> NodeId {
@@ -307,7 +399,7 @@ fn stack_top_is(dom: &Dom, stack: &[NodeId], tag_name: &str) -> bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// DomElement — Copy handle implementing the CSS-4 Element trait
+// DomElement — Copy handle implementing the selector matcher's Element trait
 // ─────────────────────────────────────────────────────────────────────
 
 /// Cheap (`Copy`) handle that pairs a [`NodeId`] with the [`Dom`]
@@ -448,179 +540,5 @@ impl<'a> DomElement<'a> {
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::html_css::css::matcher::{match_selector_list, Element as CssElement};
-    use crate::html_css::css::parser::{parse_stylesheet, Rule};
-    use crate::html_css::css::selectors::parse_selector_list;
-
-    fn dom(html: &str) -> Dom {
-        parse_document(html)
-    }
-
-    fn first_element(d: &Dom, tag: &str) -> NodeId {
-        d.find_by_tag(tag)
-            .unwrap_or_else(|| panic!("must find <{tag}>"))
-    }
-
-    #[test]
-    fn parse_simple_paragraph() {
-        let d = dom("<p>hello</p>");
-        let p = first_element(&d, "p");
-        let kids = &d.node(p).children;
-        assert_eq!(kids.len(), 1);
-        match &d.node(kids[0]).kind {
-            NodeKind::Text(s) => assert_eq!(s, "hello"),
-            other => panic!("expected text, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_attributes() {
-        let d = dom(r#"<a href="x" class="foo bar" id="z">link</a>"#);
-        let a = first_element(&d, "a");
-        let el = d.element(a).unwrap();
-        assert_eq!(el.id(), Some("z"));
-        assert!(el.has_class("foo"));
-        assert!(el.has_class("bar"));
-        assert!(!el.has_class("baz"));
-        assert_eq!(el.attribute("href"), Some("x"));
-    }
-
-    #[test]
-    fn nested_structure() {
-        let d = dom("<div><p>a</p><p>b</p></div>");
-        let div = first_element(&d, "div");
-        let kids = &d.node(div).children;
-        assert_eq!(kids.len(), 2);
-        for &k in kids {
-            assert!(matches!(d.node(k).kind, NodeKind::Element { ref tag, .. } if tag == "p"));
-        }
-    }
-
-    #[test]
-    fn implicit_p_close_on_new_block() {
-        let d = dom("<p>first<p>second");
-        // Should produce two sibling <p>s, not nested.
-        let body_or_root = Dom::ROOT;
-        let kids = &d.node(body_or_root).children;
-        assert_eq!(
-            kids.iter()
-                .filter(
-                    |&&k| matches!(d.node(k).kind, NodeKind::Element { ref tag, .. } if tag == "p")
-                )
-                .count(),
-            2
-        );
-    }
-
-    #[test]
-    fn implicit_li_close() {
-        let d = dom("<ul><li>a<li>b<li>c</ul>");
-        let ul = first_element(&d, "ul");
-        let kids = &d.node(ul).children;
-        let li_count = kids
-            .iter()
-            .filter(
-                |&&k| matches!(d.node(k).kind, NodeKind::Element { ref tag, .. } if tag == "li"),
-            )
-            .count();
-        assert_eq!(li_count, 3);
-    }
-
-    #[test]
-    fn void_element_no_close_needed() {
-        let d = dom("<div><br><br><br></div>");
-        let div = first_element(&d, "div");
-        assert_eq!(d.node(div).children.len(), 3);
-    }
-
-    #[test]
-    fn style_block_preserved_as_raw_text() {
-        let d = dom("<head><style>p{color:red;}</style></head>");
-        let style = first_element(&d, "style");
-        let kid = d.node(style).children[0];
-        match &d.node(kid).kind {
-            NodeKind::RawText { body, .. } => assert!(body.contains("color:red")),
-            other => panic!("expected RawText, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn entities_decoded_in_text() {
-        let d = dom("<p>Bread &amp; butter</p>");
-        let p = first_element(&d, "p");
-        let kid = d.node(p).children[0];
-        if let NodeKind::Text(s) = &d.node(kid).kind {
-            assert_eq!(s, "Bread & butter");
-        } else {
-            panic!();
-        }
-    }
-
-    // ---- Element trait integration with the CSS matcher -----------
-
-    #[test]
-    fn cascade_matches_against_dom() {
-        let d = dom(
-            r#"<html><body><div id="main" class="container"><p class="lead">x</p></div></body></html>"#,
-        );
-        let p = first_element(&d, "p");
-        let pe = d.element(p).unwrap();
-
-        let ss = parse_stylesheet("p.lead {}").unwrap();
-        let r = match &ss.rules[0] {
-            Rule::Qualified(q) => q,
-            _ => unreachable!(),
-        };
-        let list = parse_selector_list(&r.prelude).unwrap();
-        assert!(match_selector_list(&list, pe));
-    }
-
-    #[test]
-    fn descendant_combinator_via_dom() {
-        let d = dom(r#"<html><body><div id="main"><span><a>x</a></span></div></body></html>"#);
-        let a = first_element(&d, "a");
-        let ae = d.element(a).unwrap();
-
-        let ss = parse_stylesheet("#main a {}").unwrap();
-        let r = match &ss.rules[0] {
-            Rule::Qualified(q) => q,
-            _ => unreachable!(),
-        };
-        let list = parse_selector_list(&r.prelude).unwrap();
-        assert!(match_selector_list(&list, ae));
-    }
-
-    #[test]
-    fn nth_child_via_dom() {
-        let d = dom("<ul><li>a</li><li>b</li><li>c</li></ul>");
-        let lis: Vec<NodeId> = d
-            .iter_elements()
-            .filter(
-                |&id| matches!(d.node(id).kind, NodeKind::Element { ref tag, .. } if tag == "li"),
-            )
-            .collect();
-        assert_eq!(lis.len(), 3);
-        let pe2 = d.element(lis[1]).unwrap();
-        assert_eq!(pe2.sibling_index(), 2);
-    }
-
-    #[test]
-    fn parent_skips_document_root() {
-        let d = dom("<html><body></body></html>");
-        let html = d.element(first_element(&d, "html")).unwrap();
-        // <html>'s parent is the synthetic Document, but we mask that
-        // out so :root matches.
-        assert!(html.parent().is_none());
-    }
-
-    #[test]
-    fn case_insensitive_attribute_lookup() {
-        let d = dom(r#"<input TYPE="text">"#);
-        let inp = d.element(first_element(&d, "input")).unwrap();
-        // attribute() lookup is case-insensitive.
-        assert_eq!(inp.attribute("type"), Some("text"));
-        assert_eq!(inp.attribute("TYPE"), Some("text"));
-    }
-}
+#[path = "_tests/dom__tests.rs"]
+mod tests;
