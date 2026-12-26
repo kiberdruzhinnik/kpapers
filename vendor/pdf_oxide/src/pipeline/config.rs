@@ -6,6 +6,10 @@
 //! - SpacingConfig
 //! - ConversionOptions
 
+// The presets and defaults below still fill the two deprecated spacing
+// fields of `TextPipelineConfig` (kept until 0.4.0).
+#![allow(deprecated)]
+
 /// Logging detail level for extraction pipeline.
 ///
 /// Controls the verbosity of logging output during text extraction.
@@ -67,6 +71,11 @@ pub enum DocumentType {
 
 impl DocumentType {
     /// Create optimized TextPipelineConfig for this document type
+    ///
+    /// A preset chooses the reading-order strategy, what is kept of the
+    /// layout, and whether hyphenation is reconstructed. It does not change
+    /// how word gaps are measured: that is one rule, the font's own advances
+    /// (ISO 32000-1 §9.4.4), for every document and every script.
     pub fn create_config(&self) -> TextPipelineConfig {
         match self {
             Self::Academic => Self::academic_config(),
@@ -80,11 +89,8 @@ impl DocumentType {
 
     fn academic_config() -> TextPipelineConfig {
         TextPipelineConfig {
-            spacing: SpacingConfig { word_margin: 0.1 },
-            tj_threshold: TjThresholdConfig {
-                space_insertion_threshold: -120.0,
-                use_adaptive: true, // Strict spacing
-            },
+            spacing: SpacingConfig::default(),
+            tj_threshold: TjThresholdConfig::default(),
             reading_order: ReadingOrderConfig {
                 strategy: ReadingOrderStrategyType::StructureTreeFirst,
             },
@@ -98,8 +104,14 @@ impl DocumentType {
                 embed_images: true,
                 include_form_fields: true,
                 include_artifacts: true,
+                document_body_font_size: None,
+                outline_headings: None,
+                page_images: None,
+                page_extent: None,
+                hyphens_declared: false,
+                hyphenated_words: None,
             },
-            word_boundary_mode: WordBoundaryMode::Primary,
+            word_boundary_mode: WordBoundaryMode::default(),
             enable_hyphenation_reconstruction: true, // Aggressive hyphenation
             log_level: LogLevel::Info,
             collect_metrics: false,
@@ -108,11 +120,8 @@ impl DocumentType {
 
     fn business_config() -> TextPipelineConfig {
         TextPipelineConfig {
-            spacing: SpacingConfig { word_margin: 0.1 },
-            tj_threshold: TjThresholdConfig {
-                space_insertion_threshold: -120.0,
-                use_adaptive: true, // Strict boundaries
-            },
+            spacing: SpacingConfig::default(),
+            tj_threshold: TjThresholdConfig::default(),
             reading_order: ReadingOrderConfig {
                 strategy: ReadingOrderStrategyType::XYCut,
             },
@@ -126,8 +135,14 @@ impl DocumentType {
                 embed_images: true,
                 include_form_fields: true,
                 include_artifacts: true,
+                document_body_font_size: None,
+                outline_headings: None,
+                page_images: None,
+                page_extent: None,
+                hyphens_declared: false,
+                hyphenated_words: None,
             },
-            word_boundary_mode: WordBoundaryMode::Primary,
+            word_boundary_mode: WordBoundaryMode::default(),
             enable_hyphenation_reconstruction: true,
             log_level: LogLevel::Info,
             collect_metrics: false,
@@ -136,11 +151,8 @@ impl DocumentType {
 
     fn novel_config() -> TextPipelineConfig {
         TextPipelineConfig {
-            spacing: SpacingConfig { word_margin: 0.15 }, // Slightly relaxed
-            tj_threshold: TjThresholdConfig {
-                space_insertion_threshold: -100.0, // Relaxed
-                use_adaptive: false,
-            },
+            spacing: SpacingConfig::default(),
+            tj_threshold: TjThresholdConfig::default(),
             reading_order: ReadingOrderConfig {
                 strategy: ReadingOrderStrategyType::Simple,
             },
@@ -154,8 +166,14 @@ impl DocumentType {
                 embed_images: true,
                 include_form_fields: true,
                 include_artifacts: true,
+                document_body_font_size: None,
+                outline_headings: None,
+                page_images: None,
+                page_extent: None,
+                hyphens_declared: false,
+                hyphenated_words: None,
             },
-            word_boundary_mode: WordBoundaryMode::Tiebreaker,
+            word_boundary_mode: WordBoundaryMode::default(),
             enable_hyphenation_reconstruction: true, // Essential for novels
             log_level: LogLevel::Info,
             collect_metrics: false,
@@ -164,11 +182,8 @@ impl DocumentType {
 
     fn cjk_config() -> TextPipelineConfig {
         TextPipelineConfig {
-            spacing: SpacingConfig { word_margin: 0.05 }, // Tighter for CJK
-            tj_threshold: TjThresholdConfig {
-                space_insertion_threshold: -80.0, // CJK-aware
-                use_adaptive: true,
-            },
+            spacing: SpacingConfig::default(),
+            tj_threshold: TjThresholdConfig::default(),
             reading_order: ReadingOrderConfig {
                 strategy: ReadingOrderStrategyType::StructureTreeFirst,
             },
@@ -182,8 +197,14 @@ impl DocumentType {
                 embed_images: true,
                 include_form_fields: true,
                 include_artifacts: true,
+                document_body_font_size: None,
+                outline_headings: None,
+                page_images: None,
+                page_extent: None,
+                hyphens_declared: false,
+                hyphenated_words: None,
             },
-            word_boundary_mode: WordBoundaryMode::Primary,
+            word_boundary_mode: WordBoundaryMode::default(),
             enable_hyphenation_reconstruction: false, // Not applicable to CJK
             log_level: LogLevel::Info,
             collect_metrics: false,
@@ -192,11 +213,8 @@ impl DocumentType {
 
     fn rtl_config() -> TextPipelineConfig {
         TextPipelineConfig {
-            spacing: SpacingConfig { word_margin: 0.1 },
-            tj_threshold: TjThresholdConfig {
-                space_insertion_threshold: -120.0,
-                use_adaptive: true,
-            },
+            spacing: SpacingConfig::default(),
+            tj_threshold: TjThresholdConfig::default(),
             reading_order: ReadingOrderConfig {
                 strategy: ReadingOrderStrategyType::StructureTreeFirst,
             },
@@ -210,8 +228,14 @@ impl DocumentType {
                 embed_images: true,
                 include_form_fields: true,
                 include_artifacts: true,
+                document_body_font_size: None,
+                outline_headings: None,
+                page_images: None,
+                page_extent: None,
+                hyphens_declared: false,
+                hyphenated_words: None,
             },
-            word_boundary_mode: WordBoundaryMode::Tiebreaker,
+            word_boundary_mode: WordBoundaryMode::default(),
             enable_hyphenation_reconstruction: false, // Different rules
             log_level: LogLevel::Info,
             collect_metrics: false,
@@ -226,9 +250,12 @@ impl DocumentType {
             return Self::Generic;
         }
 
-        let cjk_ratio = Self::count_cjk_chars(sample) as f32 / sample.len() as f32;
-        let rtl_ratio = Self::count_rtl_chars(sample) as f32 / sample.len() as f32;
-        let special_ratio = Self::count_special_chars(sample) as f32 / sample.len() as f32;
+        // Shares of the sample's characters, not of its UTF-8 bytes: an
+        // ideograph is one character and three bytes.
+        let chars = sample.chars().count() as f32;
+        let cjk_ratio = Self::count_cjk_chars(sample) as f32 / chars;
+        let rtl_ratio = Self::count_rtl_chars(sample) as f32 / chars;
+        let special_ratio = Self::count_special_chars(sample) as f32 / chars;
 
         // CJK if >10% of text is CJK characters
         if cjk_ratio > 0.1 {
@@ -260,31 +287,16 @@ impl DocumentType {
 
     fn count_cjk_chars(text: &str) -> usize {
         text.chars()
-            .filter(|c| {
-                let code = *c as u32;
-                matches!(
-                    code,
-                    0x3040..=0x309F   // Hiragana
-                    | 0x30A0..=0x30FF // Katakana
-                    | 0x3400..=0x4DBF // CJK Ext A
-                    | 0x4E00..=0x9FFF // CJK
-                    | 0xAC00..=0xD7AF // Hangul (Korean)
-                )
-            })
+            .filter(|&c| crate::text::script_class::is_cjk_or_hangul(c))
             .count()
     }
 
+    /// Characters of a right-to-left script, by their bidirectional class
+    /// (UAX #9: R or AL), presentation forms as much as base letters.
     fn count_rtl_chars(text: &str) -> usize {
+        use unicode_bidi::BidiClass;
         text.chars()
-            .filter(|c| {
-                let code = *c as u32;
-                matches!(
-                    code,
-                    0x0590..=0x05FF   // Hebrew
-                    | 0x0600..=0x06FF // Arabic
-                    | 0x0750..=0x077F // Arabic Supplement
-                )
-            })
+            .filter(|&c| matches!(unicode_bidi::bidi_class(c), BidiClass::R | BidiClass::AL))
             .count()
     }
 
@@ -393,10 +405,18 @@ pub enum WordBoundaryMode {
 /// and provides a single configuration point for the entire pipeline.
 #[derive(Debug, Clone)]
 pub struct TextPipelineConfig {
-    /// Spacing configuration for span merging
+    /// Spacing configuration for span merging. Not read.
+    #[deprecated(
+        since = "0.3.80",
+        note = "no pipeline stage reads it: the word space between two runs is decided by each surface's bar in `pipeline::converters::word_space_bar`, so setting it has no effect; removal is planned for 0.4.0"
+    )]
     pub spacing: SpacingConfig,
 
-    /// TJ offset threshold configuration
+    /// TJ offset threshold configuration. Not read.
+    #[deprecated(
+        since = "0.3.80",
+        note = "no pipeline stage reads it: TJ offsets are judged while the content stream is read, by `TextExtractionConfig` (or an `ExtractionProfile`), so setting it has no effect; removal is planned for 0.4.0"
+    )]
     pub tj_threshold: TjThresholdConfig,
 
     /// Reading order strategy to use
@@ -466,10 +486,10 @@ impl TextPipelineConfig {
         doc_type.create_config()
     }
 
-    /// Create config with pdfplumber-compatible defaults.
-    ///
-    /// Uses word_margin = 0.1 and simple reading order.
-    pub fn pdfplumber_compatible() -> Self {
+    /// A config that reads spans in simple top-to-bottom, left-to-right order
+    /// and decides word boundaries by the `TJ` tiebreaker, with a fixed `TJ`
+    /// threshold of -120 and a word margin of 0.1.
+    pub fn simple_reading_order() -> Self {
         Self {
             spacing: SpacingConfig { word_margin: 0.1 },
             tj_threshold: TjThresholdConfig {
@@ -485,6 +505,15 @@ impl TextPipelineConfig {
             log_level: LogLevel::default(),
             collect_metrics: false,
         }
+    }
+
+    /// The former name of [`Self::simple_reading_order`].
+    #[deprecated(
+        since = "0.3.80",
+        note = "renamed `simple_reading_order`, after what it configures; removal is planned for 0.4.0"
+    )]
+    pub fn pdfplumber_compatible() -> Self {
+        Self::simple_reading_order()
     }
 
     /// Create from legacy ConversionOptions for backwards compatibility.
@@ -534,6 +563,12 @@ impl TextPipelineConfig {
                 embed_images: opts.embed_images,
                 include_form_fields: opts.include_form_fields,
                 include_artifacts: opts.include_artifacts,
+                document_body_font_size: None,
+                outline_headings: None,
+                page_images: None,
+                page_extent: None,
+                hyphens_declared: false,
+                hyphenated_words: None,
             },
             word_boundary_mode: WordBoundaryMode::Tiebreaker, // Keep old behavior compatible
             enable_hyphenation_reconstruction: true,
@@ -604,355 +639,24 @@ impl TextPipelineConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_log_level_default() {
-        assert_eq!(LogLevel::default(), LogLevel::Info);
-    }
-
-    #[test]
-    fn test_log_level_should_log() {
-        let info_level = LogLevel::Info;
-        assert!(info_level.should_log(LogLevel::Error));
-        assert!(info_level.should_log(LogLevel::Warn));
-        assert!(info_level.should_log(LogLevel::Info));
-        assert!(!info_level.should_log(LogLevel::Debug));
-        assert!(!info_level.should_log(LogLevel::Trace));
-
-        let debug_level = LogLevel::Debug;
-        assert!(debug_level.should_log(LogLevel::Error));
-        assert!(debug_level.should_log(LogLevel::Warn));
-        assert!(debug_level.should_log(LogLevel::Info));
-        assert!(debug_level.should_log(LogLevel::Debug));
-        assert!(!debug_level.should_log(LogLevel::Trace));
-
-        let trace_level = LogLevel::Trace;
-        assert!(trace_level.should_log(LogLevel::Error));
-        assert!(trace_level.should_log(LogLevel::Warn));
-        assert!(trace_level.should_log(LogLevel::Info));
-        assert!(trace_level.should_log(LogLevel::Debug));
-        assert!(trace_level.should_log(LogLevel::Trace));
-    }
-
-    #[test]
-    fn test_config_log_level_default() {
-        let config = TextPipelineConfig::default();
-        assert_eq!(config.log_level, LogLevel::Info);
-    }
-
-    #[test]
-    fn test_config_with_log_level() {
-        let config = TextPipelineConfig::default().with_log_level(LogLevel::Debug);
-        assert_eq!(config.log_level, LogLevel::Debug);
-    }
-
-    #[test]
-    fn test_config_with_log_level_trace() {
-        let config = TextPipelineConfig::default().with_log_level(LogLevel::Trace);
-        assert_eq!(config.log_level, LogLevel::Trace);
-    }
-
-    #[test]
-    fn test_config_with_log_level_error() {
-        let config = TextPipelineConfig::default().with_log_level(LogLevel::Error);
-        assert_eq!(config.log_level, LogLevel::Error);
-    }
-
-    #[test]
-    fn test_pdfplumber_compatible_has_log_level() {
-        let config = TextPipelineConfig::pdfplumber_compatible();
-        assert_eq!(config.log_level, LogLevel::Info);
-    }
-
-    // Document type preset tests
-
-    #[test]
-    fn test_document_type_academic_config() {
-        let config = DocumentType::Academic.create_config();
-        assert!(config.enable_hyphenation_reconstruction);
-        assert_eq!(config.log_level, LogLevel::Info);
-        assert!(config.output.preserve_layout);
-        assert!(config.output.extract_tables);
-        assert!(config.tj_threshold.use_adaptive);
-    }
-
-    #[test]
-    fn test_document_type_business_config() {
-        let config = DocumentType::Business.create_config();
-        assert!(config.enable_hyphenation_reconstruction);
-        assert_eq!(config.log_level, LogLevel::Info);
-        assert!(config.output.preserve_layout);
-        assert!(config.output.extract_tables);
-        assert_eq!(config.reading_order.strategy, ReadingOrderStrategyType::XYCut);
-    }
-
-    #[test]
-    fn test_document_type_novel_config() {
-        let config = DocumentType::Novel.create_config();
-        assert!(config.enable_hyphenation_reconstruction);
-        assert!(!config.output.preserve_layout);
-        assert!(!config.output.extract_tables);
-        assert_eq!(config.reading_order.strategy, ReadingOrderStrategyType::Simple);
-        assert!(!config.tj_threshold.use_adaptive);
-    }
-
-    #[test]
-    fn test_document_type_cjk_config() {
-        let config = DocumentType::Cjk.create_config();
-        assert!(!config.enable_hyphenation_reconstruction);
-        assert_eq!(config.log_level, LogLevel::Info);
-        assert!(config.output.preserve_layout);
-        assert!(config.output.extract_tables);
-        assert!(config.tj_threshold.use_adaptive);
-        assert_eq!(config.word_boundary_mode, WordBoundaryMode::Primary);
-    }
-
-    #[test]
-    fn test_document_type_rtl_config() {
-        let config = DocumentType::Rtl.create_config();
-        assert!(!config.enable_hyphenation_reconstruction);
-        assert!(config.output.preserve_layout);
-        assert!(config.output.extract_tables);
-        assert_eq!(config.word_boundary_mode, WordBoundaryMode::Tiebreaker);
-    }
-
-    #[test]
-    fn test_document_type_generic_config() {
-        let config = DocumentType::Generic.create_config();
-        // Generic should match the default config structure
-        assert_eq!(config.log_level, LogLevel::default());
-        assert_eq!(config.word_boundary_mode, WordBoundaryMode::default());
-        assert!(config.enable_hyphenation_reconstruction);
-    }
-
-    // Document type detection tests
-
-    #[test]
-    fn test_detect_empty_sample() {
-        let doc_type = DocumentType::detect_from_sample("");
-        assert_eq!(doc_type, DocumentType::Generic);
-    }
-
-    #[test]
-    fn test_detect_cjk_sample() {
-        let sample = "これは日本語です。This is bilingual text.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Cjk);
-    }
-
-    #[test]
-    fn test_detect_cjk_chinese() {
-        let sample = "这是中文文本。";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Cjk);
-    }
-
-    #[test]
-    fn test_detect_cjk_korean() {
-        let sample = "이것은 한국어 텍스트입니다.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Cjk);
-    }
-
-    #[test]
-    fn test_detect_rtl_sample() {
-        let sample = "مرحبا بك في النص العربي";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Rtl);
-    }
-
-    #[test]
-    fn test_detect_rtl_hebrew() {
-        let sample = "זה טקסט בעברית";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Rtl);
-    }
-
-    #[test]
-    fn test_detect_academic_sample() {
-        // Sample has enough special chars for academic detection (>= 0.08 ratio)
-        let sample =
-            "The ∫∞√∑ equations © research shows ± evidence × mathematical ÷ concepts ® article";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Academic);
-    }
-
-    #[test]
-    fn test_detect_academic_with_symbols() {
-        let sample = "Consider the integral ∫ from a to b and the summation ∑ with limit n → ∞ © 2024 ® ± × ÷ √ Author";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Academic);
-    }
-
-    #[test]
-    fn test_detect_novel_sample() {
-        let sample = "The quick brown fox jumps over the lazy dog. She walked through the forest, listening to the birds singing their morning songs.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Novel);
-    }
-
-    #[test]
-    fn test_detect_novel_narrative() {
-        let sample = "Once upon a time, there was a kingdom far away. The princess walked through the castle gardens every morning, admiring the flowers and trees.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Novel);
-    }
-
-    #[test]
-    fn test_detect_business_sample() {
-        let sample = "Table 1 shows the results. Figure 2 displays the report findings. The document contains the agreement terms with key provisions.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Business);
-    }
-
-    #[test]
-    fn test_detect_generic_mixed_text() {
-        let sample = "ABC DEF GHI JKL MNO PQR STU VWX YZ are letters. Numbers like 1234567890 appear here too.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Generic);
-    }
-
-    // Builder methods tests
-
-    #[test]
-    fn test_for_document_type_builder() {
-        let config = TextPipelineConfig::for_document_type(DocumentType::Business);
-        assert!(config.enable_hyphenation_reconstruction);
-        assert!(config.output.extract_tables);
-    }
-
-    #[test]
-    fn test_detect_and_optimize() {
-        let sample = "これは日本語です。";
-        let config = TextPipelineConfig::detect_and_optimize(sample);
-        assert_eq!(config.log_level, LogLevel::Info);
-        assert!(!config.enable_hyphenation_reconstruction); // CJK config
-    }
-
-    #[test]
-    fn test_for_document_type_academic() {
-        let config = TextPipelineConfig::for_document_type(DocumentType::Academic);
-        assert!(config.tj_threshold.use_adaptive);
-        assert_eq!(config.word_boundary_mode, WordBoundaryMode::Primary);
-    }
-
-    #[test]
-    fn test_for_document_type_cjk_spacing() {
-        let config = TextPipelineConfig::for_document_type(DocumentType::Cjk);
-        // CJK should have tighter spacing
-        assert!(config.spacing.word_margin < 0.1);
-    }
-
-    #[test]
-    fn test_for_document_type_novel_spacing() {
-        let config = TextPipelineConfig::for_document_type(DocumentType::Novel);
-        // Novel should have relaxed spacing
-        assert!(config.spacing.word_margin > 0.1);
-    }
-
-    #[test]
-    fn test_detect_sample_with_high_cjk_ratio() {
-        let sample = "これはひらがなですあ。カタカナです。テスト。";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        assert_eq!(doc_type, DocumentType::Cjk);
-    }
-
-    #[test]
-    fn test_detect_sample_with_low_cjk_ratio() {
-        let sample = "This is mostly English text with some 日本語 mixed in.";
-        let doc_type = DocumentType::detect_from_sample(sample);
-        // Should be Generic since CJK ratio is too low
-        assert_ne!(doc_type, DocumentType::Cjk);
-    }
-
-    #[test]
-    fn test_count_cjk_chars() {
-        let text = "これは日本語です";
-        let count = DocumentType::count_cjk_chars(text);
-        assert!(count > 0);
-    }
-
-    #[test]
-    fn test_count_rtl_chars() {
-        let text = "مرحبا بك";
-        let count = DocumentType::count_rtl_chars(text);
-        assert!(count > 0);
-    }
-
-    #[test]
-    fn test_count_special_chars() {
-        let text = "Equation: ∫√∞ with © symbol";
-        let count = DocumentType::count_special_chars(text);
-        assert!(count > 0);
-    }
-
-    #[test]
-    fn test_looks_like_narrative() {
-        let text = "she was running through the forest. she walked past the trees. they said hello to her.";
-        assert!(DocumentType::looks_like_narrative(text));
-    }
-
-    #[test]
-    fn test_looks_not_like_narrative_high_digits() {
-        let text = "1234567890 ABC DEF GHIJ 1234567890 KLMN";
-        assert!(!DocumentType::looks_like_narrative(text));
-    }
-
-    #[test]
-    fn test_looks_like_business() {
-        let text = "This Table shows the Figure in our report and document with agreement details";
-        assert!(DocumentType::looks_like_business(text));
-    }
-
-    #[test]
-    fn test_looks_not_like_business() {
-        let text = "This is a simple story about a dog and a cat in the forest";
-        assert!(!DocumentType::looks_like_business(text));
-    }
-
-    // Metrics collection tests
-
-    #[test]
-    fn test_collect_metrics_default_disabled() {
-        let config = TextPipelineConfig::default();
-        assert!(!config.collect_metrics);
-    }
-
-    #[test]
-    fn test_collect_metrics_enabled() {
-        let config = TextPipelineConfig::default().with_metrics_collection(true);
-        assert!(config.collect_metrics);
-    }
-
-    #[test]
-    fn test_collect_metrics_disabled_explicitly() {
-        let config = TextPipelineConfig::default().with_metrics_collection(false);
-        assert!(!config.collect_metrics);
-    }
-
-    #[test]
-    fn test_collect_metrics_builder_chain() {
-        let config = TextPipelineConfig::default()
-            .with_log_level(LogLevel::Debug)
-            .with_metrics_collection(true);
-        assert!(config.collect_metrics);
-        assert_eq!(config.log_level, LogLevel::Debug);
-    }
-}
+#[path = "_tests/config__tests.rs"]
+mod tests;
 
 /// Configuration for geometric spacing decisions.
 ///
-/// Controls how gaps between text spans are interpreted.
+/// Read by nothing: see the deprecation note.
 #[derive(Debug, Clone, Copy)]
+#[deprecated(
+    since = "0.3.80",
+    note = "no pipeline stage reads it: the word space between two runs is decided by each surface's bar in `pipeline::converters::word_space_bar`, so setting it has no effect; removal is planned for 0.4.0"
+)]
 pub struct SpacingConfig {
     /// Word margin as ratio of character size.
     ///
     /// If the gap between spans is less than this ratio times the average
     /// character width, they are considered part of the same word.
     ///
-    /// Default: 0.1 (pdfplumber default)
+    /// Default: 0.1
     pub word_margin: f32,
 }
 
@@ -964,13 +668,17 @@ impl Default for SpacingConfig {
 
 /// Configuration for TJ offset threshold.
 ///
-/// Controls how TJ array offsets are interpreted for word boundary detection.
+/// Read by nothing: see the deprecation note.
 #[derive(Debug, Clone)]
+#[deprecated(
+    since = "0.3.80",
+    note = "no pipeline stage reads it: TJ offsets are judged while the content stream is read, by `TextExtractionConfig` (or an `ExtractionProfile`), so setting it has no effect; removal is planned for 0.4.0"
+)]
 pub struct TjThresholdConfig {
     /// Static threshold for TJ offsets (in text space units).
     ///
     /// Offsets more negative than this value indicate a word boundary.
-    /// Default: -120.0 (pdfplumber default)
+    /// Default: -120.0
     pub space_insertion_threshold: f32,
 
     /// Whether to use adaptive threshold based on font metrics.
@@ -1051,6 +759,35 @@ pub enum ReadingOrderStrategyType {
     Simple,
 }
 
+/// An image of the page, written in the output format (a Markdown image or
+/// an HTML `<img>`), with the box it covers on the page.
+///
+/// Each conversion places the images on its own, from this list that it does
+/// not change: before a line that begins a paragraph below the image, in the
+/// image's column; an image with no such place is written after the text.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PageImage {
+    /// The page-space box the image covers: left, bottom, right, top.
+    pub bbox: (f32, f32, f32, f32),
+    /// The image as the output format writes it.
+    pub rendered: String,
+    /// The reading order of the run it is written before, once a conversion
+    /// has planned it; `None` writes it after the text.
+    pub(crate) anchor: Option<usize>,
+}
+
+impl PageImage {
+    /// An image covering `bbox` (left, bottom, right, top).
+    pub fn new(bbox: (f32, f32, f32, f32), rendered: String) -> Self {
+        Self {
+            bbox,
+            rendered,
+            anchor: None,
+        }
+    }
+}
+
 /// Output formatting configuration.
 #[derive(Debug, Clone)]
 pub struct OutputConfig {
@@ -1125,6 +862,43 @@ pub struct OutputConfig {
     /// Default: true (backward compatibility; see
     /// [`crate::converters::ConversionOptions::include_artifacts`]).
     pub include_artifacts: bool,
+
+    /// The size, in points, most of the document's characters are set in,
+    /// when the converter knows it (see `PdfDocument::document_body_font_size`).
+    /// A body below the 9 pt the page-level heading base ignores is the
+    /// heading base itself: otherwise a small-print document's headings are
+    /// the only text the page measures, and none of them is a heading.
+    pub document_body_font_size: Option<f32>,
+
+    /// The page's outline entries (ISO 32000-1 §12.3.3): each title in the
+    /// normalised form `crate::outline::normalize_outline_title` gives, with
+    /// its heading level (the entry's depth plus one) and the top of the view
+    /// its destination shows (`NAN` when it names none). The one copy of a
+    /// title nearest that position is a heading of that level; the document
+    /// says so. `None` when the document has no outline or the page no entry.
+    pub outline_headings: Option<std::sync::Arc<Vec<(String, u8, f32)>>>,
+
+    /// The vertical extent of the page, bottom and top, which the margins
+    /// (running heads and feet) are told from the body by.
+    pub page_extent: Option<(f32, f32)>,
+
+    /// The page's images, written for the output format, to be set at their
+    /// reading position among the page's text; a converter writes the ones it
+    /// finds no place for after the page's text.
+    pub page_images: Option<std::sync::Arc<Vec<PageImage>>>,
+
+    /// Whether the document declares its hyphens: in Tagged PDF a word
+    /// division is a soft hyphen (U+00AD) and a U+002D is a real hyphen
+    /// (ISO 32000-1 §14.8.2.2.3), so a line ending in U+002D is joined to
+    /// the next with the hyphen kept. Set by the document when it is marked
+    /// (`/MarkInfo /Marked true`, `/Suspects` not true).
+    pub hyphens_declared: bool,
+
+    /// The hyphenated words the document draws with the hyphen mid-line,
+    /// lowercased (`single-pass`): a line-end hyphen that forms one of them is
+    /// part of the word and kept, any other is a wrap marker. Set by the
+    /// document when it converts a page; `None` reads the page's own spans.
+    pub hyphenated_words: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 impl Default for OutputConfig {
@@ -1139,6 +913,12 @@ impl Default for OutputConfig {
             embed_images: true,
             include_form_fields: true,
             include_artifacts: true,
+            document_body_font_size: None,
+            outline_headings: None,
+            page_images: None,
+            page_extent: None,
+            hyphens_declared: false,
+            hyphenated_words: None,
         }
     }
 }

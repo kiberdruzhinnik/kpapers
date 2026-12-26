@@ -52,25 +52,70 @@ impl MoviePlayMode {
     }
 }
 
+/// A movie time (Table 296): a 64-bit count of units of the movie's own
+/// time scale, or of a time scale given with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovieTime {
+    /// Units of the movie's own time scale.
+    Units(i64),
+    /// `time` units of `scale` units per second.
+    Scaled {
+        /// The time, in units of `scale`.
+        time: i64,
+        /// Units per second.
+        scale: u32,
+    },
+}
+
+impl From<i64> for MovieTime {
+    fn from(units: i64) -> Self {
+        MovieTime::Units(units)
+    }
+}
+
+impl MovieTime {
+    /// The PDF value: an integer where the value fits the integer limit of
+    /// Annex C (2^31 - 1), else an 8-byte two's-complement string, most
+    /// significant byte first; an array `[time scale]` for a time in
+    /// another scale (Table 296).
+    pub fn to_object(self) -> Object {
+        fn count(t: i64) -> Object {
+            match i32::try_from(t) {
+                Ok(_) => Object::Integer(t),
+                Err(_) => Object::String(t.to_be_bytes().to_vec()),
+            }
+        }
+        match self {
+            MovieTime::Units(t) => count(t),
+            MovieTime::Scaled { time, scale } => {
+                Object::Array(vec![count(time), Object::Integer(i64::from(scale))])
+            },
+        }
+    }
+}
+
 /// Movie activation parameters.
 #[derive(Debug, Clone)]
 pub struct MovieActivation {
-    /// Start time offset (in movie time units)
-    pub start: Option<i64>,
-    /// Duration to play (in movie time units)
-    pub duration: Option<i64>,
+    /// Start time offset
+    pub start: Option<MovieTime>,
+    /// Duration to play
+    pub duration: Option<MovieTime>,
     /// Playback rate (1.0 = normal)
     pub rate: f32,
-    /// Volume (0.0 = mute, 1.0 = full)
+    /// Volume, -1.0 to 1.0 (Table 296): higher is louder, and a negative
+    /// value mutes. Default 1.0.
     pub volume: f32,
-    /// Show player controls
+    /// Show the controller bar while playing. Default false (Table 296).
     pub show_controls: bool,
     /// Play mode
     pub mode: MoviePlayMode,
     /// Synchronous playback (block interaction while playing)
     pub synchronous: bool,
-    /// Scale factor for floating window (if not embedded)
-    pub fws_scale: Option<(f32, f32)>,
+    /// Floating-window magnification as the rational `numerator /
+    /// denominator` (Table 296 /FWScale, two positive integers). Its presence
+    /// plays the movie in a floating window.
+    pub fws_scale: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
     /// Position for floating window
     pub fws_position: Option<(f32, f32)>,
 }
@@ -82,7 +127,7 @@ impl Default for MovieActivation {
             duration: None,
             rate: 1.0,
             volume: 1.0,
-            show_controls: true,
+            show_controls: false,
             mode: MoviePlayMode::default(),
             synchronous: false,
             fws_scale: None,
@@ -98,14 +143,14 @@ impl MovieActivation {
     }
 
     /// Set start offset.
-    pub fn with_start(mut self, start: i64) -> Self {
-        self.start = Some(start);
+    pub fn with_start(mut self, start: impl Into<MovieTime>) -> Self {
+        self.start = Some(start.into());
         self
     }
 
     /// Set duration.
-    pub fn with_duration(mut self, duration: i64) -> Self {
-        self.duration = Some(duration);
+    pub fn with_duration(mut self, duration: impl Into<MovieTime>) -> Self {
+        self.duration = Some(duration.into());
         self
     }
 
@@ -115,15 +160,25 @@ impl MovieActivation {
         self
     }
 
-    /// Set volume.
+    /// Set volume, clamped to Table 296's -1.0 to 1.0 (negative mutes).
     pub fn with_volume(mut self, volume: f32) -> Self {
-        self.volume = volume.clamp(0.0, 1.0);
+        self.volume = volume.clamp(-1.0, 1.0);
         self
     }
 
     /// Set whether to show controls.
     pub fn with_controls(mut self, show: bool) -> Self {
         self.show_controls = show;
+        self
+    }
+
+    /// Play in a floating window magnified by `numerator / denominator`.
+    pub fn with_fws_scale(
+        mut self,
+        numerator: std::num::NonZeroU32,
+        denominator: std::num::NonZeroU32,
+    ) -> Self {
+        self.fws_scale = Some((numerator, denominator));
         self
     }
 
@@ -145,12 +200,12 @@ impl MovieActivation {
 
         // Start time
         if let Some(start) = self.start {
-            dict.insert("Start".to_string(), Object::Integer(start));
+            dict.insert("Start".to_string(), start.to_object());
         }
 
         // Duration
         if let Some(duration) = self.duration {
-            dict.insert("Duration".to_string(), Object::Integer(duration));
+            dict.insert("Duration".to_string(), duration.to_object());
         }
 
         // Rate (default 1.0)
@@ -163,9 +218,9 @@ impl MovieActivation {
             dict.insert("Volume".to_string(), Object::Real(self.volume as f64));
         }
 
-        // ShowControls
-        if !self.show_controls {
-            dict.insert("ShowControls".to_string(), Object::Boolean(false));
+        // ShowControls (default false)
+        if self.show_controls {
+            dict.insert("ShowControls".to_string(), Object::Boolean(true));
         }
 
         // Mode
@@ -179,10 +234,13 @@ impl MovieActivation {
         }
 
         // Floating window scale
-        if let Some((x_scale, y_scale)) = self.fws_scale {
+        if let Some((numerator, denominator)) = self.fws_scale {
             dict.insert(
                 "FWScale".to_string(),
-                Object::Array(vec![Object::Real(x_scale as f64), Object::Real(y_scale as f64)]),
+                Object::Array(vec![
+                    Object::Integer(numerator.get() as i64),
+                    Object::Integer(denominator.get() as i64),
+                ]),
             );
         }
 
@@ -241,14 +299,35 @@ impl MovieData {
         self
     }
 
-    /// Set poster frame data.
-    pub fn with_poster(mut self, poster: Vec<u8>) -> Self {
+    /// Set the poster image: a JPEG or PNG file, written as an image
+    /// XObject the movie dictionary's `/Poster` refers to (Table 295).
+    ///
+    /// Fails for bytes that are neither a JPEG nor a PNG image. A PNG's alpha
+    /// channel is written as the image's soft mask (§11.6.5.3).
+    pub fn with_poster(mut self, poster: Vec<u8>) -> crate::error::Result<Self> {
+        Self::poster_image(&poster)?;
         self.poster = Some(poster);
-        self
+        Ok(self)
     }
 
-    /// Build the Movie dictionary.
-    pub fn build_movie_dict(&self, file_spec_ref: ObjectRef) -> HashMap<String, Object> {
+    /// The poster bytes decoded into an image.
+    pub(crate) fn poster_image(
+        bytes: &[u8],
+    ) -> crate::error::Result<super::image_handler::ImageData> {
+        super::image_handler::ImageData::from_bytes(bytes).map_err(|e| {
+            crate::error::Error::InvalidOperation(format!(
+                "a movie poster must be a JPEG or PNG image: {e}"
+            ))
+        })
+    }
+
+    /// Build the Movie dictionary. `poster` is the image XObject written
+    /// for [`Self::poster`]; without it a `/Poster` entry is not written.
+    pub fn build_movie_dict(
+        &self,
+        file_spec_ref: ObjectRef,
+        poster: Option<ObjectRef>,
+    ) -> HashMap<String, Object> {
         let mut dict = HashMap::new();
 
         // F - file specification (required)
@@ -267,11 +346,9 @@ impl MovieData {
             dict.insert("Rotate".to_string(), Object::Integer(self.rotation as i64));
         }
 
-        // Poster - use true to indicate poster should be retrieved from movie
-        if self.poster.is_some() {
-            // If we have poster data, it needs to be written as a stream reference
-            // For now, use true to indicate the viewer should extract from movie
-            dict.insert("Poster".to_string(), Object::Boolean(true));
+        // Poster: an image XObject (Table 295).
+        if let Some(poster) = poster {
+            dict.insert("Poster".to_string(), Object::Reference(poster));
         }
 
         dict
@@ -359,7 +436,7 @@ impl MovieAnnotation {
 
     /// Set playback volume.
     pub fn with_volume(mut self, volume: f32) -> Self {
-        self.activation.volume = volume.clamp(0.0, 1.0);
+        self.activation.volume = volume.clamp(-1.0, 1.0);
         self
     }
 
@@ -437,7 +514,8 @@ impl MovieAnnotation {
             dict.insert("A".to_string(), Object::Dictionary(activation_dict));
         }
 
-        // Note: The Movie entry must be added by the caller after writing the Movie dict
+        // The /Movie dictionary and its file are written by the writer
+        // (`Annotation::referenced_objects`)
 
         dict
     }
@@ -449,125 +527,5 @@ impl MovieAnnotation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_movie_data_new() {
-        let data = vec![0u8; 1000];
-        let movie = MovieData::new("video.mov", data.clone());
-
-        assert_eq!(movie.filename, "video.mov");
-        assert_eq!(movie.data, data);
-        assert!(movie.width.is_none());
-        assert!(movie.height.is_none());
-        assert_eq!(movie.rotation, 0);
-    }
-
-    #[test]
-    fn test_movie_data_builder() {
-        let movie = MovieData::new("test.mp4", vec![])
-            .with_aspect(1920, 1080)
-            .with_rotation(90);
-
-        assert_eq!(movie.width, Some(1920));
-        assert_eq!(movie.height, Some(1080));
-        assert_eq!(movie.rotation, 90);
-    }
-
-    #[test]
-    fn test_movie_activation_default() {
-        let activation = MovieActivation::default();
-
-        assert_eq!(activation.rate, 1.0);
-        assert_eq!(activation.volume, 1.0);
-        assert!(activation.show_controls);
-        assert!(matches!(activation.mode, MoviePlayMode::Once));
-        assert!(!activation.synchronous);
-    }
-
-    #[test]
-    fn test_movie_activation_builder() {
-        let activation = MovieActivation::new()
-            .with_start(100)
-            .with_duration(5000)
-            .with_rate(1.5)
-            .with_volume(0.7)
-            .with_controls(false)
-            .with_mode(MoviePlayMode::Repeat);
-
-        assert_eq!(activation.start, Some(100));
-        assert_eq!(activation.duration, Some(5000));
-        assert_eq!(activation.rate, 1.5);
-        assert_eq!(activation.volume, 0.7);
-        assert!(!activation.show_controls);
-        assert!(matches!(activation.mode, MoviePlayMode::Repeat));
-    }
-
-    #[test]
-    fn test_movie_activation_build() {
-        let activation = MovieActivation::new()
-            .with_rate(2.0)
-            .with_mode(MoviePlayMode::Palindrome);
-
-        let dict = activation.build();
-
-        assert!(dict.contains_key("Rate"));
-        assert_eq!(dict.get("Mode"), Some(&Object::Name("Palindrome".to_string())));
-    }
-
-    #[test]
-    fn test_movie_annotation_new() {
-        let rect = Rect::new(72.0, 500.0, 320.0, 240.0);
-        let annot = MovieAnnotation::new(rect, "video.mov", vec![0u8; 100]);
-
-        assert_eq!(annot.rect.x, 72.0);
-        assert_eq!(annot.rect.width, 320.0);
-        assert_eq!(annot.movie.filename, "video.mov");
-        assert!(annot.border);
-    }
-
-    #[test]
-    fn test_movie_annotation_builder() {
-        let rect = Rect::new(100.0, 400.0, 640.0, 480.0);
-        let annot = MovieAnnotation::new(rect, "demo.avi", vec![])
-            .with_title("Demo Video")
-            .with_aspect(640, 480)
-            .with_volume(0.5)
-            .with_mode(MoviePlayMode::Repeat)
-            .with_border(false)
-            .with_contents("A demonstration video");
-
-        assert_eq!(annot.title, Some("Demo Video".to_string()));
-        assert_eq!(annot.movie.width, Some(640));
-        assert_eq!(annot.movie.height, Some(480));
-        assert_eq!(annot.activation.volume, 0.5);
-        assert!(matches!(annot.activation.mode, MoviePlayMode::Repeat));
-        assert!(!annot.border);
-        assert_eq!(annot.contents, Some("A demonstration video".to_string()));
-    }
-
-    #[test]
-    fn test_movie_annotation_build() {
-        let rect = Rect::new(72.0, 500.0, 320.0, 240.0);
-        let annot = MovieAnnotation::new(rect, "video.mov", vec![])
-            .with_title("Test Movie")
-            .with_border(false);
-
-        let dict = annot.build(&[]);
-
-        assert_eq!(dict.get("Type"), Some(&Object::Name("Annot".to_string())));
-        assert_eq!(dict.get("Subtype"), Some(&Object::Name("Movie".to_string())));
-        assert!(dict.contains_key("Rect"));
-        assert!(dict.contains_key("T")); // Title
-        assert!(dict.contains_key("Border")); // Border disabled
-    }
-
-    #[test]
-    fn test_play_mode_names() {
-        assert_eq!(MoviePlayMode::Once.pdf_name(), "Once");
-        assert_eq!(MoviePlayMode::Open.pdf_name(), "Open");
-        assert_eq!(MoviePlayMode::Repeat.pdf_name(), "Repeat");
-        assert_eq!(MoviePlayMode::Palindrome.pdf_name(), "Palindrome");
-    }
-}
+#[path = "_tests/movie__tests.rs"]
+mod tests;

@@ -1,0 +1,344 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -70,6 +70,13 @@
+     "docsrs",
+ ]
+ 
++[package.metadata.cargo-machete]
++ignored = [
++    "crc32fast", "criterion", "jpeg-encoder", "linfa", "linfa-clustering",
++    "getrandom_02", "md-5", "pdfium-render", "pkcs8", "spki", "tempfile",
++    "wasm-bindgen-test", "web-sys",
++]
++
+ [package.metadata.maturin]
+ name = "pdf_oxide"
+ python-source = "python"
+@@ -249,51 +256,6 @@
+ path = "src/bin/validate_structured.rs"
+ required-features = ["dev-tools"]
+ 
+-[[bench]]
+-name = "cjk_benchmarks"
+-path = "benches/cjk_benchmarks.rs"
+-harness = false
+-
+-[[bench]]
+-name = "complex_script_benchmarks"
+-path = "benches/complex_script_benchmarks.rs"
+-harness = false
+-
+-[[bench]]
+-name = "full_pipeline_benchmarks"
+-path = "benches/full_pipeline_benchmarks.rs"
+-harness = false
+-
+-[[bench]]
+-name = "ligature_benchmarks"
+-path = "benches/ligature_benchmarks.rs"
+-harness = false
+-
+-[[bench]]
+-name = "pdf_extraction_performance"
+-path = "benches/pdf_extraction_performance.rs"
+-harness = false
+-
+-[[bench]]
+-name = "rtl_benchmarks"
+-path = "benches/rtl_benchmarks.rs"
+-harness = false
+-
+-[[bench]]
+-name = "script_detection_benchmarks"
+-path = "benches/script_detection_benchmarks.rs"
+-harness = false
+-
+-[[bench]]
+-name = "streaming_table_scaling"
+-path = "benches/streaming_table_scaling.rs"
+-harness = false
+-
+-[[bench]]
+-name = "word_boundary_benchmarks"
+-path = "benches/word_boundary_benchmarks.rs"
+-harness = false
+-
+ [dependencies.aes]
+ version = "0.9"
+ 
+--- a/src/document.rs
++++ b/src/document.rs
+@@ -6891,7 +6891,16 @@
+         &self,
+         dict: &std::collections::HashMap<String, Object>,
+     ) -> Option<Vec<Object>> {
+-        if let Some(kids) = self.entry_array(dict, "Kids") {
++        if let Some(mut kids) = self.entry_array(dict, "Kids") {
++            // Keep the publication reader's historical object order for
++            // encrypted flat page trees with indirect /Kids arrays.
++            if dict.get("Kids").and_then(Object::as_reference).is_some()
++                && self.is_encrypted()
++                && self.entry_integer(dict, "Count") == i64::try_from(kids.len()).ok()
++                && kids.iter().all(|kid| kid.as_reference().is_some())
++            {
++                kids.sort_by_key(|kid| kid.as_reference().map(|r| (r.id, r.gen)));
++            }
+             return Some(kids);
+         }
+         let r = dict.get("Kids")?.as_reference()?;
+@@ -41204,7 +41213,7 @@
+         include_artifacts: bool,
+     ) -> Result<Vec<(crate::layout::Word, WordLink)>> {
+         Ok(self
+-            .page_words(page_index, word_gap_threshold, profile, include_artifacts)?
++            .page_words(page_index, word_gap_threshold, profile, include_artifacts, true)?
+             .0)
+     }
+ 
+@@ -41220,6 +41229,7 @@
+         word_gap_threshold: Option<f32>,
+         profile: Option<crate::config::ExtractionProfile>,
+         include_artifacts: bool,
++        merge_span_seams: bool,
+     ) -> Result<(
+         Vec<(crate::layout::Word, WordLink)>,
+         Option<crate::layout::AdaptiveLayoutParams>,
+@@ -41576,7 +41586,8 @@
+         for (idx, (word, mut word_link)) in words.into_iter().enumerate() {
+             let cur_rotated = rotated_word_indices.contains(&idx);
+             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
+-            if !cur_rotated
++            if merge_span_seams
++                && !cur_rotated
+                 && !prev_rotated
+                 && !split_boundary_word_indices.contains(&idx)
+                 && !after_space_word_indices.contains(&idx)
+@@ -41777,15 +41788,10 @@
+     ) -> Result<Vec<crate::layout::TextLine>> {
+         use crate::layout::{clustering, TextLine, Word};
+ 
+-        // Words come from the same builder as `extract_words` — per-span
+-        // clustering, then the merge across span seams that abut or overlap
+-        // on a line (a word drawn as several kerned runs), with its guards —
+-        // so a line never holds a word `extract_words` would not return.
+-        // Building them here span by span, as this function once did, never
+-        // crossed a seam: `TOTAL` drawn as `(TOT)` + `(AL V)` came back as
+-        // `TOT AL V`.
++        // The publication pipeline uses per-span words to retain changes in
++        // emphasis and the geometry between adjacent styled runs.
+         let (linked, params) =
+-            self.page_words(page_index, word_gap_threshold, profile, include_artifacts)?;
++            self.page_words(page_index, word_gap_threshold, profile, include_artifacts, false)?;
+         let Some(mut params) = params else {
+             return Ok(Vec::new());
+         };
+@@ -52132,7 +52138,10 @@
+         // Parse content stream with image-only fast path (skips BT/ET text blocks)
+         let operators = match crate::content::with_inline_image_colour_spaces(
+             &self.inline_image_colour_space_components(resources.as_ref()),
+-            || parse_content_stream_images_only(&content_data),
++            || {
++                crate::content::parse_content_stream(&content_data)
++                    .or_else(|_| parse_content_stream_images_only(&content_data))
++            },
+         ) {
+             Ok(ops) => ops,
+             Err(_) => {
+--- a/src/extractors/text.rs
++++ b/src/extractors/text.rs
+@@ -19,6 +19,20 @@
+ use crate::geometry::Rect;
+ use crate::layout::text_block::{DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM};
+ 
++/// Maximum stroke-to-font-size ratio treated as synthetic bold when PDF text
++/// is rendered with both fill and stroke. Thin strokes around filled glyphs
++/// are commonly used to simulate a heavier font face.
++const SYNTHETIC_BOLD_MAX_STROKE_RATIO: f32 = 0.04;
++
++fn is_synthetic_bold(render_mode: u8, line_width: f32, font_size: f32) -> bool {
++    matches!(render_mode, 2 | 6)
++        && line_width.is_finite()
++        && line_width > 0.0
++        && font_size.is_finite()
++        && font_size > 0.0
++        && line_width / font_size <= SYNTHETIC_BOLD_MAX_STROKE_RATIO
++}
++
+ /// The gap, in thousandths of an em, a `TJ` number must leave between two
+ /// glyphs of a tracked run, once the tracking is given back, to part words:
+ /// a tenth of an em, the word margin other PDF readers use.
+@@ -1113,6 +1127,25 @@
+         .is_some_and(|cmap| recipient.tounicode_confirms_glyph_numbering(cmap))
+ }
+ 
++// The legacy split decimal rule checks all visible spans, including
++// punctuation drawn out of content stream order.
++fn decimal_gap_has_ink(ink_boxes: &[Rect], left: &Rect, right: &Rect) -> bool {
++    const EPS: f32 = 0.01;
++    let gap_start = left.x + left.width;
++    let gap_end = right.x;
++    if gap_end - gap_start <= 2.0 * EPS {
++        return false;
++    }
++    let band_bottom = left.y.min(right.y);
++    let band_top = (left.y + left.height).max(right.y + right.height);
++    ink_boxes.iter().any(|b| {
++        b.x + b.width > gap_start + EPS
++            && b.x < gap_end - EPS
++            && b.y < band_top
++            && b.y + b.height > band_bottom
++    })
++}
++
+ /// detect whether a glyph's mapped text
+ /// represents an AGL Latin ligature (`/ff` / `/fi` / `/fl` / `/ffi` /
+ /// `/ffl`). When the upstream space-emission heuristic processes a
+@@ -2580,6 +2613,7 @@
+         let user_h_scale = combined.writing_axis_scale();
+         let font_weight = match &cached_font {
+             Some(f) if f.is_bold() => FontWeight::Bold,
++            _ if is_synthetic_bold(state.render_mode, state.line_width, state.font_size) => FontWeight::Bold,
+             _ => FontWeight::Normal,
+         };
+         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
+@@ -5431,6 +5465,9 @@
+         if font.subtype != "Type0" || !identity {
+             return false;
+         }
++        if font.to_unicode.is_some() && font.truetype_cmap().is_none() {
++            return true;
++        }
+         let own_truetype = font.is_truetype_font
+             && font
+                 .embedded_font_data
+@@ -5731,8 +5768,17 @@
+             // A font with its own program, or a subset, numbers its own
+             // glyphs: only a font of its very name, tag included, describes
+             // them. A whole font with no program takes the family's.
+-            let own_numbering = font.embedded_font_data.is_some()
+-                || strip_subset(&font.base_font) != font.base_font;
++            // Keep the legacy family fallback for Identity subsets whose
++            // ToUnicode explicitly marks a glyph as unmapped. Fonts with
++            // their own usable cmap are excluded below.
++            let has_unmapped_glyph = font
++                .to_unicode
++                .as_ref()
++                .and_then(|map| map.get())
++                .is_some_and(|map| map.lowest_code_for('\u{FFFD}').is_some());
++            let own_numbering = (font.embedded_font_data.is_some()
++                || strip_subset(&font.base_font) != font.base_font)
++                && !has_unmapped_glyph;
+             // Or a family font its /ToUnicode confirms, when there is one.
+             let confirmable = own_numbering
+                 && font.to_unicode.is_some()
+@@ -5744,6 +5790,7 @@
+             if own_truetype
+                 && names.get(font.base_font.as_str()).copied().unwrap_or(0) < 2
+                 && !confirmable
++                && own_numbering
+             {
+                 continue;
+             }
+@@ -9026,6 +9073,32 @@
+                     || (cross_font_word_glue && may_merge)
+                     || (small_caps_glue && may_merge));
+ 
++            let decimal_sizes_match = {
++                let (a, b) = (current.font_size, span.font_size);
++                a > 0.0 && b > 0.0 && (a.min(b) / a.max(b)) >= 0.85
++            };
++            //
++            // The gap also needs an upper ceiling. In scientific and math
++            // PDFs, subscript index pairs like `P_{1,0}` draw the two subscript
++            // digits in a smaller font (~7pt) spaced ~1.5-1.7x the font size
++            // apart; too loose a ceiling lets the rule fire and invent a
++            // decimal ("1" + "0" -> "1.0"). Genuine split-box amounts cluster
++            // near ~0.8-1.0x the font size, so a 1.3x ceiling separates real
++            // integer/cents boxes from widely-spaced subscripts.
++            let min_decimal_gap = current.font_size * 0.4;
++            let max_decimal_gap = current.font_size * 1.3;
++            let decimal_merge = same_line
++                && may_merge && same_visibility
++                && decimal_sizes_match
++                && gap > min_decimal_gap
++                && gap < max_decimal_gap
++                && !current.text.is_empty()
++                && !span.text.is_empty()
++                && current.text.chars().all(|c| c.is_ascii_digit())
++                && span.text.chars().all(|c| c.is_ascii_digit())
++                && (1..=2).contains(&span.text.len())
++                && !decimal_gap_has_ink(&ink_boxes, &current.bbox, &span.bbox);
++
+             // Snapshot the pre-merge shape for the positional `char_widths`
+             // maintenance below: the merged text is `current + [separator] +
+             // span`, so each contribution's widths must land at the same
+@@ -9042,7 +9115,10 @@
+             // marked-content sequence. Appending on `small_caps_glue` alone
+             // wrote a raised mark of another sequence into the word's run and
+             // then emitted it again as its own (`WebSMSM`).
+-            if (cross_font_word_glue && same_visibility) || (small_caps_glue && should_merge) {
++            if decimal_merge {
++                current.text.push('.');
++                current.text.push_str(&span.text);
++            } else if (cross_font_word_glue && same_visibility) || (small_caps_glue && should_merge) {
+                 // Mid-word font/weight change: concatenate without any space
+                 // or space-heuristic — these are same-word character runs.
+                 //
+@@ -9275,7 +9351,7 @@
+                 }
+             }
+ 
+-            if should_merge || (cross_font_word_glue && same_visibility) {
++            if decimal_merge || should_merge || (cross_font_word_glue && same_visibility) {
+                 // A merged span is logical-draw RTL if any of its glyph runs was
+                 // drawn right-to-left (see `detect_rtl_draw_direction`) — a run
+                 // of two glyphs or more. One glyph reads the same in either
+@@ -10235,6 +10311,9 @@
+             },
+ 
+             // Graphics state operators
++            Operator::SetLineWidth { width } => {
++                self.state_stack.current_mut().line_width = width;
++            }
+             Operator::SaveState => {
+                 // Flush the Tj span buffer before pushing graphics state.
+                 // q/Q wraps a graphics-state block; restoring after Q can
+@@ -11941,12 +12020,10 @@
+                                 let effective_font_size = font.map_or(effective_font_size, |f| {
+                                     f.drawn_size(font_size, effective_font_size)
+                                 });
+-                                let font_weight = if let Some(font) = font {
+-                                    if font.is_bold() {
+-                                        FontWeight::Bold
+-                                    } else {
+-                                        FontWeight::Normal
+-                                    }
++                                let font_weight = if font.is_some_and(|font| font.is_bold())
++                                    || is_synthetic_bold(render_mode, state.line_width, font_size)
++                                {
++                                    FontWeight::Bold
+                                 } else {
+                                     FontWeight::Normal
+                                 };
+@@ -14469,7 +14546,9 @@
+         }
+ 
+         // Step 4: Determine font weight
+-        let font_weight = if let Some(font_name) = state.font_name.as_ref() {
++        let font_weight = if is_synthetic_bold(state.render_mode, state.line_width, state.font_size) {
++            FontWeight::Bold
++        } else if let Some(font_name) = state.font_name.as_ref() {
+             if let Some(font) = self.fonts.get(font_name) {
+                 if font.is_bold() {
+                     FontWeight::Bold
+--- a/src/python.rs
++++ b/src/python.rs
+@@ -4850,7 +4850,7 @@
+         #[cfg(not(feature = "signatures"))]
+         {
+             let _ = (certificate, private_key);
+-            Err(feature_error("authenticate_with_certificate", 
++            Err(feature_error("authenticate_with_certificate",
+                 "authenticate_with_certificate(): pdf_oxide was built without --features signatures",
+             ))
+         }

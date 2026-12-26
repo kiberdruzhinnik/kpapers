@@ -1,6 +1,7 @@
 //! 3D annotations for PDF generation.
 //!
-//! This module provides support for 3D annotations per PDF spec Section 12.5.6.24.
+//! This module provides support for 3D annotations per ISO 32000-1:2008
+//! §13.6.2, "3D Annotations" (`docs/spec/pdf.md:32992`).
 //! 3D annotations embed 3D models in U3D or PRC format that can be interactively
 //! manipulated by viewers.
 //!
@@ -174,11 +175,12 @@ pub enum ThreeDProjection {
 }
 
 impl ThreeDProjection {
-    /// Get the PDF name for this projection type.
+    /// Get the PDF name for this projection type: `O` or `P`, the only
+    /// values Table 305 allows for a projection dictionary's /Subtype.
     pub fn pdf_name(&self) -> &'static str {
         match self {
-            ThreeDProjection::Orthographic => "Orthographic",
-            ThreeDProjection::Perspective => "Perspective",
+            ThreeDProjection::Orthographic => "O",
+            ThreeDProjection::Perspective => "P",
         }
     }
 }
@@ -575,6 +577,10 @@ impl ThreeDView {
             dict.insert("IN".to_string(), Object::text_string(name));
         }
 
+        // MS /M: the camera comes from C2W. Without it the view specified in
+        // the 3D artwork is used and C2W is ignored (Table 304).
+        dict.insert("MS".to_string(), Object::Name("M".to_string()));
+
         // C2W - camera-to-world transformation matrix
         let matrix = self.camera.calculate_matrix();
         dict.insert(
@@ -590,6 +596,12 @@ impl ThreeDView {
         proj.insert("Subtype".to_string(), Object::Name(self.projection.pdf_name().to_string()));
         if matches!(self.projection, ThreeDProjection::Perspective) {
             proj.insert("FOV".to_string(), Object::Real(self.camera.fov as f64));
+            // /N is required for a perspective projection and must be
+            // positive (Table 305). Clipping stays automatic (/CS defaults to
+            // /ANF), under which a viewer chooses its own near plane, so the
+            // value written is a small positive fraction of the orbit radius.
+            let near = (self.camera.distance as f64 * 0.001).max(0.001);
+            proj.insert("N".to_string(), Object::Real(near));
         }
         dict.insert("P".to_string(), Object::Dictionary(proj));
 
@@ -687,7 +699,12 @@ impl ThreeDStream {
 
 /// 3D annotation for embedding 3D models.
 ///
-/// Per PDF spec Section 12.5.6.24.
+/// ISO 32000-1:2008 §13.6.2, "3D Annotations" (`docs/spec/pdf.md:32992`), which
+/// is also where Table 178's annotation-type row points for `/Subtype /3D`.
+///
+/// This cited §12.5.6.24. The annotation-subtype clauses of §12.5.6 end at
+/// **12.5.6.23**, "Redaction Annotations", so that number names nothing —
+/// 3D artwork has its own clause in §13.6 rather than a subtype entry.
 #[derive(Debug, Clone)]
 pub struct ThreeDAnnotation {
     /// Bounding rectangle for the 3D display area
@@ -714,6 +731,11 @@ pub struct ThreeDAnnotation {
     pub toolbar: bool,
     /// Show navigation panel
     pub nav_panel: bool,
+    /// A JPEG or PNG image shown in place of the artwork by a reader that
+    /// does not run it (the annotation's normal appearance, §12.5.5). Without
+    /// one the annotation's appearance is an empty rectangle with a grey
+    /// border.
+    pub poster: Option<Vec<u8>>,
 }
 
 impl ThreeDAnnotation {
@@ -732,7 +754,22 @@ impl ThreeDAnnotation {
             interactive: true,
             toolbar: true,
             nav_panel: false,
+            poster: None,
         }
+    }
+
+    /// Set the poster: a JPEG or PNG image, written as the annotation's
+    /// normal appearance (`/AP /N`) for readers that do not run the 3D
+    /// artwork (§12.5.5). Without a poster the appearance is an empty
+    /// rectangle with a grey border, not a picture of the model.
+    ///
+    /// Fails for bytes that are neither a JPEG nor a PNG image. The image is
+    /// stretched to the annotation's rectangle, and a PNG's alpha channel is
+    /// not written.
+    pub fn with_poster(mut self, poster: Vec<u8>) -> crate::error::Result<Self> {
+        super::movie::MovieData::poster_image(&poster)?;
+        self.poster = Some(poster);
+        Ok(self)
     }
 
     /// Create a 3D annotation with U3D model.
@@ -892,19 +929,33 @@ impl ThreeDAnnotation {
 
         dict.insert("3DA".to_string(), Object::Dictionary(activation));
 
-        // 3DV - default view (will be set when view is written)
-        // Note: This should be set to a reference to the view object
-        // For now, include the view inline
-        dict.insert("3DV".to_string(), Object::Dictionary(self.default_view.build()));
+        // 3DV: the default view, by its index in the stream's /VA, where it
+        // is the first of the views (Table 298).
+        dict.insert("3DV".to_string(), Object::Integer(0));
 
-        // Note: 3DD (3D stream reference) must be added by the caller
+        // The /3DD stream is written and referenced by the writer
+        // (`Annotation::referenced_objects`), which also replaces this
+        // appearance with the poster's when there is one.
+        dict.insert(
+            "AP".to_string(),
+            super::annotation_builder::empty_bordered_appearance(self.rect),
+        );
 
         dict
     }
 
-    /// Build the 3D stream dictionary and data.
+    /// Build the 3D stream dictionary and data. The stream's `/VA` holds
+    /// the default view and then each added view, and `/DV` selects the
+    /// first (§13.6.3, Table 300).
     pub fn build_stream(&self) -> (HashMap<String, Object>, Vec<u8>) {
-        (self.stream.build(), self.stream.data.clone())
+        let mut dict = self.stream.build();
+        let views: Vec<Object> = std::iter::once(&self.default_view)
+            .chain(&self.views)
+            .map(|v| Object::Dictionary(v.build()))
+            .collect();
+        dict.insert("VA".to_string(), Object::Array(views));
+        dict.insert("DV".to_string(), Object::Integer(0));
+        (dict, self.stream.data.clone())
     }
 
     /// Get the 3D stream reference.
@@ -914,223 +965,5 @@ impl ThreeDAnnotation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_threed_format() {
-        assert_eq!(ThreeDFormat::U3D.subtype(), "U3D");
-        assert_eq!(ThreeDFormat::PRC.subtype(), "PRC");
-    }
-
-    #[test]
-    fn test_threed_lighting() {
-        assert_eq!(ThreeDLighting::White.pdf_name(), "White");
-        assert_eq!(ThreeDLighting::CAD.pdf_name(), "CAD");
-        assert_eq!(ThreeDLighting::Headlamp.pdf_name(), "Headlamp");
-    }
-
-    #[test]
-    fn test_threed_render_mode() {
-        assert_eq!(ThreeDRenderMode::Solid.pdf_name(), "Solid");
-        assert_eq!(ThreeDRenderMode::Wireframe.pdf_name(), "Wireframe");
-        assert_eq!(ThreeDRenderMode::Illustration.pdf_name(), "Illustration");
-    }
-
-    #[test]
-    fn test_threed_projection() {
-        assert_eq!(ThreeDProjection::Perspective.pdf_name(), "Perspective");
-        assert_eq!(ThreeDProjection::Orthographic.pdf_name(), "Orthographic");
-    }
-
-    #[test]
-    fn test_threed_activation() {
-        assert_eq!(ThreeDActivation::PageVisible.pdf_name(), "PV");
-        assert_eq!(ThreeDActivation::PageOpen.pdf_name(), "PO");
-        assert_eq!(ThreeDActivation::Explicit.pdf_name(), "XA");
-    }
-
-    #[test]
-    fn test_threed_deactivation() {
-        assert_eq!(ThreeDDeactivation::PageNotVisible.pdf_name(), "PI");
-        assert_eq!(ThreeDDeactivation::PageClose.pdf_name(), "PC");
-        assert_eq!(ThreeDDeactivation::Explicit.pdf_name(), "XD");
-    }
-
-    #[test]
-    fn test_threed_background() {
-        let bg = ThreeDBackground::new(0.5, 0.5, 0.5);
-        assert_eq!(bg.color, (0.5, 0.5, 0.5));
-
-        let dict = bg.build();
-        assert_eq!(dict.get("Type"), Some(&Object::Name("3DBG".to_string())));
-    }
-
-    #[test]
-    fn test_threed_camera_default() {
-        let camera = ThreeDCamera::default();
-        assert_eq!(camera.distance, 100.0);
-        assert_eq!(camera.azimuth, 45.0);
-        assert_eq!(camera.elevation, 30.0);
-    }
-
-    #[test]
-    fn test_threed_camera_builder() {
-        let camera = ThreeDCamera::new()
-            .with_distance(200.0)
-            .with_azimuth(90.0)
-            .with_elevation(45.0)
-            .with_center(10.0, 20.0, 30.0);
-
-        assert_eq!(camera.distance, 200.0);
-        assert_eq!(camera.azimuth, 90.0);
-        assert_eq!(camera.elevation, 45.0);
-        assert_eq!(camera.center, (10.0, 20.0, 30.0));
-    }
-
-    #[test]
-    fn test_threed_camera_matrix() {
-        let camera = ThreeDCamera::default();
-        let matrix = camera.calculate_matrix();
-        assert_eq!(matrix.len(), 12);
-    }
-
-    #[test]
-    fn test_threed_view_default() {
-        let view = ThreeDView::default_view();
-        assert_eq!(view.name, Some("Default".to_string()));
-        assert!(matches!(view.projection, ThreeDProjection::Perspective));
-        assert!(matches!(view.render_mode, ThreeDRenderMode::Solid));
-    }
-
-    #[test]
-    fn test_threed_view_presets() {
-        let front = ThreeDView::front();
-        assert_eq!(front.name, Some("Front".to_string()));
-        assert_eq!(front.camera.azimuth, 0.0);
-
-        let top = ThreeDView::top();
-        assert_eq!(top.name, Some("Top".to_string()));
-        assert_eq!(top.camera.elevation, 90.0);
-
-        let right = ThreeDView::right();
-        assert_eq!(right.name, Some("Right".to_string()));
-        assert_eq!(right.camera.azimuth, 90.0);
-    }
-
-    #[test]
-    fn test_threed_view_builder() {
-        let view = ThreeDView::new()
-            .with_name("Custom View")
-            .with_camera_distance(150.0)
-            .with_render_mode(ThreeDRenderMode::Wireframe)
-            .with_lighting(ThreeDLighting::CAD)
-            .with_background(ThreeDBackground::gray(0.8));
-
-        assert_eq!(view.name, Some("Custom View".to_string()));
-        assert_eq!(view.camera.distance, 150.0);
-        assert!(matches!(view.render_mode, ThreeDRenderMode::Wireframe));
-        assert!(matches!(view.lighting, ThreeDLighting::CAD));
-        assert!(view.background.is_some());
-    }
-
-    #[test]
-    fn test_threed_view_build() {
-        let view = ThreeDView::default_view();
-        let dict = view.build();
-
-        assert_eq!(dict.get("Type"), Some(&Object::Name("3DView".to_string())));
-        assert!(dict.contains_key("XN"));
-        assert!(dict.contains_key("C2W"));
-        assert!(dict.contains_key("P"));
-        assert!(dict.contains_key("RM"));
-        assert!(dict.contains_key("LS"));
-    }
-
-    #[test]
-    fn test_threed_stream_u3d() {
-        let data = vec![0u8; 1000];
-        let stream = ThreeDStream::u3d(data.clone());
-
-        assert_eq!(stream.data, data);
-        assert!(matches!(stream.format, ThreeDFormat::U3D));
-    }
-
-    #[test]
-    fn test_threed_stream_prc() {
-        let data = vec![0u8; 500];
-        let stream = ThreeDStream::prc(data.clone());
-
-        assert_eq!(stream.data, data);
-        assert!(matches!(stream.format, ThreeDFormat::PRC));
-    }
-
-    #[test]
-    fn test_threed_stream_build() {
-        let stream = ThreeDStream::u3d(vec![]);
-        let dict = stream.build();
-
-        assert_eq!(dict.get("Type"), Some(&Object::Name("3D".to_string())));
-        assert_eq!(dict.get("Subtype"), Some(&Object::Name("U3D".to_string())));
-    }
-
-    #[test]
-    fn test_threed_annotation_new() {
-        let rect = Rect::new(72.0, 400.0, 400.0, 300.0);
-        let annot = ThreeDAnnotation::u3d(rect, vec![0u8; 100]);
-
-        assert_eq!(annot.rect.x, 72.0);
-        assert_eq!(annot.rect.width, 400.0);
-        assert!(annot.interactive);
-        assert!(annot.toolbar);
-    }
-
-    #[test]
-    fn test_threed_annotation_builder() {
-        let rect = Rect::new(72.0, 400.0, 400.0, 300.0);
-        let annot = ThreeDAnnotation::u3d(rect, vec![])
-            .with_title("3D Model")
-            .with_camera_distance(200.0)
-            .with_render_mode(ThreeDRenderMode::SolidWireframe)
-            .with_lighting(ThreeDLighting::CAD)
-            .with_background(ThreeDBackground::gray(0.9))
-            .with_activation(ThreeDActivation::Explicit)
-            .with_toolbar(true)
-            .with_nav_panel(true);
-
-        assert_eq!(annot.title, Some("3D Model".to_string()));
-        assert_eq!(annot.default_view.camera.distance, 200.0);
-        assert!(matches!(annot.default_view.render_mode, ThreeDRenderMode::SolidWireframe));
-        assert!(matches!(annot.activation, ThreeDActivation::Explicit));
-        assert!(annot.toolbar);
-        assert!(annot.nav_panel);
-    }
-
-    #[test]
-    fn test_threed_annotation_add_views() {
-        let rect = Rect::new(72.0, 400.0, 400.0, 300.0);
-        let annot = ThreeDAnnotation::u3d(rect, vec![])
-            .add_view(ThreeDView::front())
-            .add_view(ThreeDView::top())
-            .add_view(ThreeDView::right());
-
-        assert_eq!(annot.views.len(), 3);
-    }
-
-    #[test]
-    fn test_threed_annotation_build() {
-        let rect = Rect::new(72.0, 400.0, 400.0, 300.0);
-        let annot = ThreeDAnnotation::u3d(rect, vec![1, 2, 3])
-            .with_title("Test Model")
-            .with_contents("A 3D model");
-
-        let dict = annot.build(&[]);
-
-        assert_eq!(dict.get("Type"), Some(&Object::Name("Annot".to_string())));
-        assert_eq!(dict.get("Subtype"), Some(&Object::Name("3D".to_string())));
-        assert!(dict.contains_key("Rect"));
-        assert!(dict.contains_key("T")); // Title
-        assert!(dict.contains_key("3DA")); // Activation
-        assert!(dict.contains_key("3DV")); // Default view
-    }
-}
+#[path = "_tests/threed__tests.rs"]
+mod tests;

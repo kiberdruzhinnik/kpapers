@@ -1388,14 +1388,27 @@ fn with_registered_fonts_full<R>(
     cjk_fallback: Option<String>,
     body: impl FnOnce() -> R,
 ) -> R {
-    REGISTERED_FONTS.with(|cell| cell.replace(Some(set)));
-    UNICODE_FALLBACK_FONT.with(|cell| cell.replace(unicode_fallback));
-    UNICODE_FALLBACK_CJK_FONT.with(|cell| cell.replace(cjk_fallback));
-    let r = body();
-    REGISTERED_FONTS.with(|cell| cell.replace(None));
-    UNICODE_FALLBACK_FONT.with(|cell| cell.replace(None));
-    UNICODE_FALLBACK_CJK_FONT.with(|cell| cell.replace(None));
-    r
+    // The outer context comes back when `body` returns and while a panic in
+    // it unwinds. Cleared by hand, a caught panic left this conversion's
+    // fonts installed for the next one, and a nested scope cleared the
+    // outer one's instead of restoring it.
+    type Previous = (Option<std::collections::HashSet<String>>, Option<String>, Option<String>);
+    struct Restore(Option<Previous>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some((fonts, unicode, cjk)) = self.0.take() {
+                REGISTERED_FONTS.with(|cell| cell.replace(fonts));
+                UNICODE_FALLBACK_FONT.with(|cell| cell.replace(unicode));
+                UNICODE_FALLBACK_CJK_FONT.with(|cell| cell.replace(cjk));
+            }
+        }
+    }
+    let _restore = Restore(Some((
+        REGISTERED_FONTS.with(|cell| cell.replace(Some(set))),
+        UNICODE_FALLBACK_FONT.with(|cell| cell.replace(unicode_fallback)),
+        UNICODE_FALLBACK_CJK_FONT.with(|cell| cell.replace(cjk_fallback)),
+    )));
+    body()
 }
 
 /// Resolve the font name for a span carrying `text`. When the text
@@ -2817,92 +2830,5 @@ fn wrap_estimate(text: &str, w_pt: f32, size_pt: f32) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_margins_default() {
-        let m = Margins::default();
-        assert_eq!(m.top, 72.0);
-        assert_eq!(m.bottom, 72.0);
-        assert_eq!(m.left, 72.0);
-        assert_eq!(m.right, 72.0);
-    }
-
-    #[test]
-    fn test_margins_uniform() {
-        let m = Margins::uniform(36.0);
-        assert_eq!(m.top, 36.0);
-        assert_eq!(m.bottom, 36.0);
-    }
-
-    #[test]
-    fn test_config_default() {
-        let c = OfficeConfig::default();
-        assert_eq!(c.default_font, "Helvetica");
-        assert_eq!(c.default_font_size, 11.0);
-    }
-
-    #[test]
-    fn test_converter_new() {
-        let c = OfficeConverter::new();
-        assert_eq!(c.config().default_font, "Helvetica");
-    }
-
-    #[test]
-    fn test_ir_to_pdf_empty() {
-        let ir = DocumentIR::default();
-        let config = OfficeConfig::default();
-        let bytes = ir_to_pdf_bytes(&ir, &config, &[]).expect("ir_to_pdf_bytes");
-        assert!(bytes.starts_with(b"%PDF-"), "output must be a PDF");
-    }
-
-    #[test]
-    fn test_map_to_base14_latex_serif() {
-        // TeX Gyre Termes (Times-compatible) bare body → Times-Roman.
-        assert_eq!(map_to_base14("TeXGyreTermesX-Regular"), Some("Times-Roman"));
-        assert_eq!(map_to_base14("TeXGyreTermesX-Bold"), Some("Times-Bold"));
-        assert_eq!(map_to_base14("TeXGyreTermesX-Italic"), Some("Times-Italic"));
-        // Latin Modern Roman.
-        assert_eq!(map_to_base14("LMRoman10-Regular"), Some("Times-Roman"));
-        // STIX math.
-        assert_eq!(map_to_base14("STIXMath-Regular"), Some("Times-Roman"));
-    }
-
-    #[test]
-    fn test_map_to_base14_latex_sans() {
-        assert_eq!(map_to_base14("TeXGyreHeros-Bold"), Some("Helvetica-Bold"));
-        assert_eq!(map_to_base14("LMSans10-Regular"), Some("Helvetica"));
-    }
-
-    #[test]
-    fn test_map_to_base14_newtx_math_italic() {
-        // newtx math italic (used for inline math in LaTeX papers)
-        // is a Times-Italic-shaped face. Pre-fix it fell back to
-        // Helvetica because no family heuristic recognised the name.
-        assert_eq!(map_to_base14("NewTXMI"), Some("Times-Italic"));
-        assert_eq!(map_to_base14("NewTXMI5"), Some("Times-Italic"));
-        assert_eq!(map_to_base14("NewTXMI7"), Some("Times-Italic"));
-        // Bold math italic.
-        assert_eq!(map_to_base14("NewTXBMI"), Some("Times-BoldItalic"));
-        // newtx math italic alphabet extension.
-        assert_eq!(map_to_base14("txmiaX"), Some("Times-Italic"));
-    }
-
-    #[test]
-    fn test_map_to_base14_math_symbols() {
-        // txsy / txex are math symbol / extension fonts — route to
-        // PDF's Symbol so glyphs like ≤, ≥, ∫, ∑ at least pick the
-        // right shape instead of Helvetica's missing-glyph squares.
-        assert_eq!(map_to_base14("txsys"), Some("Symbol"));
-        assert_eq!(map_to_base14("txexs"), Some("Symbol"));
-        assert_eq!(map_to_base14("cmsy10"), Some("Symbol"));
-        assert_eq!(map_to_base14("cmex10"), Some("Symbol"));
-    }
-
-    #[test]
-    fn test_map_to_base14_monospace() {
-        assert_eq!(map_to_base14("LMMono10-Regular"), Some("Courier"));
-        assert_eq!(map_to_base14("LMMono10-Bold"), Some("Courier-Bold"));
-    }
-}
+#[path = "_tests/mod__tests.rs"]
+mod tests;

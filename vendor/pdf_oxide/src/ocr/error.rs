@@ -67,7 +67,7 @@ impl From<std::io::Error> for OcrError {
     }
 }
 
-// Available wherever the OCR module is (`ocr` or `ocr-tract` — #524),
+// Available wherever the OCR module is (`ocr` or `ocr-tract` — an earlier report),
 // so the `?` operator works on the tract/wasm path too.
 #[cfg(any(feature = "ocr", feature = "ocr-tract"))]
 impl From<OcrError> for crate::Error {
@@ -77,19 +77,5 @@ impl From<OcrError> for crate::Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_error_display() {
-        let err = OcrError::ModelLoadError("model.onnx not found".to_string());
-        assert!(err.to_string().contains("model.onnx"));
-    }
-
-    #[test]
-    fn test_error_conversion() {
-        let ocr_err = OcrError::NoTextDetected;
-        let pdf_err: crate::Error = ocr_err.into();
-        assert!(pdf_err.to_string().contains("No text detected"));
-    }
-}
+#[path = "_tests/error__tests.rs"]
+mod tests;

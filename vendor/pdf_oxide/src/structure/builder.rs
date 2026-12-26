@@ -39,12 +39,10 @@ impl StructureTreeBuilder {
     ///
     /// # Returns
     ///
-    /// A new StructTreeRoot with updated structure
-    ///
-    /// # PDF Spec Compliance
-    ///
-    /// - ISO 32000-1:2008, Section 14.7.2 - Structure Hierarchy
-    /// - ISO 32000-1:2008, Section 14.7.4.4 - ParentTree (number tree)
+    /// An empty `StructTreeRoot`: the arguments are not read yet, and no
+    /// elements, MCIDs or parent tree are built from them. The document
+    /// editor does not call this; a page replaced through
+    /// `DocumentEditor::set_page_content` is saved untagged instead.
     pub fn build(
         _content: &HashMap<usize, StructureElement>,
         _page_count: usize,
@@ -112,27 +110,5 @@ impl Default for StructureTreeBuilder {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_builder_creation() {
-        let _builder = StructureTreeBuilder::new();
-    }
-
-    #[test]
-    fn test_builder_next_mcid() {
-        let mut builder = StructureTreeBuilder::new();
-        assert_eq!(builder.next_mcid(), 0);
-        assert_eq!(builder.next_mcid(), 1);
-        assert_eq!(builder.next_mcid(), 2);
-    }
-
-    #[test]
-    fn test_build_empty() {
-        let content: HashMap<usize, StructureElement> = HashMap::new();
-        let result = StructureTreeBuilder::build(&content, 1).unwrap();
-
-        assert!(result.root_elements.is_empty());
-    }
-}
+#[path = "_tests/builder__tests.rs"]
+mod tests;

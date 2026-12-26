@@ -103,6 +103,13 @@ pub fn preprocess_for_detection(
     Ok((tensor, ratio))
 }
 
+/// Widest recognition input, in pixels at the target height. A crop's
+/// aspect ratio comes from the PDF; a full text line at 300 dpi is about
+/// 60:1 (2880 px at height 48), so a real line keeps its shape while a
+/// degenerate strip — 65535x1 px would scale to 3.1 M px, a 1.8 GB
+/// tensor — is squeezed to this width.
+pub const MAX_RECOGNITION_WIDTH: u32 = 3200;
+
 /// Preprocess a cropped text region for recognition (SVTR).
 ///
 /// Performs the following operations:
@@ -129,9 +136,9 @@ pub fn preprocess_for_recognition(
         return Err(OcrError::InvalidImage("Crop has zero dimensions".to_string()));
     }
 
-    // Calculate new width maintaining aspect ratio
+    // Calculate new width maintaining aspect ratio, up to the width cap
     let ratio = target_height as f32 / orig_h as f32;
-    let new_w = ((orig_w as f32 * ratio) as u32).max(1);
+    let new_w = ((orig_w as f32 * ratio) as u32).clamp(1, MAX_RECOGNITION_WIDTH);
 
     // Resize image
     let resized = crop.resize_exact(new_w, target_height, image::imageops::FilterType::Lanczos3);
@@ -229,150 +236,5 @@ pub fn crop_text_region(image: &DynamicImage, polygon: &[[f32; 2]; 4]) -> OcrRes
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use image::ImageBuffer;
-
-    fn create_test_image(width: u32, height: u32) -> DynamicImage {
-        let img = ImageBuffer::from_fn(width, height, |x, y| {
-            Rgb([(x % 256) as u8, (y % 256) as u8, 128u8])
-        });
-        DynamicImage::ImageRgb8(img)
-    }
-
-    #[test]
-    fn test_preprocess_for_detection_max_side() {
-        let img = create_test_image(800, 600);
-        let strategy = DetResizeStrategy::MaxSide { max_side: 640 };
-        let (tensor, ratio) = preprocess_for_detection(&img, &strategy).unwrap();
-
-        // Check shape: [1, 3, H, W]
-        assert_eq!(tensor.shape()[0], 1);
-        assert_eq!(tensor.shape()[1], 3);
-
-        // Height and width should be padded to multiple of 32
-        assert!(tensor.shape()[2] % 32 == 0);
-        assert!(tensor.shape()[3] % 32 == 0);
-
-        // Ratio should be < 1 since we're downscaling
-        assert!(ratio <= 1.0);
-    }
-
-    #[test]
-    fn test_preprocess_for_detection_small_image_max_side() {
-        let img = create_test_image(100, 100);
-        let strategy = DetResizeStrategy::MaxSide { max_side: 640 };
-        let (tensor, ratio) = preprocess_for_detection(&img, &strategy).unwrap();
-
-        // Small image should not be scaled up, ratio = 1.0
-        assert!((ratio - 1.0).abs() < f32::EPSILON);
-
-        // Should still be padded to multiple of 32
-        assert!(tensor.shape()[2] % 32 == 0);
-        assert!(tensor.shape()[3] % 32 == 0);
-    }
-
-    #[test]
-    fn test_preprocess_for_detection_min_side_upscale() {
-        let img = create_test_image(30, 20);
-        let strategy = DetResizeStrategy::MinSide {
-            min_side: 64,
-            max_side_limit: 4000,
-        };
-        let (tensor, ratio) = preprocess_for_detection(&img, &strategy).unwrap();
-
-        // Small image should be scaled UP so min side >= 64
-        assert!(ratio > 1.0);
-        assert!(tensor.shape()[2] % 32 == 0);
-        assert!(tensor.shape()[3] % 32 == 0);
-    }
-
-    #[test]
-    fn test_preprocess_for_detection_min_side_passthrough() {
-        let img = create_test_image(2480, 3508);
-        let strategy = DetResizeStrategy::MinSide {
-            min_side: 64,
-            max_side_limit: 4000,
-        };
-        let (tensor, ratio) = preprocess_for_detection(&img, &strategy).unwrap();
-
-        // Large image should pass through at original resolution (ratio = 1.0)
-        assert!((ratio - 1.0).abs() < f32::EPSILON);
-        assert!(tensor.shape()[2] % 32 == 0);
-        assert!(tensor.shape()[3] % 32 == 0);
-        // Should be close to original dimensions (padded to 32)
-        assert!(tensor.shape()[2] >= 3508);
-        assert!(tensor.shape()[3] >= 2480);
-    }
-
-    #[test]
-    fn test_preprocess_for_recognition() {
-        let img = create_test_image(200, 50);
-        let tensor = preprocess_for_recognition(&img, 48).unwrap();
-
-        // Check shape
-        assert_eq!(tensor.shape()[0], 1);
-        assert_eq!(tensor.shape()[1], 3);
-        assert_eq!(tensor.shape()[2], 48); // Target height
-
-        // Width should be padded to multiple of 4
-        assert!(tensor.shape()[3].is_multiple_of(4));
-    }
-
-    #[test]
-    fn test_normalize_values_detection() {
-        let img = create_test_image(64, 64);
-        let strategy = DetResizeStrategy::MaxSide { max_side: 640 };
-        let (tensor, _) = preprocess_for_detection(&img, &strategy).unwrap();
-
-        // Check that values are in reasonable range for ImageNet normalization
-        let min_val = tensor.iter().cloned().fold(f32::MAX, f32::min);
-        let max_val = tensor.iter().cloned().fold(f32::MIN, f32::max);
-
-        // ImageNet normalization typically produces values in [-3, 3] range
-        assert!(min_val >= -5.0);
-        assert!(max_val <= 5.0);
-    }
-
-    #[test]
-    fn test_normalize_values_recognition() {
-        let img = create_test_image(200, 50);
-        let tensor = preprocess_for_recognition(&img, 48).unwrap();
-
-        // Check that values are in [-1, 1] range (symmetric normalization)
-        for val in tensor.iter() {
-            assert!(*val >= -1.0 && *val <= 1.0, "Value {} out of range", val);
-        }
-    }
-
-    #[test]
-    fn test_crop_text_region() {
-        let img = create_test_image(100, 100);
-        let polygon = [[10.0, 10.0], [50.0, 10.0], [50.0, 30.0], [10.0, 30.0]];
-
-        let crop = crop_text_region(&img, &polygon).unwrap();
-        let (w, h) = crop.dimensions();
-
-        assert_eq!(w, 40); // 50 - 10
-        assert_eq!(h, 20); // 30 - 10
-    }
-
-    #[test]
-    fn test_crop_text_region_clamped() {
-        let img = create_test_image(100, 100);
-        // Polygon extends beyond image bounds
-        let polygon = [
-            [-10.0, -10.0],
-            [150.0, -10.0],
-            [150.0, 150.0],
-            [-10.0, 150.0],
-        ];
-
-        let crop = crop_text_region(&img, &polygon).unwrap();
-        let (w, h) = crop.dimensions();
-
-        // Should be clamped to image size
-        assert!(w <= 100);
-        assert!(h <= 100);
-    }
-}
+#[path = "_tests/preprocessor__tests.rs"]
+mod tests;

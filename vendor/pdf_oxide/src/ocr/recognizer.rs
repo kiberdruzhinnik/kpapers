@@ -24,6 +24,22 @@ pub struct RecognitionResult {
     pub char_confidences: Vec<f32>,
 }
 
+/// The most crops one model run recognizes together.
+pub(crate) const MAX_RECOGNITION_BATCH: usize = 16;
+
+/// The most bytes one batched model run may take, its input and its output
+/// together: a batch of long lines over a large dictionary is cut to fewer
+/// crops, down to one, so a run costs about what a few crops alone do.
+pub(crate) const MAX_RECOGNITION_RUN_BYTES: usize = 32 << 20;
+
+/// About how many bytes of model input a page's recognition holds at once:
+/// crops are turned into inputs and dropped one by one, and their inputs are
+/// recognized in windows that close once they reach this size (so a window
+/// may exceed it by one input), so a page of many large text regions never
+/// holds them all. A run's batch, bounded by [`MAX_RECOGNITION_RUN_BYTES`],
+/// comes on top of the window.
+pub(crate) const MAX_RECOGNITION_WINDOW_BYTES: usize = 64 << 20;
+
 /// Text recognizer using an SVTR ONNX model, run through a pluggable
 /// [`InferenceBackend`] (`ort` natively, `tract` on `wasm32`).
 pub struct TextRecognizer {
@@ -99,12 +115,12 @@ impl TextRecognizer {
     /// trailing-space line to the dict file so that class is decodable.
     /// The `wasm32` build, however, receives dict *bytes* directly from
     /// the host (no filesystem / no `prefetch_models` post-processing —
-    /// #524), so guarantee the space class here instead: append a
+    /// An earlier report), so guarantee the space class here instead: append a
     /// trailing space unless the dict already ends with one. Idempotent
     /// (native dicts already end with `" "` → no-op) and safe for models
     /// without a space class (the extra index is simply never the
     /// arg-max). Without this, every inter-word space is dropped and the
-    /// text runs together (empirically confirmed, #524 task 5).
+    /// text runs together (empirically confirmed, an earlier report task 5).
     fn parse_dictionary(content: &str) -> OcrResult<Vec<char>> {
         let chars: Vec<char> = content
             .lines()
@@ -154,9 +170,105 @@ impl TextRecognizer {
     ///
     /// Vector of recognition results.
     pub fn recognize_batch(&self, crops: &[DynamicImage]) -> OcrResult<Vec<RecognitionResult>> {
-        // For now, process sequentially
-        // TODO: Implement true batch processing for better performance
-        crops.iter().map(|crop| self.recognize(crop)).collect()
+        let tensors = crops
+            .iter()
+            .map(|crop| self.preprocess(crop))
+            .collect::<OcrResult<Vec<_>>>()?;
+        self.recognize_tensors(&tensors)
+    }
+
+    /// The model input for one crop: resized to the recognition height and
+    /// normalised. Far smaller than the crop itself, so a caller can drop the
+    /// crop as soon as this exists.
+    pub(crate) fn preprocess(&self, crop: &DynamicImage) -> OcrResult<Array4<f32>> {
+        preprocess_for_recognition(crop, self.config.rec_target_height)
+    }
+
+    /// Recognize model inputs produced one by one by `inputs`, holding at
+    /// most `window_bytes` of them at once: inputs gather until the budget,
+    /// then run in width batches ([`Self::recognize_tensors`]) and are freed.
+    /// Results come back in the order of `inputs`.
+    pub(crate) fn recognize_streamed(
+        &self,
+        inputs: impl Iterator<Item = OcrResult<Array4<f32>>>,
+        window_bytes: usize,
+    ) -> OcrResult<Vec<RecognitionResult>> {
+        let mut out = Vec::new();
+        let mut window: Vec<Array4<f32>> = Vec::new();
+        let mut held = 0usize;
+        for input in inputs {
+            let tensor = input?;
+            held += tensor.len() * std::mem::size_of::<f32>();
+            window.push(tensor);
+            if held >= window_bytes {
+                out.extend(self.recognize_tensors(&window)?);
+                window.clear();
+                held = 0;
+            }
+        }
+        if !window.is_empty() {
+            out.extend(self.recognize_tensors(&window)?);
+        }
+        Ok(out)
+    }
+
+    /// [`Self::recognize_batch`] on inputs already made by [`Self::preprocess`].
+    pub(crate) fn recognize_tensors(
+        &self,
+        tensors: &[Array4<f32>],
+    ) -> OcrResult<Vec<RecognitionResult>> {
+        // Crops whose tensors have the same width run together: rows of one
+        // run are independent, so each reads exactly what it reads alone.
+        // Padding crops to a common width instead would change the text the
+        // model reads near their ends.
+        let mut by_width: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (i, tensor) in tensors.iter().enumerate() {
+            by_width.entry(tensor.dim().3).or_default().push(i);
+        }
+        let mut results: Vec<Option<RecognitionResult>> =
+            (0..tensors.len()).map(|_| None).collect();
+        let batch = self
+            .backend
+            .recognition_batch()
+            .clamp(1, MAX_RECOGNITION_BATCH);
+        // A crop's share of a run: its input, and its output of one score per
+        // dictionary entry (and the blank) at each of its width's steps.
+        let classes = self.dictionary.len() + 1;
+        for (&width, indices) in &by_width {
+            let input = tensors[indices[0]].len();
+            let output = (width / 8 + 1).saturating_mul(classes);
+            let per_crop = input
+                .saturating_add(output)
+                .saturating_mul(std::mem::size_of::<f32>());
+            let fits = (MAX_RECOGNITION_RUN_BYTES / per_crop.max(1)).max(1);
+            for chunk in indices.chunks(batch.min(fits)) {
+                if let [only] = chunk {
+                    results[*only] = Some(self.run_inference(&tensors[*only])?);
+                    continue;
+                }
+                let views: Vec<_> = chunk.iter().map(|&i| tensors[i].view()).collect();
+                let batch = ndarray::concatenate(ndarray::Axis(0), &views).map_err(|e| {
+                    OcrError::InferenceError(format!("cannot stack recognition crops: {e}"))
+                })?;
+                let output = self.backend.run(&batch)?;
+                let view = output.view();
+                if view.ndim() != 3 || view.shape()[0] != chunk.len() {
+                    return Err(OcrError::InferenceError(format!(
+                        "recognition model returned shape {:?} for a batch of {}",
+                        view.shape(),
+                        chunk.len()
+                    )));
+                }
+                for (row, &i) in chunk.iter().enumerate() {
+                    results[i] = Some(self.ctc_greedy_decode(&view, row)?);
+                }
+            }
+        }
+        Ok(results
+            .into_iter()
+            .map(|r| r.expect("every crop is in exactly one batch"))
+            .collect())
     }
 
     /// Run model inference through the configured backend.
@@ -164,26 +276,31 @@ impl TextRecognizer {
         // SVTR outputs `[N, T, C]` (or `[T, C]`) softmax scores.
         let output_array = self.backend.run(input)?;
         // Decode using CTC greedy decoding.
-        self.ctc_greedy_decode(&output_array.view())
+        self.ctc_greedy_decode(&output_array.view(), 0)
     }
 
     /// CTC greedy decoding.
     ///
-    /// Takes softmax output [N, T, C] and produces text by:
+    /// Takes softmax output [N, T, C] (row `row` of the batch) or [T, C]
+    /// and produces text by:
     /// 1. Taking argmax at each timestep
     /// 2. Removing consecutive duplicates
     /// 3. Removing blank tokens
-    fn ctc_greedy_decode(&self, output: &ndarray::ArrayViewD<f32>) -> OcrResult<RecognitionResult> {
+    fn ctc_greedy_decode(
+        &self,
+        output: &ndarray::ArrayViewD<f32>,
+        row: usize,
+    ) -> OcrResult<RecognitionResult> {
         let shape = output.shape();
 
         // Handle different output shapes
         let (seq_len, num_classes) = match shape.len() {
-            2 => (shape[0], shape[1]),
-            3 => (shape[1], shape[2]),
+            2 if row == 0 => (shape[0], shape[1]),
+            3 if row < shape[0] => (shape[1], shape[2]),
             _ => {
                 return Err(OcrError::InferenceError(format!(
-                    "Unexpected output shape: {:?}, expected 2D or 3D tensor",
-                    shape
+                    "Unexpected output shape: {:?} for row {}, expected 2D or 3D tensor",
+                    shape, row
                 )));
             },
         };
@@ -200,7 +317,7 @@ impl TextRecognizer {
 
             for c in 0..num_classes {
                 let prob = if shape.len() == 3 {
-                    output[[0, t, c]]
+                    output[[row, t, c]]
                 } else {
                     output[[t, c]]
                 };
@@ -255,54 +372,5 @@ impl TextRecognizer {
 // `Send + Sync` and all other fields are.
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_dictionary() {
-        let dict_content = "a\nb\nc\n1\n2\n3";
-        let dict = TextRecognizer::parse_dictionary(dict_content).unwrap();
-
-        // 1 blank + 6 chars + appended PaddleOCR space class (#524).
-        assert_eq!(dict.len(), 8);
-        assert_eq!(dict[0], '\0'); // Blank at index 0 (PaddleOCR CTC convention)
-        assert_eq!(dict[1], 'a');
-        assert_eq!(dict[6], '3');
-        assert_eq!(dict[7], ' '); // space is the last class
-    }
-
-    #[test]
-    fn test_parse_dictionary_space_class_is_idempotent() {
-        // A dict that already ends with a lone-space line (how native
-        // `prefetch_models` writes it) must NOT get a second space —
-        // otherwise the dict is one class too long and every output
-        // index is shifted, garbling all text (#524 task 5).
-        let with_space = TextRecognizer::parse_dictionary("a\nb\n ").unwrap();
-        assert_eq!(with_space, vec!['\0', 'a', 'b', ' ']);
-
-        // A raw dict with no space line (how the wasm host supplies
-        // bytes) gets exactly one space appended so the space class is
-        // decodable and inter-word spaces survive.
-        let no_space = TextRecognizer::parse_dictionary("a\nb").unwrap();
-        assert_eq!(no_space, vec!['\0', 'a', 'b', ' ']);
-    }
-
-    #[test]
-    fn test_parse_dictionary_empty() {
-        let result = TextRecognizer::parse_dictionary("");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_recognition_result() {
-        let result = RecognitionResult {
-            text: "Hello".to_string(),
-            confidence: 0.95,
-            char_confidences: vec![0.99, 0.98, 0.92, 0.93, 0.95],
-        };
-
-        assert_eq!(result.text, "Hello");
-        assert!(result.confidence > 0.9);
-        assert_eq!(result.char_confidences.len(), 5);
-    }
-}
+#[path = "_tests/recognizer__tests.rs"]
+mod tests;

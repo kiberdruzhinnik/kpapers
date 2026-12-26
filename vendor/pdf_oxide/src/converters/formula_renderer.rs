@@ -3,6 +3,8 @@
 //! This module provides functionality to extract formula regions from rendered
 //! PDF page images and embed them as base64 data URIs in HTML output.
 
+#![allow(deprecated)]
+
 use crate::layout::TextSpan;
 use crate::structure::{StructChild, StructElem};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -12,6 +14,10 @@ use std::io::Cursor;
 use std::path::Path;
 
 /// Formula rendering context for a document.
+#[deprecated(
+    since = "0.3.80",
+    note = "no converter calls it and its formula bounds are unreliable; formulas are not rendered as images. Removed in 0.4.0"
+)]
 pub struct FormulaRenderer {
     /// Pre-rendered page images
     page_images: Vec<DynamicImage>,
@@ -24,6 +30,10 @@ pub struct FormulaRenderer {
 }
 
 /// Rendered formula with base64 data URI
+#[deprecated(
+    since = "0.3.80",
+    note = "no converter calls it and its formula bounds are unreliable; formulas are not rendered as images. Removed in 0.4.0"
+)]
 #[derive(Debug, Clone)]
 pub struct RenderedFormula {
     /// Base64 data URI (data:image/png;base64,...)
@@ -262,37 +272,5 @@ fn add_border(img: &DynamicImage, horizontal: u32, vertical: u32) -> DynamicImag
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::structure::StructType;
-
-    #[test]
-    fn test_collect_mcids_recursive() {
-        // Basic test for MCID collection
-        let elem = StructElem {
-            struct_type: StructType::Formula,
-            children: vec![
-                StructChild::MarkedContentRef {
-                    mcid: 10,
-                    page: 0,
-                    scope: crate::structure::McidScope::Page(0),
-                },
-                StructChild::MarkedContentRef {
-                    mcid: 11,
-                    page: 0,
-                    scope: crate::structure::McidScope::Page(0),
-                },
-            ],
-            page: Some(0),
-            attributes: HashMap::new(),
-            alt_text: None,
-            expansion: None,
-            actual_text: None,
-            source_role: None,
-        };
-
-        let mut mcids = Vec::new();
-        collect_mcids_recursive(&elem, &mut mcids);
-        assert_eq!(mcids, vec![10, 11]);
-    }
-}
+#[path = "_tests/formula_renderer__tests.rs"]
+mod tests;

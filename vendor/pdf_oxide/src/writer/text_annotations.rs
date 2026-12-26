@@ -18,7 +18,7 @@
 //!  .with_color(1.0, 1.0, 0.0); // Yellow
 //! ```
 
-use crate::annotation_types::{AnnotationColor, AnnotationFlags, TextAnnotationIcon};
+use crate::annotation_types::{AnnotationColor, AnnotationFlags, ReplyType, TextAnnotationIcon};
 use crate::geometry::Rect;
 use crate::object::{Object, ObjectRef};
 use std::collections::HashMap;
@@ -29,6 +29,7 @@ use std::collections::HashMap;
 /// attached to a point in the PDF document. When closed, the annotation
 /// displays an icon; when open, it displays a pop-up window.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextAnnotation {
     /// Bounding rectangle for the icon
     pub rect: Rect,
@@ -56,6 +57,26 @@ pub struct TextAnnotation {
     pub state: Option<String>,
     /// State model (Marked, Review)
     pub state_model: Option<String>,
+    /// The annotation this one replies to or belongs to the group of
+    /// (`/IRT` and `/RT`, §12.5.6.2, Table 170).
+    pub reply_to: Option<ReplyTo>,
+}
+
+impl ReplyTo {
+    /// A reply to, or a group member of, the annotation at index `parent`.
+    pub fn new(parent: usize, kind: ReplyType) -> Self {
+        Self { parent, kind }
+    }
+}
+
+/// The annotation a [`TextAnnotation`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReplyTo {
+    /// The index of that annotation among those added to the same page.
+    pub parent: usize,
+    /// How the two relate.
+    pub kind: ReplyType,
 }
 
 impl TextAnnotation {
@@ -80,6 +101,7 @@ impl TextAnnotation {
             modification_date: None,
             state: None,
             state_model: None,
+            reply_to: None,
         }
     }
 
@@ -175,6 +197,15 @@ impl TextAnnotation {
         self
     }
 
+    /// Make this annotation a reply to, or a member of the group of, the
+    /// annotation at index `parent` among those added to the same page
+    /// (`/IRT` and `/RT`, §12.5.6.2). The writer turns the index into the
+    /// reference when it assigns the annotations their objects.
+    pub fn with_reply_to(mut self, parent: usize, kind: ReplyType) -> Self {
+        self.reply_to = Some(ReplyTo::new(parent, kind));
+        self
+    }
+
     /// Build the annotation dictionary for PDF output.
     ///
     /// # Arguments
@@ -267,85 +298,5 @@ impl TextAnnotation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_text_annotation_new() {
-        let rect = Rect::new(72.0, 720.0, 24.0, 24.0);
-        let note = TextAnnotation::new(rect, "Test note");
-
-        assert_eq!(note.contents, "Test note");
-        assert!(matches!(note.icon, TextAnnotationIcon::Note));
-        assert!(!note.open);
-        assert!(note.color.is_some());
-    }
-
-    #[test]
-    fn test_text_annotation_comment() {
-        let rect = Rect::new(72.0, 720.0, 24.0, 24.0);
-        let comment = TextAnnotation::comment(rect, "This is a comment");
-
-        assert!(matches!(comment.icon, TextAnnotationIcon::Comment));
-    }
-
-    #[test]
-    fn test_text_annotation_icons() {
-        let rect = Rect::new(72.0, 720.0, 24.0, 24.0);
-
-        assert!(matches!(TextAnnotation::note(rect, "").icon, TextAnnotationIcon::Note));
-        assert!(matches!(TextAnnotation::help(rect, "").icon, TextAnnotationIcon::Help));
-        assert!(matches!(TextAnnotation::key(rect, "").icon, TextAnnotationIcon::Key));
-        assert!(matches!(TextAnnotation::insert(rect, "").icon, TextAnnotationIcon::Insert));
-        assert!(matches!(
-            TextAnnotation::paragraph(rect, "").icon,
-            TextAnnotationIcon::Paragraph
-        ));
-        assert!(matches!(
-            TextAnnotation::new_paragraph(rect, "").icon,
-            TextAnnotationIcon::NewParagraph
-        ));
-    }
-
-    #[test]
-    fn test_text_annotation_build() {
-        let rect = Rect::new(72.0, 720.0, 24.0, 24.0);
-        let note = TextAnnotation::new(rect, "Important note")
-            .with_icon(TextAnnotationIcon::Comment)
-            .with_open(true)
-            .with_color(1.0, 0.8, 0.0) // Orange
-            .with_author("Reviewer")
-            .with_subject("Review");
-
-        let dict = note.build(&[]);
-
-        assert_eq!(dict.get("Type"), Some(&Object::Name("Annot".to_string())));
-        assert_eq!(dict.get("Subtype"), Some(&Object::Name("Text".to_string())));
-        assert_eq!(dict.get("Name"), Some(&Object::Name("Comment".to_string())));
-        assert_eq!(dict.get("Open"), Some(&Object::Boolean(true)));
-        assert!(dict.contains_key("Contents"));
-        assert!(dict.contains_key("C")); // Color
-        assert!(dict.contains_key("T")); // Author
-        assert!(dict.contains_key("Subj")); // Subject
-    }
-
-    #[test]
-    fn test_text_annotation_fluent_builder() {
-        let rect = Rect::new(100.0, 500.0, 20.0, 20.0);
-        let note = TextAnnotation::new(rect, "Test")
-            .with_icon(TextAnnotationIcon::Help)
-            .with_open(true)
-            .with_opacity(0.8)
-            .with_author("Author")
-            .with_subject("Subject")
-            .with_state("Accepted", "Review");
-
-        assert!(matches!(note.icon, TextAnnotationIcon::Help));
-        assert!(note.open);
-        assert_eq!(note.opacity, Some(0.8));
-        assert_eq!(note.author, Some("Author".to_string()));
-        assert_eq!(note.subject, Some("Subject".to_string()));
-        assert_eq!(note.state, Some("Accepted".to_string()));
-        assert_eq!(note.state_model, Some("Review".to_string()));
-    }
-}
+#[path = "_tests/text_annotations__tests.rs"]
+mod tests;

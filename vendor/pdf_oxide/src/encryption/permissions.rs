@@ -66,6 +66,24 @@ impl PdfPermissions {
         }
     }
 
+    /// Decode `/P` as the security handler's revision `r` defines it.
+    ///
+    /// Revision 2 defines only bits 3–6, and applications "shall ignore all
+    /// flags other than those" (Adobe errata to Table 22): there, bit 6 also
+    /// governs form filling, bit 5 extraction for accessibility, bit 4
+    /// assembly, and bit 3 printing at full quality. Revisions 3 and later
+    /// define bits 9–12 in their own right.
+    pub fn from_p_flag_for_revision(p: i32, r: u32) -> Self {
+        let mut perms = Self::from_p_flag(p);
+        if r <= 2 {
+            perms.fill_forms = perms.annotate;
+            perms.accessibility = perms.copy;
+            perms.assemble = perms.modify;
+            perms.print_high_res = perms.print_low_res;
+        }
+        perms
+    }
+
     /// "All allowed" — convenience for the no-restrictions case where
     /// `/P = -1` (every bit set; common for unencrypted-but-tagged
     /// documents).
@@ -75,93 +93,5 @@ impl PdfPermissions {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn from_p_flag_all_bits_set() {
-        // /P = -1 means every bit set
-        let p = PdfPermissions::from_p_flag(-1);
-        assert!(p.print_low_res);
-        assert!(p.modify);
-        assert!(p.copy);
-        assert!(p.annotate);
-        assert!(p.fill_forms);
-        assert!(p.accessibility);
-        assert!(p.assemble);
-        assert!(p.print_high_res);
-        assert_eq!(p.raw_p, -1);
-    }
-
-    #[test]
-    fn from_p_flag_typical_restrictive() {
-        // /P = -3904 (-1 minus bits 3, 5, 6, 9, 10, 11 set to 0) — common
-        // "no print, no copy, no annotate, no forms, no accessibility,
-        // no assemble" pattern.
-        // Compute the expected /P: start from -1 (all set), clear the
-        // forbidden bits.
-        let mut p: i32 = -1;
-        p &= !(1 << 2); // clear print_low_res (bit 3)
-        p &= !(1 << 4); // clear copy (bit 5)
-        p &= !(1 << 5); // clear annotate (bit 6)
-
-        let perms = PdfPermissions::from_p_flag(p);
-        assert!(!perms.print_low_res);
-        assert!(!perms.copy);
-        assert!(!perms.annotate);
-        assert!(perms.modify); // still set
-        assert_eq!(perms.raw_p, p);
-    }
-
-    #[test]
-    fn from_p_flag_kreuzberg_password_protected_shape() {
-        // kreuzberg's password_protected.pdf reports
-        // `print:no copy:no change:no addNotes:no` per pdfinfo
-        // — that's bits 3, 4, 5, 6 all cleared.
-        let mut p: i32 = -1;
-        p &= !(1 << 2); // clear print
-        p &= !(1 << 3); // clear modify (change)
-        p &= !(1 << 4); // clear copy
-        p &= !(1 << 5); // clear annotate (addNotes)
-
-        let perms = PdfPermissions::from_p_flag(p);
-        assert!(!perms.print_low_res);
-        assert!(!perms.modify);
-        assert!(!perms.copy);
-        assert!(!perms.annotate);
-        // rev-3+ bits left untouched
-        assert!(perms.fill_forms);
-        assert!(perms.accessibility);
-        assert!(perms.assemble);
-        assert!(perms.print_high_res);
-    }
-
-    #[test]
-    fn from_p_flag_zero_is_all_denied() {
-        let perms = PdfPermissions::from_p_flag(0);
-        assert!(!perms.print_low_res);
-        assert!(!perms.modify);
-        assert!(!perms.copy);
-        assert!(!perms.annotate);
-        assert!(!perms.fill_forms);
-        assert!(!perms.accessibility);
-        assert!(!perms.assemble);
-        assert!(!perms.print_high_res);
-        assert_eq!(perms.raw_p, 0);
-    }
-
-    #[test]
-    fn all_allowed_matches_minus_one() {
-        let allowed = PdfPermissions::all_allowed();
-        let from_minus_one = PdfPermissions::from_p_flag(-1);
-        assert_eq!(allowed, from_minus_one);
-    }
-
-    #[test]
-    fn serializes_to_json() {
-        let p = PdfPermissions::all_allowed();
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains("\"print_low_res\":true"));
-        assert!(json.contains("\"raw_p\":-1"));
-    }
-}
+#[path = "_tests/permissions__tests.rs"]
+mod tests;

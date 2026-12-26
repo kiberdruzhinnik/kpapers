@@ -47,6 +47,27 @@ impl Default for TocDetector {
     }
 }
 
+/// Whether `c` is a glyph a dot leader is drawn with: the full stop, the
+/// bullet, the one- and two-dot leaders, the ellipsis, the middle dot and the
+/// midline ellipsis (U+22EF, common in East Asian contents pages).
+pub(crate) fn is_leader_glyph(c: char) -> bool {
+    matches!(c, '.' | '•' | '․' | '‥' | '…' | '·' | '⋯')
+}
+
+/// Whether `text` is a run of dot leaders: at least three leader glyphs and
+/// nothing else but whitespace. Bullets are not counted: a column of `•••`
+/// marks is a rating, not the fill between an entry and its page number.
+pub(crate) fn is_leader_run(text: &str) -> bool {
+    let text = text.trim();
+    text.chars()
+        .filter(|c| is_leader_glyph(*c) && *c != '•')
+        .count()
+        >= 3
+        && text
+            .chars()
+            .all(|c| (is_leader_glyph(c) && c != '•') || c.is_whitespace())
+}
+
 impl TocDetector {
     /// Create a new TOC detector with default settings
     pub fn new() -> Self {
@@ -190,18 +211,20 @@ impl TocDetector {
         // Pattern: non-dots + dots + non-dots(page number)
         let trimmed = text.trim();
 
-        // Find sequences of dots (3+ dots or dot-like glyphs)
+        // Find sequences of dots (3+ dots or dot-like glyphs). The run is
+        // counted in characters and cut in bytes: `start` is the byte offset
+        // of its first glyph and `end` the byte offset just past its last.
         let mut dot_start = None;
         let mut dot_end = None;
         let mut consecutive_dots = 0;
 
-        for (i, c) in trimmed.chars().enumerate() {
-            if c == '.' || c == '•' || c == '․' || c == '‥' || c == '…' {
+        for (i, c) in trimmed.char_indices() {
+            if is_leader_glyph(c) {
                 if consecutive_dots == 0 {
                     dot_start = Some(i);
                 }
                 consecutive_dots += 1;
-                dot_end = Some(i);
+                dot_end = Some(i + c.len_utf8());
             } else if consecutive_dots > 0 && dot_start.is_some() {
                 // Check if we've accumulated enough dots
                 if consecutive_dots >= self.min_dot_leader_length {
@@ -213,9 +236,9 @@ impl TocDetector {
 
         // If found sufficient dot leader, extract parts
         if let (Some(start), Some(end)) = (dot_start, dot_end) {
-            if end - start + 1 >= self.min_dot_leader_length {
+            if consecutive_dots >= self.min_dot_leader_length {
                 let text_part = trimmed[..start].trim().to_string();
-                let page_part = trimmed[end + 1..].trim().to_string();
+                let page_part = trimmed[end..].trim().to_string();
 
                 if !text_part.is_empty() {
                     return Some((text_part, page_part));
@@ -242,64 +265,5 @@ impl TocDetector {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_extract_toc_parts_simple() {
-        let detector = TocDetector::new();
-        let line = "Introduction...........45";
-        let result = detector.extract_toc_parts(line);
-        assert!(result.is_some());
-        let (text, page) = result.unwrap();
-        assert_eq!(text, "Introduction");
-        assert_eq!(page, "45");
-    }
-
-    #[test]
-    fn test_extract_toc_parts_numbered() {
-        let detector = TocDetector::new();
-        let line = "1.1 Section Title............123";
-        let result = detector.extract_toc_parts(line);
-        assert!(result.is_some());
-        let (text, page) = result.unwrap();
-        assert_eq!(text, "1.1 Section Title");
-        assert_eq!(page, "123");
-    }
-
-    #[test]
-    fn test_parse_page_number() {
-        let detector = TocDetector::new();
-        assert_eq!(detector.parse_page_number("45"), Some(45));
-        assert_eq!(detector.parse_page_number("123"), Some(123));
-        assert_eq!(detector.parse_page_number("ix"), None);
-    }
-
-    #[test]
-    fn test_estimate_indent_level() {
-        let detector = TocDetector::new();
-        assert_eq!(detector.estimate_indent_level("Chapter 1: Introduction"), 0);
-        assert_eq!(detector.estimate_indent_level("1.1 Section"), 1);
-        assert_eq!(detector.estimate_indent_level("1.1.1 Subsection"), 2);
-    }
-
-    #[test]
-    fn test_insufficient_dot_leader_rejected() {
-        let detector = TocDetector::new();
-        let line = "Introduction..45"; // Only 2 dots
-        let result = detector.extract_toc_parts(line);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_no_page_number_still_detected() {
-        let detector = TocDetector::new();
-        let line = "Introduction..........."; // Dots but no page number
-        let result = detector.extract_toc_parts(line);
-        // Should still extract if enough dots
-        if let Some((text, page)) = result {
-            assert_eq!(text, "Introduction");
-            assert!(page.is_empty() || page.contains("."));
-        }
-    }
-}
+#[path = "_tests/toc_detector__tests.rs"]
+mod tests;

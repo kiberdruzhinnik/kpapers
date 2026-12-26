@@ -36,26 +36,37 @@ impl ObjectSerializer {
     }
 
     /// Serialize an object to bytes.
-    pub fn serialize(&self, obj: &Object) -> Vec<u8> {
+    ///
+    /// Fails, rather than writing a wrong number, when the object holds a real
+    /// that is not valid PDF syntax (NaN, infinity, beyond the real range);
+    /// a parsed file can contain such a value.
+    pub fn try_serialize(&self, obj: &Object) -> std::io::Result<Vec<u8>> {
         let mut buf = Vec::new();
-        self.write_object(&mut buf, obj).unwrap();
-        buf
+        self.write_object(&mut buf, obj)?;
+        Ok(buf)
     }
 
     /// Serialize an object to a string (for debugging).
-    pub fn serialize_to_string(&self, obj: &Object) -> String {
-        String::from_utf8_lossy(&self.serialize(obj)).to_string()
+    pub fn serialize_to_string(&self, obj: &Object) -> std::io::Result<String> {
+        Ok(String::from_utf8_lossy(&self.try_serialize(obj)?).to_string())
     }
 
     /// Serialize an indirect object definition.
     ///
     /// Format: `{id} {gen} obj\n{object}\nendobj\n`
-    pub fn serialize_indirect(&self, id: u32, gen: u16, obj: &Object) -> Vec<u8> {
+    ///
+    /// Fails like [`try_serialize`](Self::try_serialize) on an unwritable real.
+    pub fn try_serialize_indirect(
+        &self,
+        id: u32,
+        gen: u16,
+        obj: &Object,
+    ) -> std::io::Result<Vec<u8>> {
         let mut buf = Vec::new();
-        writeln!(buf, "{} {} obj", id, gen).unwrap();
-        self.write_object(&mut buf, obj).unwrap();
-        write!(buf, "\nendobj\n").unwrap();
-        buf
+        writeln!(buf, "{} {} obj", id, gen)?;
+        self.write_object(&mut buf, obj)?;
+        write!(buf, "\nendobj\n")?;
+        Ok(buf)
     }
 
     /// Serialize an indirect object with encryption.
@@ -70,13 +81,13 @@ impl ObjectSerializer {
         gen: u16,
         obj: &Object,
         handler: &EncryptionWriteHandler,
-    ) -> Vec<u8> {
+    ) -> crate::Result<Vec<u8>> {
         let mut buf = Vec::new();
-        writeln!(buf, "{} {} obj", id, gen).unwrap();
-        self.write_object_encrypted(&mut buf, obj, id, gen, handler)
-            .unwrap();
-        write!(buf, "\nendobj\n").unwrap();
-        buf
+        writeln!(buf, "{} {} obj", id, gen)?;
+        // An object that cannot be encrypted is an error, never plaintext.
+        self.write_object_encrypted(&mut buf, obj, id, gen, handler)?;
+        write!(buf, "\nendobj\n")?;
+        Ok(buf)
     }
 
     /// Write an encrypted object to a buffer.
@@ -95,7 +106,9 @@ impl ObjectSerializer {
             Object::Real(r) => self.write_real(w, *r),
             Object::String(s) => {
                 // Encrypt the string
-                let encrypted = handler.encrypt_string(s, obj_num, gen_num);
+                let encrypted = handler
+                    .encrypt_string(s, obj_num, gen_num)
+                    .map_err(std::io::Error::other)?;
                 self.write_string(w, &encrypted)
             },
             Object::Name(n) => self.write_name(w, n),
@@ -172,7 +185,9 @@ impl ObjectSerializer {
         handler: &EncryptionWriteHandler,
     ) -> std::io::Result<()> {
         // Encrypt the stream data
-        let encrypted_data = handler.encrypt_stream(data, obj_num, gen_num);
+        let encrypted_data = handler
+            .encrypt_stream(data, obj_num, gen_num)
+            .map_err(std::io::Error::other)?;
 
         // Update dictionary with encrypted length
         let mut dict_with_length = dict.clone();
@@ -201,18 +216,51 @@ impl ObjectSerializer {
         }
     }
 
-    /// Write a real number with appropriate precision.
+    /// Write a real number as a plain decimal.
+    ///
+    /// ISO 32000-1 §7.3.3 forbids exponential notation and sets no bound on
+    /// how large a real may be written, so any finite value is spelled out in
+    /// full digits (Annex C's limits describe what readers may support, not
+    /// what a writer may emit, and a number a file already contains must
+    /// survive a rewrite). Only NaN and infinity have no spelling, and are
+    /// an error rather than a different number. Magnitudes below 1.175e-38
+    /// (Table C.1) are zero.
     fn write_real<W: Write>(&self, w: &mut W, value: f64) -> std::io::Result<()> {
-        // PDF spec allows up to 5 decimal places for coordinates
-        // Remove trailing zeros for compact output
-        if value.fract() == 0.0 {
-            write!(w, "{}", value as i64)
-        } else {
-            // Format with enough precision, then trim trailing zeros
-            let formatted = format!("{:.5}", value);
-            let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
-            write!(w, "{}", trimmed)
+        const MIN_REAL: f64 = 1.175e-38;
+        // Digits kept for ordinary values; smaller magnitudes get as many
+        // decimals as it takes to keep six significant digits.
+        const PLAIN_LIMIT: f64 = 1e-4;
+
+        if !value.is_finite() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{value} is not representable as a PDF real number"),
+            ));
         }
+        let magnitude = value.abs();
+        if magnitude < MIN_REAL {
+            return write!(w, "0");
+        }
+        if value.fract() == 0.0 {
+            // Table C.1: integers are limited to 32 bits; beyond that the
+            // value is a real, which needs its decimal point. `Display` for
+            // f64 never uses an exponent and prints the shortest digits that
+            // round-trip, padded with zeros.
+            return if magnitude <= f64::from(i32::MAX) {
+                write!(w, "{}", value as i64)
+            } else {
+                write!(w, "{value}.0")
+            };
+        }
+        // Up to 5 decimal places, trailing zeros removed, for coordinates.
+        let formatted = if magnitude >= PLAIN_LIMIT {
+            format!("{value:.5}")
+        } else {
+            let decimals = (5 - magnitude.log10().floor() as i32).max(5) as usize;
+            format!("{value:.decimals$}")
+        };
+        let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+        write!(w, "{trimmed}")
     }
 
     /// Write a PDF string.
@@ -250,37 +298,9 @@ impl ObjectSerializer {
         }
     }
 
-    /// Write a PDF name.
-    ///
-    /// Names start with `/` and escape special characters with `#xx`.
+    /// Write a PDF name, escaped as [`crate::lexer::name_token`] escapes it.
     fn write_name<W: Write>(&self, w: &mut W, name: &str) -> std::io::Result<()> {
-        write!(w, "/")?;
-        for byte in name.bytes() {
-            match byte {
-                // Regular characters (no escaping needed)
-                b'!'
-                | b'"'
-                | b'$'..=b'&'
-                | b'\''..=b'.'
-                | b'0'..=b'9'
-                | b';'
-                | b'<'
-                | b'>'
-                | b'?'
-                | b'@'
-                | b'A'..=b'Z'
-                | b'^'..=b'z'
-                | b'|'
-                | b'~' => {
-                    w.write_all(&[byte])?;
-                },
-                // Characters that need escaping
-                _ => {
-                    write!(w, "#{:02X}", byte)?;
-                },
-            }
-        }
-        Ok(())
+        w.write_all(crate::lexer::name_token(name).as_bytes())
     }
 
     /// Write a PDF array.
@@ -331,11 +351,12 @@ impl ObjectSerializer {
         dict: &HashMap<String, Object>,
         data: &[u8],
     ) -> std::io::Result<()> {
-        // Add Length to dictionary if not present
+        // /Length is the number of bytes written between `stream` and
+        // `endstream` (ISO 32000-1 §7.3.8.2), whatever the source dictionary
+        // said: a stream recovered from a damaged file keeps its data, not a
+        // length that no longer describes it.
         let mut dict_with_length = dict.clone();
-        if !dict_with_length.contains_key("Length") {
-            dict_with_length.insert("Length".to_string(), Object::Integer(data.len() as i64));
-        }
+        dict_with_length.insert("Length".to_string(), Object::Integer(data.len() as i64));
 
         self.write_dictionary(w, &dict_with_length)?;
         write!(w, "\nstream\n")?;
@@ -354,7 +375,7 @@ impl ObjectSerializer {
     /// Create a String object from a Rust string.
     ///
     /// Encodes using PDFDocEncoding (U+0000–U+00FF) or UTF-16BE with BOM
-    /// (characters above U+00FF) per ISO 32000-2 §7.9.2.
+    /// (characters above U+00FF) per ISO 32000-1:2008 §7.9.2.2 (text string type).
     pub fn string(s: &str) -> Object {
         Object::text_string(s)
     }
@@ -439,8 +460,13 @@ pub(crate) fn hoist_appearance_streams(
                 Some(slot @ Object::Stream { .. }) => hoist(slot, &mut extracted),
                 // A sub-dictionary of named appearance states (e.g. a
                 // checkbox's `/On` and `/Off`); hoist each state's stream.
+                // States go in name order: each takes the next object id,
+                // and in the dictionary's hash order two writes of one
+                // document numbered them differently (§7.3.7).
                 Some(Object::Dictionary(states)) => {
-                    for state in states.values_mut() {
+                    let mut named: Vec<(&String, &mut Object)> = states.iter_mut().collect();
+                    named.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                    for (_, state) in named {
                         hoist(state, &mut extracted);
                     }
                 },
@@ -453,206 +479,5 @@ pub(crate) fn hoist_appearance_streams(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_serialize_null() {
-        let s = ObjectSerializer::new();
-        assert_eq!(s.serialize_to_string(&Object::Null), "null");
-    }
-
-    fn stream(tag: &str) -> Object {
-        let mut d = HashMap::new();
-        d.insert("Subtype".to_string(), Object::Name("Form".to_string()));
-        Object::Stream {
-            dict: d,
-            data: bytes::Bytes::from(tag.to_string()),
-        }
-    }
-
-    #[test]
-    fn test_hoist_appearance_stream_replaces_inline_n_with_reference() {
-        // An annotation whose `/AP /N` is an inline stream must come back with
-        // `/N` rewritten to an indirect reference and the stream returned for
-        // separate writing -- a stream is illegal as a direct dict value.
-        let mut ap = HashMap::new();
-        ap.insert("N".to_string(), stream("appearance"));
-        let mut annot = HashMap::new();
-        annot.insert("Subtype".to_string(), Object::Name("Watermark".to_string()));
-        annot.insert("AP".to_string(), Object::Dictionary(ap));
-
-        let mut next_id = 42;
-        let hoisted = hoist_appearance_streams(&mut annot, &mut next_id);
-
-        assert_eq!(next_id, 43, "one id consumed");
-        assert_eq!(hoisted.len(), 1);
-        assert_eq!(hoisted[0].0, 42);
-        assert!(matches!(hoisted[0].1, Object::Stream { .. }));
-
-        let Object::Dictionary(ap) = &annot["AP"] else {
-            panic!("AP not a dict")
-        };
-        assert_eq!(ap["N"], Object::Reference(ObjectRef::new(42, 0)));
-
-        // And it must serialize as an indirect ref, never as an inline stream.
-        let rendered = ObjectSerializer::new().serialize_to_string(&annot["AP"]);
-        assert!(rendered.contains("42 0 R"), "got: {rendered}");
-        assert!(!rendered.contains("stream"), "inline stream leaked: {rendered}");
-    }
-
-    #[test]
-    fn test_hoist_appearance_handles_named_state_substreams() {
-        // `/N` may be a dict of named states (e.g. checkbox /On, /Off); each
-        // state's stream must be hoisted independently.
-        let mut states = HashMap::new();
-        states.insert("On".to_string(), stream("on"));
-        states.insert("Off".to_string(), stream("off"));
-        let mut ap = HashMap::new();
-        ap.insert("N".to_string(), Object::Dictionary(states));
-        let mut annot = HashMap::new();
-        annot.insert("AP".to_string(), Object::Dictionary(ap));
-
-        let mut next_id = 100;
-        let hoisted = hoist_appearance_streams(&mut annot, &mut next_id);
-
-        assert_eq!(hoisted.len(), 2);
-        assert_eq!(next_id, 102);
-        let Object::Dictionary(ap) = &annot["AP"] else {
-            panic!("AP not a dict")
-        };
-        let Object::Dictionary(states) = &ap["N"] else {
-            panic!("N not a dict")
-        };
-        assert!(matches!(states["On"], Object::Reference(_)));
-        assert!(matches!(states["Off"], Object::Reference(_)));
-    }
-
-    #[test]
-    fn test_hoist_appearance_noop_without_streams() {
-        // No `/AP`, or an `/AP` without streams, must consume no ids.
-        let mut annot = HashMap::new();
-        annot.insert("Subtype".to_string(), Object::Name("Link".to_string()));
-        let mut next_id = 7;
-        assert!(hoist_appearance_streams(&mut annot, &mut next_id).is_empty());
-        assert_eq!(next_id, 7);
-    }
-
-    #[test]
-    fn test_serialize_boolean() {
-        let s = ObjectSerializer::new();
-        assert_eq!(s.serialize_to_string(&Object::Boolean(true)), "true");
-        assert_eq!(s.serialize_to_string(&Object::Boolean(false)), "false");
-    }
-
-    #[test]
-    fn test_serialize_integer() {
-        let s = ObjectSerializer::new();
-        assert_eq!(s.serialize_to_string(&Object::Integer(42)), "42");
-        assert_eq!(s.serialize_to_string(&Object::Integer(-123)), "-123");
-    }
-
-    #[test]
-    fn test_serialize_real() {
-        let s = ObjectSerializer::new();
-        assert_eq!(s.serialize_to_string(&Object::Real(3.14258)), "3.14258");
-        assert_eq!(s.serialize_to_string(&Object::Real(1.0)), "1");
-        assert_eq!(s.serialize_to_string(&Object::Real(0.5)), "0.5");
-    }
-
-    #[test]
-    fn test_serialize_string() {
-        let s = ObjectSerializer::new();
-        assert_eq!(s.serialize_to_string(&Object::String(b"Hello".to_vec())), "(Hello)");
-        assert_eq!(
-            s.serialize_to_string(&Object::String(b"Test (parens)".to_vec())),
-            "(Test \\(parens\\))"
-        );
-    }
-
-    #[test]
-    fn test_serialize_hex_string() {
-        let s = ObjectSerializer::new();
-        // Binary data should use hex string
-        assert_eq!(s.serialize_to_string(&Object::String(vec![0x00, 0xFF, 0x80])), "<00FF80>");
-    }
-
-    #[test]
-    fn test_serialize_name() {
-        let s = ObjectSerializer::new();
-        assert_eq!(s.serialize_to_string(&Object::Name("Type".to_string())), "/Type");
-        assert_eq!(s.serialize_to_string(&Object::Name("Font".to_string())), "/Font");
-    }
-
-    #[test]
-    fn test_serialize_name_with_special_chars() {
-        let s = ObjectSerializer::new();
-        assert_eq!(
-            s.serialize_to_string(&Object::Name("Name With Space".to_string())),
-            "/Name#20With#20Space"
-        );
-    }
-
-    #[test]
-    fn test_serialize_array() {
-        let s = ObjectSerializer::compact();
-        let arr = Object::Array(vec![Object::Integer(1), Object::Integer(2), Object::Integer(3)]);
-        assert_eq!(s.serialize_to_string(&arr), "[1 2 3]");
-    }
-
-    #[test]
-    fn test_serialize_dictionary() {
-        let s = ObjectSerializer::compact();
-        let dict = ObjectSerializer::dict(vec![
-            ("Type", ObjectSerializer::name("Page")),
-            ("Count", ObjectSerializer::integer(1)),
-        ]);
-        let result = s.serialize_to_string(&dict);
-        assert!(result.starts_with("<<"));
-        assert!(result.ends_with(">>"));
-        assert!(result.contains("/Type /Page"));
-        assert!(result.contains("/Count 1"));
-    }
-
-    #[test]
-    fn test_serialize_reference() {
-        let s = ObjectSerializer::new();
-        let r = Object::Reference(ObjectRef::new(10, 0));
-        assert_eq!(s.serialize_to_string(&r), "10 0 R");
-    }
-
-    #[test]
-    fn test_serialize_indirect() {
-        let s = ObjectSerializer::new();
-        let bytes = s.serialize_indirect(1, 0, &Object::Integer(42));
-        let str = String::from_utf8_lossy(&bytes);
-        assert!(str.contains("1 0 obj"));
-        assert!(str.contains("42"));
-        assert!(str.contains("endobj"));
-    }
-
-    #[test]
-    fn test_serialize_stream() {
-        let s = ObjectSerializer::compact();
-        let mut dict = HashMap::new();
-        dict.insert("Filter".to_string(), Object::Name("FlateDecode".to_string()));
-
-        let stream = Object::Stream {
-            dict,
-            data: bytes::Bytes::from_static(b"stream data"),
-        };
-
-        let result = s.serialize_to_string(&stream);
-        assert!(result.contains("/Length 11"));
-        assert!(result.contains("stream\n"));
-        assert!(result.contains("stream data"));
-        assert!(result.contains("\nendstream"));
-    }
-
-    #[test]
-    fn test_rect_helper() {
-        let rect = ObjectSerializer::rect(0.0, 0.0, 612.0, 792.0);
-        let s = ObjectSerializer::compact();
-        assert_eq!(s.serialize_to_string(&rect), "[0 0 612 792]");
-    }
-}
+#[path = "_tests/object_serializer__tests.rs"]
+mod tests;

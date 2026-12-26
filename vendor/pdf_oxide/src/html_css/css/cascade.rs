@@ -4,11 +4,11 @@
 //! sorting and inheritance from the parent.
 //!
 //! This is the layer that turns "we have rules" into "this element's
-//! `color` is `red`". CSS-8 (property parsing) consumes the resulting
+//! `color` is `red`". The property parsers consume the resulting
 //! `Vec<ComponentValue>` per property to produce typed values; the
-//! layout engine (Phase LAYOUT) consumes those.
+//! layout engine consumes those.
 //!
-//! v0.3.35 cascade order matches CSS Cascading and Inheritance L4 §6.4
+//! The cascade order matches CSS Cascading and Inheritance L4 §6.4
 //! reduced to a single origin (Author):
 //!
 //!   1. !important Author declarations
@@ -16,12 +16,12 @@
 //!
 //! User-Agent and User origins are not yet sourced separately —
 //! UA defaults will arrive as a hard-coded baseline stylesheet in
-//! CSS-9 (`@page` plus a small UA reset). Until then, properties
+//! a user-agent stylesheet (`@page` plus a small UA reset). Until then, properties
 //! that aren't declared anywhere fall back to the static [`initial_value`]
 //! lookup.
 //!
 //! Inheritance: hard-coded list of inherited properties matching the
-//! CSS Cascade L4 spec for the v0.3.35 supported surface. When a
+//! CSS Cascade L4 spec for the supported surface. When a
 //! property is inherited and the element doesn't declare it, the
 //! parent's computed value flows down.
 
@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use super::counters::{evaluate_content, parse_content, CounterState};
 use super::matcher::{match_complex_selector, Element};
 use super::parser::{ComponentValue, Declaration, Rule, Stylesheet};
-use super::selectors::{parse_selector_list, PseudoElement, Specificity, SubclassSelector};
+use super::selectors::{PseudoElement, Specificity, SubclassSelector};
 use super::tokenizer::Token;
 
 // ─────────────────────────────────────────────────────────────────────
@@ -40,7 +40,7 @@ use super::tokenizer::Token;
 /// Per-element computed styles — the cascade output.
 ///
 /// Indexed by lowercase property name. Values are kept as the raw
-/// component-value sequence so CSS-8 property parsers can re-walk them
+/// component-value sequence so the property parsers can re-walk them
 /// without a second tokenisation pass.
 #[derive(Debug, Clone, Default)]
 pub struct ComputedStyles<'i> {
@@ -111,15 +111,25 @@ pub fn cascade<'i, E: Element>(
     let mut source_order: usize = 0;
     for rule in &stylesheet.rules {
         if let Rule::Qualified(qrule) = rule {
-            let Ok(list) = parse_selector_list(&qrule.prelude) else {
+            let Some(list) = qrule.selectors() else {
                 source_order += qrule.declarations.len();
                 continue;
             };
             // Pick the highest specificity among the comma-separated
             // selectors that actually match (CSS L4 §6.4 step 7).
+            // A selector whose subject is a pseudo-element (`h2::before`)
+            // styles that pseudo-element, not the element itself.
             let best_specificity = list
                 .selectors
                 .iter()
+                .filter(|sel| {
+                    !sel.compounds.first().is_some_and(|subject| {
+                        subject
+                            .subclasses
+                            .iter()
+                            .any(|s| matches!(s, SubclassSelector::PseudoElement(_)))
+                    })
+                })
                 .filter(|sel| match_complex_selector(sel, element))
                 .map(|sel| sel.specificity)
                 .max();
@@ -143,6 +153,10 @@ pub fn cascade<'i, E: Element>(
 
     // Step 2: pick the winner per property.
     let mut properties: HashMap<String, ResolvedValue<'i>> = HashMap::new();
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each property's candidates are sorted and the winner picked on their own"
+    )]
     for (name, mut cands) in candidates {
         cands.sort_by(|a, b| {
             // Important true > important false.
@@ -243,16 +257,45 @@ impl PseudoKind {
 }
 
 /// Resolve the generated text for `element`'s `::before` / `::after`
-/// pseudo-element. Returns `None` when no `content:` declaration
-/// matches, when it resolves to `none` / `normal`, or when the result
-/// is empty. `counter()` / `counters()` references use an empty counter
-/// state for the v0.3.37 first cut — literal strings, `attr()`,
-/// `open-quote` / `close-quote` all work.
+/// pseudo-element against an empty counter state. Returns `None` when no
+/// `content:` declaration matches, when it resolves to `none` / `normal`,
+/// or when the result is empty. A document's counters depend on every
+/// element before this one: [`pseudo_content_with`] takes the state a walk
+/// in document order has reached.
 pub fn pseudo_content_for<'i, E: Element>(
     stylesheet: &'i Stylesheet<'i>,
     element: E,
     pseudo: PseudoKind,
 ) -> Option<String> {
+    pseudo_content_with(stylesheet, element, pseudo, &CounterState::new())
+}
+
+/// [`pseudo_content_for`] with `counter()` / `counters()` read from `state`.
+pub fn pseudo_content_with<'i, E: Element>(
+    stylesheet: &'i Stylesheet<'i>,
+    element: E,
+    pseudo: PseudoKind,
+    state: &CounterState,
+) -> Option<String> {
+    let value = pseudo_value_for(stylesheet, element, pseudo, "content")?;
+    let parsed = parse_content(value)?;
+    let rendered =
+        evaluate_content(&parsed, state, |name| element.attribute(name).map(|s| s.to_string()));
+    if rendered.is_empty() {
+        None
+    } else {
+        Some(rendered)
+    }
+}
+
+/// The winning value of `property` declared for `element`'s `::before` /
+/// `::after` pseudo-element, by importance, specificity and source order.
+pub fn pseudo_value_for<'i, E: Element>(
+    stylesheet: &'i Stylesheet<'i>,
+    element: E,
+    pseudo: PseudoKind,
+    property: &str,
+) -> Option<&'i [ComponentValue<'i>]> {
     #[derive(Default)]
     struct Cand<'a> {
         value: &'a [ComponentValue<'a>],
@@ -267,7 +310,7 @@ pub fn pseudo_content_for<'i, E: Element>(
         let Rule::Qualified(qrule) = rule else {
             continue;
         };
-        let Ok(list) = parse_selector_list(&qrule.prelude) else {
+        let Some(list) = qrule.selectors() else {
             source_order += qrule.declarations.len();
             continue;
         };
@@ -296,7 +339,7 @@ pub fn pseudo_content_for<'i, E: Element>(
         };
         for decl in &qrule.declarations {
             source_order += 1;
-            if decl.name.as_ref() != "content" {
+            if !decl.name.eq_ignore_ascii_case(property) {
                 continue;
             }
             let replace = match &best {
@@ -317,25 +360,16 @@ pub fn pseudo_content_for<'i, E: Element>(
         }
     }
 
-    let cand = best?;
-    let parsed = parse_content(cand.value)?;
-    let state = CounterState::new();
-    let rendered =
-        evaluate_content(&parsed, &state, |name| element.attribute(name).map(|s| s.to_string()));
-    if rendered.is_empty() {
-        None
-    } else {
-        Some(rendered)
-    }
+    best.map(|cand| cand.value)
 }
 
 // ─────────────────────────────────────────────────────────────────────
 // Inherited property list — from CSS Cascade L4 + the property specs
-// for the v0.3.35 supported surface
+// for the supported surface
 // ─────────────────────────────────────────────────────────────────────
 
 /// Properties that inherit by default. Inheritance can be forced for
-/// any property via the `inherit` keyword (handled in CSS-7 once
+/// any property via the `inherit` keyword (handled by the var() resolver once
 /// `var()`/`inherit`/`initial`/`unset`/`revert` keywords land).
 const INHERITED_PROPERTIES: &[&str] = &[
     // Typography
@@ -409,12 +443,12 @@ const INHERITED_PROPERTIES: &[&str] = &[
 ];
 
 // ─────────────────────────────────────────────────────────────────────
-// Initial-value fallback (small subset for v0.3.35; expanded in CSS-8)
+// Initial-value fallback (small subset for now; expanded by the property parsers)
 // ─────────────────────────────────────────────────────────────────────
 
 /// CSS initial value for a property, expressed as the source string.
 /// Returns `None` for properties this lookup doesn't know — callers
-/// (CSS-8 typed parsers) treat that as "use the property-specific
+/// (the typed property parsers) treat that as "use the property-specific
 /// initial value defined inline".
 pub fn initial_value(property: &str) -> Option<&'static str> {
     Some(match property {
@@ -452,7 +486,7 @@ struct Candidate<'i> {
 }
 
 /// Helper: extract the first ident token from a property value, useful
-/// for property lookups in tests and for trivial CSS-8 stubs.
+/// for property lookups in tests and for trivial property-parser stubs.
 pub fn first_ident<'a>(value: &'a [ComponentValue<'a>]) -> Option<&'a str> {
     value.iter().find_map(|cv| match cv {
         ComponentValue::Token(Token::Ident(s)) => Some(s.as_ref()),
@@ -465,345 +499,5 @@ pub fn first_ident<'a>(value: &'a [ComponentValue<'a>]) -> Option<&'a str> {
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::html_css::css::matcher::Element;
-    use crate::html_css::css::parser::parse_stylesheet;
-
-    // Minimal mock DOM — same shape as matcher tests, kept local
-    // because we don't want to expose matcher::tests as a sibling
-    // module.
-
-    struct MockNode {
-        tag: String,
-        id: Option<String>,
-        classes: Vec<String>,
-        parent: Option<usize>,
-        children: Vec<usize>,
-    }
-
-    struct MockDom {
-        nodes: Vec<MockNode>,
-    }
-
-    impl MockDom {
-        fn add(
-            &mut self,
-            parent: Option<usize>,
-            tag: &str,
-            id: Option<&str>,
-            classes: &[&str],
-        ) -> usize {
-            let idx = self.nodes.len();
-            self.nodes.push(MockNode {
-                tag: tag.into(),
-                id: id.map(String::from),
-                classes: classes.iter().map(|s| s.to_string()).collect(),
-                parent,
-                children: Vec::new(),
-            });
-            if let Some(p) = parent {
-                self.nodes[p].children.push(idx);
-            }
-            idx
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    struct MockEl<'a> {
-        dom: &'a MockDom,
-        idx: usize,
-    }
-    impl<'a> Element for MockEl<'a> {
-        fn local_name(&self) -> &str {
-            &self.dom.nodes[self.idx].tag
-        }
-        fn id(&self) -> Option<&str> {
-            self.dom.nodes[self.idx].id.as_deref()
-        }
-        fn has_class(&self, c: &str) -> bool {
-            self.dom.nodes[self.idx].classes.iter().any(|x| x == c)
-        }
-        fn attribute(&self, _: &str) -> Option<&str> {
-            None
-        }
-        fn has_attribute(&self, _: &str) -> bool {
-            false
-        }
-        fn parent(&self) -> Option<Self> {
-            self.dom.nodes[self.idx].parent.map(|i| MockEl {
-                dom: self.dom,
-                idx: i,
-            })
-        }
-        fn prev_element_sibling(&self) -> Option<Self> {
-            let p = self.dom.nodes[self.idx].parent?;
-            let kids = &self.dom.nodes[p].children;
-            let pos = kids.iter().position(|&k| k == self.idx)?;
-            (pos > 0).then(|| MockEl {
-                dom: self.dom,
-                idx: kids[pos - 1],
-            })
-        }
-        fn next_element_sibling(&self) -> Option<Self> {
-            let p = self.dom.nodes[self.idx].parent?;
-            let kids = &self.dom.nodes[p].children;
-            let pos = kids.iter().position(|&k| k == self.idx)?;
-            kids.get(pos + 1).map(|&k| MockEl {
-                dom: self.dom,
-                idx: k,
-            })
-        }
-        fn is_empty(&self) -> bool {
-            self.dom.nodes[self.idx].children.is_empty()
-        }
-        fn first_element_child(&self) -> Option<Self> {
-            self.dom.nodes[self.idx].children.first().map(|&k| MockEl {
-                dom: self.dom,
-                idx: k,
-            })
-        }
-    }
-
-    fn build_dom() -> (MockDom, Vec<usize>) {
-        let mut d = MockDom { nodes: Vec::new() };
-        let html = d.add(None, "html", None, &[]);
-        let body = d.add(Some(html), "body", None, &[]);
-        let div = d.add(Some(body), "div", Some("main"), &["container"]);
-        let p = d.add(Some(div), "p", None, &["lead"]);
-        (d, vec![html, body, div, p])
-    }
-
-    #[test]
-    fn single_rule_applies() {
-        let css = "p { color: red; }";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let styles = cascade(&ss, p, None);
-        let color = styles.get("color").expect("color must be set");
-        assert_eq!(first_ident(&color.value), Some("red"));
-    }
-
-    #[test]
-    fn higher_specificity_wins() {
-        let css = "
-            p { color: red; }
-            .lead { color: green; }
-            #main p { color: blue; }
-        ";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let styles = cascade(&ss, p, None);
-        // #main p has specificity (1, 0, 1); .lead is (0, 1, 0); p is (0, 0, 1).
-        // The id-bearing rule wins.
-        let color = styles.get("color").expect("color set");
-        assert_eq!(first_ident(&color.value), Some("blue"));
-    }
-
-    #[test]
-    fn later_source_order_wins_ties() {
-        let css = "
-            p { color: red; }
-            p { color: green; }
-        ";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let styles = cascade(&ss, p, None);
-        let color = styles.get("color").unwrap();
-        assert_eq!(first_ident(&color.value), Some("green"));
-    }
-
-    #[test]
-    fn important_beats_normal() {
-        let css = "
-            #main p { color: blue !important; }
-            .lead { color: green; }
-            p { color: red; }
-        ";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let styles = cascade(&ss, p, None);
-        let color = styles.get("color").unwrap();
-        assert!(color.important);
-        assert_eq!(first_ident(&color.value), Some("blue"));
-    }
-
-    #[test]
-    fn inherits_color_from_parent() {
-        let css = "div { color: green; }";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let div = MockEl {
-            dom: &d,
-            idx: ix[2],
-        };
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-
-        let div_styles = cascade(&ss, div, None);
-        assert_eq!(first_ident(&div_styles.get("color").unwrap().value), Some("green"));
-
-        let p_styles = cascade(&ss, p, Some(&div_styles));
-        let color = p_styles.get("color").expect("color must be inherited");
-        assert!(color.inherited);
-        assert_eq!(first_ident(&color.value), Some("green"));
-    }
-
-    #[test]
-    fn does_not_inherit_non_inherited_property() {
-        let css = "div { background-color: yellow; }";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let div = MockEl {
-            dom: &d,
-            idx: ix[2],
-        };
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-
-        let div_styles = cascade(&ss, div, None);
-        assert!(div_styles.get("background-color").is_some());
-
-        let p_styles = cascade(&ss, p, Some(&div_styles));
-        // background-color is not inheritable.
-        assert!(p_styles.get("background-color").is_none());
-    }
-
-    #[test]
-    fn inline_declarations_override_rules() {
-        let css = "p { color: red; }";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let mut styles = cascade(&ss, p, None);
-        let inline = crate::html_css::css::parser::parse_declaration_list("color: blue").unwrap();
-        apply_inline_declarations(&mut styles, &inline);
-        assert_eq!(first_ident(&styles.get("color").unwrap().value), Some("blue"));
-    }
-
-    #[test]
-    fn important_rule_beats_normal_inline() {
-        let css = "p { color: red !important; }";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let mut styles = cascade(&ss, p, None);
-        let inline = crate::html_css::css::parser::parse_declaration_list("color: blue").unwrap();
-        apply_inline_declarations(&mut styles, &inline);
-        // !important rule still wins.
-        assert_eq!(first_ident(&styles.get("color").unwrap().value), Some("red"));
-    }
-
-    #[test]
-    fn unmatching_selectors_skipped() {
-        let css = "
-            .nope { color: red; }
-            p { color: green; }
-        ";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let styles = cascade(&ss, p, None);
-        assert_eq!(first_ident(&styles.get("color").unwrap().value), Some("green"));
-    }
-
-    #[test]
-    fn pseudo_before_literal_string_resolves() {
-        let css = r#"p::before { content: "§ "; }"#;
-        let ss: &'static _ = Box::leak(Box::new(parse_stylesheet(css).unwrap()));
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let got = pseudo_content_for(ss, p, PseudoKind::Before);
-        assert_eq!(got.as_deref(), Some("§ "));
-    }
-
-    #[test]
-    fn pseudo_after_only_matches_after_selector() {
-        let css = r#"
-            p::before { content: "X"; }
-            p::after  { content: "Y"; }
-        "#;
-        let ss: &'static _ = Box::leak(Box::new(parse_stylesheet(css).unwrap()));
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let before = pseudo_content_for(ss, p, PseudoKind::Before);
-        let after = pseudo_content_for(ss, p, PseudoKind::After);
-        assert_eq!(before.as_deref(), Some("X"));
-        assert_eq!(after.as_deref(), Some("Y"));
-    }
-
-    #[test]
-    fn pseudo_content_none_returns_none() {
-        let css = "p::before { content: none; }";
-        let ss: &'static _ = Box::leak(Box::new(parse_stylesheet(css).unwrap()));
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        assert!(pseudo_content_for(ss, p, PseudoKind::Before).is_none());
-    }
-
-    #[test]
-    fn pseudo_content_unmatched_element_returns_none() {
-        let css = r#"div::before { content: "D"; }"#;
-        let ss: &'static _ = Box::leak(Box::new(parse_stylesheet(css).unwrap()));
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        assert!(pseudo_content_for(ss, p, PseudoKind::Before).is_none());
-    }
-
-    #[test]
-    fn many_properties() {
-        let css = "p { color: red; font-size: 14px; margin: 0; }";
-        let ss = parse_stylesheet(css).unwrap();
-        let (d, ix) = build_dom();
-        let p = MockEl {
-            dom: &d,
-            idx: ix[3],
-        };
-        let styles = cascade(&ss, p, None);
-        assert_eq!(styles.len(), 3);
-        assert!(styles.get("color").is_some());
-        assert!(styles.get("font-size").is_some());
-        assert!(styles.get("margin").is_some());
-    }
-}
+#[path = "_tests/cascade__tests.rs"]
+mod tests;

@@ -1,5 +1,5 @@
 //! PAdES Advanced Electronic Signatures — long-term-validation types
-//! (#235, feature plan §3.2).
+//! (ETSI EN 319 142-1).
 //!
 //! This module owns the **stable public vocabulary** for PAdES baseline
 //! levels and the read-side Document Security Store, per
@@ -11,7 +11,7 @@
 //! `signing-certificate-v2` signed attribute, the B-T
 //! `signature-time-stamp` unsigned attribute, and the
 //! Catalog-overriding DSS incremental-update appender — are
-//! **implemented and shipped as of v0.3.50 (#235)** and re-exported
+//! **implemented** and re-exported
 //! from this module (see `pub use` below). The **EU DSS demonstration
 //! validator** is the release *conformance gate* (a manual release
 //! verification step — a single ASN.1/byte-range error silently
@@ -52,14 +52,14 @@ pub enum PadesLevel {
     /// B-LT + a document timestamp. Produced by appending a document
     /// `/DocTimeStamp` (ETSI.RFC3161) over the B-LT file via
     /// [`sign_pdf_bytes_pades`](crate::signatures::sign_pdf_bytes_pades)
-    /// (shipped v0.3.50, #235).
+    /// (implemented).
     BLta,
 }
 
 impl PadesLevel {
     /// Frozen integer code for the C ABI / all bindings
     /// (BB=0, BT=1, BLt=2, BLta=3). **Never renumber** — three FFI
-    /// consumers depend on it (feature plan §7.1).
+    /// consumers depend on it.
     pub fn code(self) -> i32 {
         match self {
             PadesLevel::BB => 0,
@@ -85,7 +85,7 @@ impl PadesLevel {
 /// timestamp's TSA chain — supplied offline by the caller or gathered
 /// by the (future, feature-gated) revocation client. Each entry is a
 /// raw DER blob (RFC 5280 cert / CRL, RFC 6960 OCSPResponse); carried
-/// opaquely into DSS streams (feature plan §3.2, R4).
+/// opaquely into DSS streams.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RevocationMaterial {
@@ -157,56 +157,5 @@ impl DocumentSecurityStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn level_codes_are_frozen_and_round_trip() {
-        // The C ABI / every binding depends on these exact values.
-        assert_eq!(PadesLevel::BB.code(), 0);
-        assert_eq!(PadesLevel::BT.code(), 1);
-        assert_eq!(PadesLevel::BLt.code(), 2);
-        assert_eq!(PadesLevel::BLta.code(), 3);
-        for lvl in [
-            PadesLevel::BB,
-            PadesLevel::BT,
-            PadesLevel::BLt,
-            PadesLevel::BLta,
-        ] {
-            assert_eq!(PadesLevel::from_code(lvl.code()), Some(lvl));
-        }
-        assert_eq!(PadesLevel::from_code(4), None);
-        assert_eq!(PadesLevel::from_code(-1), None);
-    }
-
-    #[test]
-    fn level_ordering_is_superset_chain() {
-        assert!(PadesLevel::BB < PadesLevel::BT);
-        assert!(PadesLevel::BT < PadesLevel::BLt);
-        assert!(PadesLevel::BLt < PadesLevel::BLta);
-    }
-
-    #[test]
-    fn revocation_material_is_empty() {
-        assert!(RevocationMaterial::default().is_empty());
-        let m = RevocationMaterial {
-            certificates: vec![vec![0x30, 0x82]],
-            ..RevocationMaterial::default()
-        };
-        assert!(!m.is_empty());
-    }
-
-    #[test]
-    fn dss_empty_and_vri_lookup() {
-        let mut dss = DocumentSecurityStore::default();
-        assert!(dss.is_empty());
-        assert!(dss.vri_for("ABCD").is_none());
-        dss.vri.push(VriEntry {
-            signature_digest: "ABCD1234".to_string(),
-            ..VriEntry::default()
-        });
-        assert!(!dss.is_empty());
-        assert_eq!(dss.vri_for("ABCD1234").map(|e| e.signature_digest.as_str()), Some("ABCD1234"));
-        assert!(dss.vri_for("nope").is_none());
-    }
-}
+#[path = "_tests/mod__tests.rs"]
+mod tests;

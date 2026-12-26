@@ -3,7 +3,7 @@
 //! Provides functionality to create and write page labels to PDF documents.
 //! See ISO 32000-1:2008, Section 12.4.2 - Page Labels.
 
-use crate::extractors::page_labels::{PageLabelRange, PageLabelStyle};
+use crate::model::{PageLabelRange, PageLabelStyle};
 use crate::object::Object;
 use std::collections::HashMap;
 
@@ -66,7 +66,7 @@ impl PageLabelsBuilder {
     }
 
     /// Add a prefixed decimal numbering range.
-    pub fn prefixed(self, start_page: usize, prefix: &str, start_value: u32) -> Self {
+    pub fn prefixed(self, start_page: usize, prefix: &str, start_value: u64) -> Self {
         self.add_range(
             PageLabelRange::new(start_page)
                 .with_style(PageLabelStyle::Decimal)
@@ -81,6 +81,14 @@ impl PageLabelsBuilder {
     pub fn build(mut self) -> Object {
         // Sort ranges by start_page
         self.ranges.sort_by_key(|r| r.start_page);
+
+        // Table 28: the tree "shall include a value for page index 0". The
+        // pages before the first range are labelled as a reader with no
+        // labels shows them — decimal from 1.
+        if self.ranges.first().is_some_and(|r| r.start_page > 0) {
+            self.ranges
+                .insert(0, PageLabelRange::new(0).with_style(PageLabelStyle::Decimal));
+        }
 
         // Build the /Nums array
         let mut nums = Vec::new();
@@ -133,71 +141,15 @@ fn range_to_object(range: &PageLabelRange) -> Object {
 
     // /St - starting value (optional, only if != 1)
     if range.start_value != 1 {
-        dict.insert("St".to_string(), Object::Integer(range.start_value as i64));
+        dict.insert(
+            "St".to_string(),
+            Object::Integer(i64::try_from(range.start_value).unwrap_or(i64::MAX)),
+        );
     }
 
     Object::Dictionary(dict)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_page_labels_builder() {
-        let labels = PageLabelsBuilder::new()
-            .roman_lower(0)
-            .decimal(4)
-            .prefixed(7, "A-", 8)
-            .build();
-
-        let dict = labels.as_dict().unwrap();
-        let nums = dict.get("Nums").unwrap().as_array().unwrap();
-
-        // Should have 6 entries: 3 pairs of (index, dict)
-        assert_eq!(nums.len(), 6);
-
-        // First range: page 0, roman lower
-        assert_eq!(nums[0].as_integer(), Some(0));
-        let dict1 = nums[1].as_dict().unwrap();
-        assert_eq!(dict1.get("S").unwrap().as_name(), Some("r"));
-
-        // Second range: page 4, decimal
-        assert_eq!(nums[2].as_integer(), Some(4));
-        let dict2 = nums[3].as_dict().unwrap();
-        assert_eq!(dict2.get("S").unwrap().as_name(), Some("D"));
-
-        // Third range: page 7, prefixed decimal
-        assert_eq!(nums[4].as_integer(), Some(7));
-        let dict3 = nums[5].as_dict().unwrap();
-        assert_eq!(dict3.get("S").unwrap().as_name(), Some("D"));
-        assert_eq!(dict3.get("P").unwrap().as_string(), Some("A-".as_bytes()));
-        assert_eq!(dict3.get("St").unwrap().as_integer(), Some(8));
-    }
-
-    #[test]
-    fn test_range_to_object_minimal() {
-        let range = PageLabelRange::new(0).with_style(PageLabelStyle::Decimal);
-        let obj = range_to_object(&range);
-        let dict = obj.as_dict().unwrap();
-
-        // Should have /S but no /St or /P since defaults are used
-        assert!(dict.contains_key("S"));
-        assert!(!dict.contains_key("St")); // Default 1
-        assert!(!dict.contains_key("P")); // No prefix
-    }
-
-    #[test]
-    fn test_range_to_object_full() {
-        let range = PageLabelRange::new(0)
-            .with_style(PageLabelStyle::RomanUpper)
-            .with_prefix("Chapter-")
-            .with_start_value(5);
-        let obj = range_to_object(&range);
-        let dict = obj.as_dict().unwrap();
-
-        assert_eq!(dict.get("S").unwrap().as_name(), Some("R"));
-        assert_eq!(dict.get("P").unwrap().as_string(), Some("Chapter-".as_bytes()));
-        assert_eq!(dict.get("St").unwrap().as_integer(), Some(5));
-    }
-}
+#[path = "_tests/page_labels__tests.rs"]
+mod tests;

@@ -14,7 +14,7 @@
 //!    *name*; the CFF Charset then resolves the name → SID → GID.
 //!    [`parse_cff_gid_mapping_with_pdf_encoding`] implements this path.
 //!
-//! 2. **The CFF font program's own Encoding table** (CFF Tech Note #5176
+//! 2. **The CFF font program's own Encoding table** (CFF Tech Note an earlier report
 //!    §12) supplies byte → GID directly. This is the *fallback* when no
 //!    PDF-level encoding is supplied (e.g. an `Encoding::Identity` caller).
 //!    [`parse_cff_gid_mapping`] implements this path.
@@ -561,7 +561,7 @@ fn parse_dict_operand(data: &[u8], pos: usize) -> Option<(i32, usize)> {
 
 /// Decode a CFF DICT real number (`b0 == 30`) into an `f64`.
 ///
-/// Adobe Technical Note #5176 §4 encodes a real as packed nibbles: `0`-`9` are
+/// Adobe Technical Note an earlier report §4 encodes a real as packed nibbles: `0`-`9` are
 /// digits, `0xa` a decimal point, `0xb` `E`, `0xc` `E-`, `0xe` a minus sign and
 /// `0xf` terminates. `parse_dict_operand` deliberately discards these — it only
 /// needs the integer offsets — so this reads them properly where the value
@@ -605,6 +605,61 @@ fn parse_dict_real(data: &[u8], pos: usize) -> Option<(f64, usize)> {
 ///
 /// Returns `None` for a skewed, rotated, non-uniform or absent matrix — the
 /// caller keeps its 1000-unit default, which is also the CFF default.
+/// The weight a CFF program's Top DICT names (`Weight`, operator 4): `Bold`,
+/// `Regular`, `Medium`, … — a string ID into the CFF standard strings or the
+/// program's String INDEX (CFF spec, Appendix A). `None` when it names none.
+pub(crate) fn parse_cff_weight_name(font_data: &[u8]) -> Option<String> {
+    // The standard strings at the SIDs a Weight uses (CFF Appendix A).
+    const STANDARD: [(usize, &str); 7] = [
+        (384, "Bold"),
+        (385, "Book"),
+        (386, "Light"),
+        (387, "Medium"),
+        (388, "Regular"),
+        (389, "Roman"),
+        (390, "Semibold"),
+    ];
+    let cff_data = extract_cff_from_opentype(font_data).unwrap_or(font_data);
+    if cff_data.len() < 4 || cff_data[0] != 1 {
+        return None;
+    }
+    let hdr_size = cff_data[2] as usize;
+    let (_, after_name) = parse_index(cff_data, hdr_size)?;
+    let (top_dicts, after_top) = parse_index(cff_data, after_name)?;
+    let dict = top_dicts.first()?;
+    let mut operands: Vec<f64> = Vec::new();
+    let mut sid = None;
+    let mut pos = 0usize;
+    while pos < dict.len() {
+        let b0 = dict[pos];
+        if b0 <= 21 {
+            if b0 == 12 {
+                pos += 1;
+            } else if b0 == 4 {
+                sid = operands.last().map(|v| *v as usize);
+                break;
+            }
+            operands.clear();
+            pos += 1;
+        } else if b0 == 30 {
+            let (v, used) = parse_dict_real(dict, pos)?;
+            operands.push(v);
+            pos += used;
+        } else {
+            let (v, used) = parse_dict_operand(dict, pos)?;
+            operands.push(v as f64);
+            pos += used;
+        }
+    }
+    let sid = sid?;
+    if let Some((_, name)) = STANDARD.iter().find(|(s, _)| *s == sid) {
+        return Some((*name).to_string());
+    }
+    let (strings, _) = parse_index(cff_data, after_top)?;
+    let custom = strings.get(sid.checked_sub(391)?)?;
+    Some(String::from_utf8_lossy(custom).into_owned())
+}
+
 pub(crate) fn parse_cff_font_matrix_scale(font_data: &[u8]) -> Option<f64> {
     let cff_data = extract_cff_from_opentype(font_data).unwrap_or(font_data);
     if cff_data.len() < 4 || cff_data[0] != 1 {
@@ -713,7 +768,7 @@ pub(crate) fn parse_cff_cid_to_gid(font_data: &[u8]) -> Option<HashMap<u16, u16>
 }
 
 /// Whether a Top DICT carries the ROS operator (12 30), which marks the font
-/// CID-keyed per Adobe Technical Note #5176.
+/// CID-keyed per Adobe Technical Note an earlier report.
 fn top_dict_has_ros(dict: &[u8]) -> bool {
     let mut pos = 0usize;
     while pos < dict.len() {
@@ -900,7 +955,11 @@ fn parse_charset(data: &[u8], offset: usize, num_glyphs: usize) -> Option<Vec<u1
                     if sids.len() >= num_glyphs {
                         break;
                     }
-                    sids.push(first_sid + i);
+                    // SIDs are 16-bit: a range cannot name one past 0xFFFF.
+                    let Some(sid) = first_sid.checked_add(i) else {
+                        break;
+                    };
+                    sids.push(sid);
                 }
             }
         },
@@ -914,7 +973,11 @@ fn parse_charset(data: &[u8], offset: usize, num_glyphs: usize) -> Option<Vec<u1
                     if sids.len() >= num_glyphs {
                         break;
                     }
-                    sids.push(first_sid + i);
+                    // SIDs are 16-bit: a range cannot name one past 0xFFFF.
+                    let Some(sid) = first_sid.checked_add(i) else {
+                        break;
+                    };
+                    sids.push(sid);
                 }
             }
         },
@@ -1058,7 +1121,17 @@ fn extract_cff_from_opentype(data: &[u8]) -> Option<&[u8]> {
 /// Returns a HashMap mapping character codes (u8) to Unicode characters.
 /// This implements the CFF encoding → charset → glyph name → Unicode pipeline.
 /// Also handles OpenType-wrapped CFF data (FontFile3 with sfnt container).
+/// A code whose glyph name stands for several characters (`f_f_i`) has no
+/// single character and is left out; `parse_cff_encoding_text` keeps it.
 pub fn parse_cff_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
+    let map = super::font_dict::single_char_entries(&parse_cff_encoding_text(font_data)?);
+    (!map.is_empty()).then_some(map)
+}
+
+/// [`parse_cff_encoding`] as code → text, the text of a compound glyph name
+/// being every component's character (Adobe Glyph List specification
+/// section 2: `f_f_i` → "ffi").
+pub(crate) fn parse_cff_encoding_text(font_data: &[u8]) -> Option<HashMap<u8, String>> {
     if font_data.len() < 4 {
         return None;
     }
@@ -1122,9 +1195,9 @@ pub fn parse_cff_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
                     continue;
                 }
                 if let Some(glyph_name) = resolve_glyph_name(sid, &string_index) {
-                    if let Some(unicode_char) = super::font_dict::glyph_name_to_unicode(&glyph_name)
+                    if let Some(text) = super::font_dict::glyph_name_to_unicode_string(&glyph_name)
                     {
-                        encoding_map.insert(gid as u8, unicode_char);
+                        encoding_map.insert(gid as u8, text);
                     }
                 }
             }
@@ -1159,6 +1232,7 @@ pub fn parse_cff_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
     // Build the final encoding map: code → Unicode
     let mut encoding_map = HashMap::new();
 
+    #[expect(clippy::iter_over_hash_type, reason = "the codes are distinct keys")]
     for (&code, &gid) in &code_to_gid {
         let sid = if (gid as usize) < charset_sids.len() {
             charset_sids[gid as usize]
@@ -1167,8 +1241,8 @@ pub fn parse_cff_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
         };
 
         if let Some(glyph_name) = resolve_glyph_name(sid, &string_index) {
-            if let Some(unicode_char) = super::font_dict::glyph_name_to_unicode(&glyph_name) {
-                encoding_map.insert(code, unicode_char);
+            if let Some(text) = super::font_dict::glyph_name_to_unicode_string(&glyph_name) {
+                encoding_map.insert(code, text);
             }
         }
     }
@@ -1179,6 +1253,80 @@ pub fn parse_cff_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
         log::debug!("CFF built-in encoding parsed: {} character mappings", encoding_map.len());
         Some(encoding_map)
     }
+}
+
+/// The built-in encoding of a name-keyed CFF program, as code → text,
+/// for a simple font whose dictionary has no `/Encoding` (ISO 32000-1:2008
+/// §9.6.6.1: the font program's built-in encoding applies).
+///
+/// A Top DICT with no `Encoding` operator (offset 0) has StandardEncoding
+/// built in (Adobe TN #5176; Annex D.2): code 0x48 is the glyph named `H`,
+/// found in the charset by name, never glyph 72. A code whose standard name
+/// the charset does not hold shows `.notdef` and gets no entry. A custom
+/// encoding is read as `parse_cff_encoding_text` reads it. `None` for a
+/// CID-keyed program, an expert encoding or charset, or a program that
+/// cannot be read.
+pub(crate) fn parse_cff_builtin_encoding(font_data: &[u8]) -> Option<HashMap<u8, String>> {
+    if font_data.len() < 4 {
+        return None;
+    }
+    let cff_data = if font_data[0] != 1 {
+        extract_cff_from_opentype(font_data)?
+    } else {
+        font_data
+    };
+    if cff_data.len() < 4 || cff_data[0] != 1 {
+        return None;
+    }
+    let hdr_size = cff_data[2] as usize;
+    let (_, after_name) = parse_index(cff_data, hdr_size)?;
+    let (top_dicts, after_top_dict) = parse_index(cff_data, after_name)?;
+    let top = *top_dicts.first()?;
+    if top_dict_has_ros(top) {
+        return None;
+    }
+    let (charstrings_offset, encoding_offset, charset_offset) =
+        parse_top_dict_with_charstrings(top);
+    if encoding_offset != 0 {
+        return parse_cff_encoding_text(font_data);
+    }
+    // The names the program has glyphs for: the ISOAdobe charset (offset 0)
+    // holds every StandardEncoding name; a custom one lists its own.
+    let charset_names: Option<std::collections::HashSet<String>> = match charset_offset {
+        0 => None,
+        1 | 2 => return None,
+        _ => {
+            if charstrings_offset <= 0 {
+                return None;
+            }
+            let (string_index, _) = parse_index(cff_data, after_top_dict)?;
+            let n_glyphs = read_index_count(cff_data, usize::try_from(charstrings_offset).ok()?)?;
+            let sids =
+                parse_charset(cff_data, usize::try_from(charset_offset).ok()?, n_glyphs as usize)?;
+            Some(
+                sids.iter()
+                    .skip(1)
+                    .filter_map(|&sid| resolve_glyph_name(sid, &string_index))
+                    .collect(),
+            )
+        },
+    };
+    let mut map = HashMap::new();
+    for code in 0u8..=255 {
+        let Some(name) = standard_encoding_byte_to_name(code) else {
+            continue;
+        };
+        if charset_names
+            .as_ref()
+            .is_some_and(|names| !names.contains(name))
+        {
+            continue;
+        }
+        if let Some(text) = super::font_dict::glyph_name_to_unicode_string(name) {
+            map.insert(code, text);
+        }
+    }
+    (!map.is_empty()).then_some(map)
 }
 
 /// Parse a CFF font program and return a byte_code → glyph_id mapping.
@@ -1225,8 +1373,8 @@ pub fn parse_cff_gid_mapping(font_data: &[u8]) -> Option<HashMap<u8, u16>> {
             // Map byte codes through standard encoding to SIDs, then to GIDs
             let mut map = HashMap::new();
             for byte_code in 0u16..256 {
-                // Get the glyph name for this byte code using standard encoding
-                let glyph_name = super::font_dict::FontInfo::gid_to_standard_glyph_name(byte_code);
+                // The glyph StandardEncoding names for this byte code.
+                let glyph_name = standard_encoding_byte_to_name(byte_code as u8);
                 if let Some(name) = glyph_name {
                     // Find the SID for this glyph name
                     if let Some(sid) = glyph_name_to_sid(name) {
@@ -1375,17 +1523,16 @@ fn resolve_bytes_via_pdf_encoding(
     // (0x20-0x7E) but diverge in 0x80-0xFF; the wrong table mis-resolves
     // high bytes for fonts whose /BaseEncoding is non-WinAnsi.
     //
-    // `Encoding::Custom(_)` carries the byte→Unicode result of /BaseEncoding
-    // + /Differences merge but loses the named base, so we can't tell whether
-    // the unmodified bytes came from MacRoman or WinAnsi. The high-byte path
-    // for Custom encodings defaults to WinAnsi for backward compatibility;
-    // threading /BaseEncoding through `Encoding::Custom` is a separate
-    // follow-up.
+    // `Encoding::Custom(_)` carries the byte→Unicode result of the base +
+    // /Differences merge rather than the base's name; its bytes resolve by
+    // that character below, and WinAnsi names are only the fallback for a
+    // byte whose character no charset glyph's name means.
     let resolve_base_byte = |byte: u8| -> Option<&'static str> {
         match pdf_encoding {
             Encoding::Standard(name) => match name.as_str() {
                 "MacRomanEncoding" => mac_roman_byte_to_name(byte),
                 "StandardEncoding" => standard_encoding_byte_to_name(byte),
+                "MacExpertEncoding" => crate::fonts::font_dict::mac_expert_byte_to_name(byte),
                 // WinAnsiEncoding, MacExpertEncoding, PDFDocEncoding, and any
                 // unrecognised string fall through to WinAnsi. Mac Expert is
                 // a non-text variant; PDF Doc Encoding overlaps WinAnsi.
@@ -1396,13 +1543,47 @@ fn resolve_bytes_via_pdf_encoding(
         }
     };
 
+    // An encoding dictionary's map holds, for every byte, the character its
+    // base encoding (or the program's built-in one) and /Differences give
+    // it (Table 114). The glyph whose name means that character is the
+    // byte's glyph — rather than the WinAnsi name of the byte, which
+    // differs from MacRoman, Standard and a built-in encoding above 0x7F.
+    let unicode_to_gid: HashMap<char, u16> = match pdf_encoding {
+        Encoding::Custom(_) => {
+            let mut m = HashMap::new();
+            let mut by_gid: Vec<(&String, &u16)> = name_to_gid.iter().collect();
+            by_gid.sort_by_key(|(_, gid)| **gid);
+            for (name, &gid) in by_gid {
+                if let Some(ch) = crate::fonts::font_dict::glyph_name_to_unicode(name) {
+                    m.entry(ch).or_insert(gid);
+                }
+            }
+            m
+        },
+        _ => HashMap::new(),
+    };
+
     let mut out: HashMap<u8, u16> = HashMap::new();
     for byte_code in 0u16..256 {
         let byte = byte_code as u8;
 
         // §9.6.6: /Differences entries override the base predefined encoding.
+        // A name of `.notdef` selects GID 0 (§9.6.6.2), not the base glyph —
+        // except over the base `space`, which producers rename `.notdef` and
+        // still draw word spaces with.
         if let Some(diff_name) = differences.get(&byte) {
+            if diff_name == ".notdef" && resolve_base_byte(byte) != Some("space") {
+                out.insert(byte, 0);
+                continue;
+            }
             if let Some(&gid) = name_to_gid.get(diff_name) {
+                out.insert(byte, gid);
+                continue;
+            }
+        }
+
+        if let Encoding::Custom(map) = pdf_encoding {
+            if let Some(&gid) = map.get(&byte).and_then(|ch| unicode_to_gid.get(ch)) {
                 out.insert(byte, gid);
                 continue;
             }
@@ -1417,1358 +1598,204 @@ fn resolve_bytes_via_pdf_encoding(
     out
 }
 
-/// Annex D Table D.2 (MacRomanEncoding) byte → glyph name.
+/// MacRomanEncoding byte → glyph name: Annex D.2, over the Mac OS Roman
+/// symbols that Annex D leaves undefined in MacRomanEncoding.
 ///
-/// ASCII range 0x20-0x7E shares glyph names with WinAnsi; 0x80-0xFF is
-/// the Mac OS Roman repertoire (which is *not* ISO-8859-1). The Apple-logo
-/// glyph at 0xF0 (PUA U+F8FF) has no portable glyph name and returns `None`.
-fn mac_roman_byte_to_name(byte: u8) -> Option<&'static str> {
-    use crate::fonts::font_dict::FontInfo;
-    if (0x20..=0x7E).contains(&byte) {
-        return FontInfo::gid_to_standard_glyph_name(byte as u16);
-    }
-    match byte {
-        0x80 => Some("Adieresis"),
-        0x81 => Some("Aring"),
-        0x82 => Some("Ccedilla"),
-        0x83 => Some("Eacute"),
-        0x84 => Some("Ntilde"),
-        0x85 => Some("Odieresis"),
-        0x86 => Some("Udieresis"),
-        0x87 => Some("aacute"),
-        0x88 => Some("agrave"),
-        0x89 => Some("acircumflex"),
-        0x8A => Some("adieresis"),
-        0x8B => Some("atilde"),
-        0x8C => Some("aring"),
-        0x8D => Some("ccedilla"),
-        0x8E => Some("eacute"),
-        0x8F => Some("egrave"),
-        0x90 => Some("ecircumflex"),
-        0x91 => Some("edieresis"),
-        0x92 => Some("iacute"),
-        0x93 => Some("igrave"),
-        0x94 => Some("icircumflex"),
-        0x95 => Some("idieresis"),
-        0x96 => Some("ntilde"),
-        0x97 => Some("oacute"),
-        0x98 => Some("ograve"),
-        0x99 => Some("ocircumflex"),
-        0x9A => Some("odieresis"),
-        0x9B => Some("otilde"),
-        0x9C => Some("uacute"),
-        0x9D => Some("ugrave"),
-        0x9E => Some("ucircumflex"),
-        0x9F => Some("udieresis"),
-        0xA0 => Some("dagger"),
-        0xA1 => Some("degree"),
-        0xA2 => Some("cent"),
-        0xA3 => Some("sterling"),
-        0xA4 => Some("section"),
-        0xA5 => Some("bullet"),
-        0xA6 => Some("paragraph"),
-        0xA7 => Some("germandbls"),
-        0xA8 => Some("registered"),
-        0xA9 => Some("copyright"),
-        0xAA => Some("trademark"),
-        0xAB => Some("acute"),
-        0xAC => Some("dieresis"),
+/// Annex D lists only the Latin character set, so the mathematical symbols
+/// Mac OS Roman puts at 0xAD, 0xB0, … have no code in its MacRomanEncoding
+/// column. A font encoded MacRoman that carries them names them the Mac OS
+/// way, as other readers resolve them; no code Annex D assigns is changed.
+pub(crate) fn mac_roman_byte_to_name(byte: u8) -> Option<&'static str> {
+    super::annex_d_names::mac_roman(byte).or(match byte {
         0xAD => Some("notequal"),
-        0xAE => Some("AE"),
-        0xAF => Some("Oslash"),
         0xB0 => Some("infinity"),
-        0xB1 => Some("plusminus"),
         0xB2 => Some("lessequal"),
         0xB3 => Some("greaterequal"),
-        0xB4 => Some("yen"),
-        0xB5 => Some("mu"),
         0xB6 => Some("partialdiff"),
         0xB7 => Some("summation"),
         0xB8 => Some("product"),
         0xB9 => Some("pi"),
         0xBA => Some("integral"),
-        0xBB => Some("ordfeminine"),
-        0xBC => Some("ordmasculine"),
         0xBD => Some("Omega"),
-        0xBE => Some("ae"),
-        0xBF => Some("oslash"),
-        0xC0 => Some("questiondown"),
-        0xC1 => Some("exclamdown"),
-        0xC2 => Some("logicalnot"),
         0xC3 => Some("radical"),
-        0xC4 => Some("florin"),
         0xC5 => Some("approxequal"),
         0xC6 => Some("Delta"),
-        0xC7 => Some("guillemotleft"),
-        0xC8 => Some("guillemotright"),
-        0xC9 => Some("ellipsis"),
-        0xCA => Some("space"), // nonbreakingspace; the canonical glyph name is "space"
-        0xCB => Some("Agrave"),
-        0xCC => Some("Atilde"),
-        0xCD => Some("Otilde"),
-        0xCE => Some("OE"),
-        0xCF => Some("oe"),
-        0xD0 => Some("endash"),
-        0xD1 => Some("emdash"),
-        0xD2 => Some("quotedblleft"),
-        0xD3 => Some("quotedblright"),
-        0xD4 => Some("quoteleft"),
-        0xD5 => Some("quoteright"),
-        0xD6 => Some("divide"),
         0xD7 => Some("lozenge"),
-        0xD8 => Some("ydieresis"),
-        0xD9 => Some("Ydieresis"),
-        0xDA => Some("fraction"),
-        0xDB => Some("currency"),
-        0xDC => Some("guilsinglleft"),
-        0xDD => Some("guilsinglright"),
-        0xDE => Some("fi"),
-        0xDF => Some("fl"),
-        0xE0 => Some("daggerdbl"),
-        0xE1 => Some("periodcentered"),
-        0xE2 => Some("quotesinglbase"),
-        0xE3 => Some("quotedblbase"),
-        0xE4 => Some("perthousand"),
-        0xE5 => Some("Acircumflex"),
-        0xE6 => Some("Ecircumflex"),
-        0xE7 => Some("Aacute"),
-        0xE8 => Some("Edieresis"),
-        0xE9 => Some("Egrave"),
-        0xEA => Some("Iacute"),
-        0xEB => Some("Icircumflex"),
-        0xEC => Some("Idieresis"),
-        0xED => Some("Igrave"),
-        0xEE => Some("Oacute"),
-        0xEF => Some("Ocircumflex"),
-        0xF0 => None, // Apple-logo PUA glyph; no portable name
-        0xF1 => Some("Ograve"),
-        0xF2 => Some("Uacute"),
-        0xF3 => Some("Ucircumflex"),
-        0xF4 => Some("Ugrave"),
-        0xF5 => Some("dotlessi"),
-        0xF6 => Some("circumflex"),
-        0xF7 => Some("tilde"),
-        0xF8 => Some("macron"),
-        0xF9 => Some("breve"),
-        0xFA => Some("dotaccent"),
-        0xFB => Some("ring"),
-        0xFC => Some("cedilla"),
-        0xFD => Some("hungarumlaut"),
-        0xFE => Some("ogonek"),
-        0xFF => Some("caron"),
         _ => None,
+    })
+}
+
+/// StandardEncoding byte → glyph name (Annex D.2).
+pub(crate) fn standard_encoding_byte_to_name(byte: u8) -> Option<&'static str> {
+    super::annex_d_names::standard(byte)
+}
+
+/// The glyph names of a name-keyed CFF table, read once for all glyphs:
+/// each glyph's string id from the charset, and the String INDEX.
+///
+/// `cff::Table::glyph_name` finds a glyph's string id by walking the
+/// charset's ranges from the first each time, so naming every glyph of a
+/// font of range charsets was quadratic in its glyph count.
+pub(crate) struct CffGlyphNames<'a> {
+    charset: CffCharsetSids,
+    strings: Vec<&'a [u8]>,
+}
+
+/// A charset's string id for each glyph id.
+enum CffCharsetSids {
+    /// The predefined ISOAdobe charset: glyph `g` is string `g`, to 228.
+    IsoAdobe,
+    /// A charset of format 0, 1 or 2, by glyph id; `None` where a range
+    /// runs past the last string id.
+    Read(Vec<Option<u16>>),
+}
+
+impl<'a> CffGlyphNames<'a> {
+    /// The names of `cff_data`, a CFF table (version 1). `None` for a
+    /// CID-keyed table, whose glyphs are named by CID and not by string;
+    /// for the predefined Expert and Expert Subset charsets; and for a
+    /// table this reader does not follow to its end — the caller then asks
+    /// the table glyph by glyph.
+    pub(crate) fn parse(cff_data: &'a [u8]) -> Option<Self> {
+        if cff_data.len() < 4 || cff_data[0] != 1 {
+            return None;
+        }
+        let (_, after_name) = parse_index(cff_data, usize::from(cff_data[2]))?;
+        let (top_dicts, after_top_dict) = parse_index(cff_data, after_name)?;
+        let top_dict = *top_dicts.first()?;
+        if top_dict_has_ros(top_dict) {
+            return None;
+        }
+        let (strings, _) = parse_index(cff_data, after_top_dict)?;
+        let (charstrings_offset, _, charset_offset) = parse_top_dict_with_charstrings(top_dict);
+        let charstrings_offset = usize::try_from(charstrings_offset)
+            .ok()
+            .filter(|&o| o > 0)?;
+        let glyphs = usize::try_from(read_index_count(cff_data, charstrings_offset)?).ok()?;
+        if glyphs == 0 {
+            return None;
+        }
+        let charset = match charset_offset {
+            0 => CffCharsetSids::IsoAdobe,
+            1 | 2 => return None,
+            offset => CffCharsetSids::Read(read_charset_sids(
+                cff_data,
+                usize::try_from(offset).ok()?,
+                glyphs,
+            )?),
+        };
+        Some(Self { charset, strings })
+    }
+
+    /// The name of glyph `gid`: a standard string for a string id below
+    /// 391, else the String INDEX entry, as `cff::Table::glyph_name` reads it.
+    pub(crate) fn name(&self, gid: u16) -> Option<&'a str> {
+        let sid = match &self.charset {
+            CffCharsetSids::IsoAdobe => (gid <= 228).then_some(gid)?,
+            CffCharsetSids::Read(sids) => (*sids.get(usize::from(gid))?)?,
+        };
+        match sid_to_name(sid) {
+            Some(name) if sid <= 390 => Some(name),
+            _ => std::str::from_utf8(self.strings.get(usize::from(sid.checked_sub(391)?))?).ok(),
+        }
     }
 }
 
-/// Annex D Table D.1 (StandardEncoding, PostScript) byte → glyph name.
-///
-/// ASCII range 0x20-0x7E shares glyph names with WinAnsi except a handful
-/// (0x27 quoteright, 0x60 quoteleft, etc.) — those overlap the existing
-/// WinAnsi table's choice of `quoteright` for 0x27. The high-byte range
-/// has its own PostScript repertoire (fraction at 0xA4, ligature `fi`/`fl`
-/// at 0xAE/0xAF, etc.) which differs sharply from WinAnsi.
-///
-/// Bytes left unassigned by StandardEncoding return `None`.
-fn standard_encoding_byte_to_name(byte: u8) -> Option<&'static str> {
-    use crate::fonts::font_dict::FontInfo;
-    if (0x20..=0x7E).contains(&byte) {
-        return FontInfo::gid_to_standard_glyph_name(byte as u16);
+/// The string id of each of `glyphs` glyphs in the charset of format 0, 1
+/// or 2 at `offset`, glyph 0 being `.notdef` (string 0). `None` when the
+/// charset is cut short, its ranges do not cover the glyphs exactly, or its
+/// format is none of these.
+fn read_charset_sids(data: &[u8], offset: usize, glyphs: usize) -> Option<Vec<Option<u16>>> {
+    let be16 = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]))
+    };
+    let mut sids = Vec::with_capacity(glyphs);
+    sids.push(Some(0));
+    let format = *data.get(offset)?;
+    let mut pos = offset + 1;
+    match format {
+        0 => {
+            for _ in 1..glyphs {
+                sids.push(Some(be16(pos)?));
+                pos += 2;
+            }
+        },
+        1 | 2 => {
+            let mut left_to_cover = glyphs - 1;
+            while left_to_cover > 0 {
+                let first = be16(pos)?;
+                let left = if format == 1 {
+                    pos += 3;
+                    u16::from(*data.get(pos - 1)?)
+                } else {
+                    pos += 4;
+                    be16(pos - 2)?
+                };
+                let count = usize::from(left) + 1;
+                left_to_cover = left_to_cover.checked_sub(count)?;
+                sids.extend((0..=left).map(|k| first.checked_add(k)));
+            }
+        },
+        _ => return None,
     }
-    match byte {
-        0xA1 => Some("exclamdown"),
-        0xA2 => Some("cent"),
-        0xA3 => Some("sterling"),
-        0xA4 => Some("fraction"),
-        0xA5 => Some("yen"),
-        0xA6 => Some("florin"),
-        0xA7 => Some("section"),
-        0xA8 => Some("currency"),
-        0xA9 => Some("quotesingle"),
-        0xAA => Some("quotedblleft"),
-        0xAB => Some("guillemotleft"),
-        0xAC => Some("guilsinglleft"),
-        0xAD => Some("guilsinglright"),
-        0xAE => Some("fi"),
-        0xAF => Some("fl"),
-        0xB1 => Some("endash"),
-        0xB2 => Some("dagger"),
-        0xB3 => Some("daggerdbl"),
-        0xB4 => Some("periodcentered"),
-        0xB6 => Some("paragraph"),
-        0xB7 => Some("bullet"),
-        0xB8 => Some("quotesinglbase"),
-        0xB9 => Some("quotedblbase"),
-        0xBA => Some("quotedblright"),
-        0xBB => Some("guillemotright"),
-        0xBC => Some("ellipsis"),
-        0xBD => Some("perthousand"),
-        0xBF => Some("questiondown"),
-        0xC1 => Some("grave"),
-        0xC2 => Some("acute"),
-        0xC3 => Some("circumflex"),
-        0xC4 => Some("tilde"),
-        0xC5 => Some("macron"),
-        0xC6 => Some("breve"),
-        0xC7 => Some("dotaccent"),
-        0xC8 => Some("dieresis"),
-        0xCA => Some("ring"),
-        0xCB => Some("cedilla"),
-        0xCD => Some("hungarumlaut"),
-        0xCE => Some("ogonek"),
-        0xCF => Some("caron"),
-        0xE1 => Some("AE"),
-        0xE3 => Some("ordfeminine"),
-        0xE8 => Some("Lslash"),
-        0xE9 => Some("Oslash"),
-        0xEA => Some("OE"),
-        0xEB => Some("ordmasculine"),
-        0xF1 => Some("ae"),
-        0xF5 => Some("dotlessi"),
-        0xF8 => Some("lslash"),
-        0xF9 => Some("oslash"),
-        0xFA => Some("oe"),
-        0xFB => Some("germandbls"),
-        _ => None,
+    Some(sids)
+}
+
+/// A name-keyed CFF table of `glyphs` glyphs whose charset is `charset`
+/// (its format byte first; `None` for the predefined ISOAdobe charset)
+/// and whose String INDEX holds `strings`.
+#[cfg(test)]
+pub(crate) fn cff_with_charset(charset: Option<&[u8]>, strings: &[String], glyphs: u16) -> Vec<u8> {
+    fn index(entries: &[&[u8]]) -> Vec<u8> {
+        if entries.is_empty() {
+            return vec![0, 0];
+        }
+        let mut out = (entries.len() as u16).to_be_bytes().to_vec();
+        out.push(4);
+        let mut offset: u32 = 1;
+        out.extend_from_slice(&offset.to_be_bytes());
+        for e in entries {
+            offset += e.len() as u32;
+            out.extend_from_slice(&offset.to_be_bytes());
+        }
+        for e in entries {
+            out.extend_from_slice(e);
+        }
+        out
     }
+    let int = |v: usize| {
+        let mut b = vec![29];
+        b.extend_from_slice(&(v as i32).to_be_bytes());
+        b
+    };
+    let strings: Vec<&[u8]> = strings.iter().map(|s| s.as_bytes()).collect();
+    let name = index(&[b"Sample"]);
+    let string_index = index(&strings);
+    let global_subrs = index(&[]);
+    // The Top DICT INDEX is of fixed length: one entry of two five-byte
+    // offsets and their operators, with four-byte INDEX offsets.
+    let top_len = 3 + 4 * 2 + 12;
+    let charset_at = 4 + name.len() + top_len + string_index.len() + global_subrs.len();
+    let charset_bytes = charset.unwrap_or(&[]);
+    let charstrings_at = charset_at + charset_bytes.len();
+    let mut top = Vec::new();
+    top.extend(int(if charset.is_some() { charset_at } else { 0 }));
+    top.push(15);
+    top.extend(int(charstrings_at));
+    top.push(17);
+    let top_index = index(&[&top]);
+    assert_eq!(top_index.len(), top_len);
+    let endchar: &[u8] = &[14];
+    let charstrings = index(&vec![endchar; usize::from(glyphs)]);
+    let mut out = vec![1, 0, 4, 4];
+    for part in [&name, &top_index, &string_index, &global_subrs] {
+        out.extend_from_slice(part);
+    }
+    out.extend_from_slice(charset_bytes);
+    out.extend_from_slice(&charstrings);
+    out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ==========================================
-    // sid_to_name tests
-    // ==========================================
-
-    #[test]
-    fn test_sid_to_name_notdef() {
-        assert_eq!(sid_to_name(0), Some(".notdef"));
-    }
-
-    #[test]
-    fn test_sid_to_name_space() {
-        assert_eq!(sid_to_name(1), Some("space"));
-    }
-
-    #[test]
-    fn test_sid_to_name_letters() {
-        assert_eq!(sid_to_name(34), Some("A"));
-        assert_eq!(sid_to_name(59), Some("Z"));
-        assert_eq!(sid_to_name(66), Some("a"));
-        assert_eq!(sid_to_name(91), Some("z"));
-    }
-
-    #[test]
-    fn test_sid_to_name_digits() {
-        assert_eq!(sid_to_name(17), Some("zero"));
-        assert_eq!(sid_to_name(26), Some("nine"));
-    }
-
-    #[test]
-    fn test_sid_to_name_punctuation() {
-        assert_eq!(sid_to_name(2), Some("exclam"));
-        assert_eq!(sid_to_name(15), Some("period"));
-        assert_eq!(sid_to_name(13), Some("comma"));
-    }
-
-    #[test]
-    fn test_sid_to_name_ligatures() {
-        assert_eq!(sid_to_name(109), Some("fi"));
-        assert_eq!(sid_to_name(110), Some("fl"));
-        assert_eq!(sid_to_name(266), Some("ff"));
-        assert_eq!(sid_to_name(267), Some("ffi"));
-        assert_eq!(sid_to_name(268), Some("ffl"));
-    }
-
-    #[test]
-    fn test_sid_to_name_accented() {
-        assert_eq!(sid_to_name(171), Some("Aacute"));
-        assert_eq!(sid_to_name(200), Some("aacute"));
-        assert_eq!(sid_to_name(227), Some("ydieresis"));
-    }
-
-    #[test]
-    fn test_sid_to_name_last_entries() {
-        assert_eq!(sid_to_name(388), Some("Regular"));
-        assert_eq!(sid_to_name(389), Some("Roman"));
-        assert_eq!(sid_to_name(390), Some("Semibold"));
-    }
-
-    #[test]
-    fn test_sid_to_name_out_of_range() {
-        assert_eq!(sid_to_name(391), None);
-        assert_eq!(sid_to_name(500), None);
-        assert_eq!(sid_to_name(u16::MAX), None);
-    }
-
-    // ==========================================
-    // parse_index tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_index_too_short() {
-        assert_eq!(parse_index(&[0x00], 0), None);
-    }
-
-    #[test]
-    fn test_parse_index_empty() {
-        // count = 0
-        let data = [0x00, 0x00];
-        let result = parse_index(&data, 0);
-        assert!(result.is_some());
-        let (entries, next) = result.unwrap();
-        assert!(entries.is_empty());
-        assert_eq!(next, 2);
-    }
-
-    #[test]
-    fn test_parse_index_single_entry() {
-        // count=1, off_size=1, offsets=[1, 4] (entry is 3 bytes)
-        let data = vec![
-            0x00, 0x01, // count = 1
-            0x01, // off_size = 1
-            0x01, // offset[0] = 1
-            0x04, // offset[1] = 4
-            b'A', b'B', b'C', // data: "ABC"
-        ];
-        let result = parse_index(&data, 0);
-        assert!(result.is_some());
-        let (entries, _next) = result.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0], b"ABC");
-    }
-
-    #[test]
-    fn test_parse_index_multiple_entries() {
-        // count=2, off_size=1, offsets=[1, 3, 5]
-        let data = vec![
-            0x00, 0x02, // count = 2
-            0x01, // off_size = 1
-            0x01, // offset[0] = 1
-            0x03, // offset[1] = 3
-            0x05, // offset[2] = 5
-            b'H', b'i', // entry 0: "Hi"
-            b'O', b'K', // entry 1: "OK"
-        ];
-        let result = parse_index(&data, 0);
-        assert!(result.is_some());
-        let (entries, _next) = result.unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0], b"Hi");
-        assert_eq!(entries[1], b"OK");
-    }
-
-    #[test]
-    fn test_parse_index_invalid_off_size_zero() {
-        let data = vec![0x00, 0x01, 0x00]; // off_size = 0
-        assert_eq!(parse_index(&data, 0), None);
-    }
-
-    #[test]
-    fn test_parse_index_invalid_off_size_too_large() {
-        let data = vec![0x00, 0x01, 0x05]; // off_size = 5
-        assert_eq!(parse_index(&data, 0), None);
-    }
-
-    #[test]
-    fn test_parse_index_truncated_offset_array() {
-        // count=1, off_size=1, but not enough data for offsets
-        let data = vec![0x00, 0x01, 0x01, 0x01]; // missing second offset
-        assert_eq!(parse_index(&data, 0), None);
-    }
-
-    #[test]
-    fn test_parse_index_with_offset() {
-        // Parse index starting at offset 3
-        let data = vec![
-            0xFF, 0xFF, 0xFF, // padding
-            0x00, 0x01, // count = 1
-            0x01, // off_size = 1
-            0x01, // offset[0] = 1
-            0x02, // offset[1] = 2
-            b'X', // data: "X"
-        ];
-        let result = parse_index(&data, 3);
-        assert!(result.is_some());
-        let (entries, _) = result.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0], b"X");
-    }
-
-    #[test]
-    fn test_parse_index_off_size_2() {
-        // count=1, off_size=2, offsets=[0x0001, 0x0003]
-        let data = vec![
-            0x00, 0x01, // count = 1
-            0x02, // off_size = 2
-            0x00, 0x01, // offset[0] = 1
-            0x00, 0x03, // offset[1] = 3
-            b'A', b'B', // data: "AB"
-        ];
-        let result = parse_index(&data, 0);
-        assert!(result.is_some());
-        let (entries, _) = result.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0], b"AB");
-    }
-
-    #[test]
-    fn test_parse_index_data_out_of_bounds() {
-        // offsets reference data beyond the buffer
-        let data = vec![
-            0x00, 0x01, // count = 1
-            0x01, // off_size = 1
-            0x01, // offset[0] = 1
-            0xFF, // offset[1] = 255 (way out of bounds)
-        ];
-        assert_eq!(parse_index(&data, 0), None);
-    }
-
-    // ==========================================
-    // parse_dict_operand tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_dict_operand_empty() {
-        assert_eq!(parse_dict_operand(&[], 0), None);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_single_byte_zero() {
-        // b0 = 139 => value = 139 - 139 = 0
-        assert_eq!(parse_dict_operand(&[139], 0), Some((0, 1)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_single_byte_positive() {
-        // b0 = 246 => value = 246 - 139 = 107
-        assert_eq!(parse_dict_operand(&[246], 0), Some((107, 1)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_single_byte_negative() {
-        // b0 = 32 => value = 32 - 139 = -107
-        assert_eq!(parse_dict_operand(&[32], 0), Some((-107, 1)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_two_byte_positive() {
-        // b0=247, b1=0 => (247-247)*256 + 0 + 108 = 108
-        assert_eq!(parse_dict_operand(&[247, 0], 0), Some((108, 2)));
-        // b0=250, b1=255 => (250-247)*256 + 255 + 108 = 1131
-        assert_eq!(parse_dict_operand(&[250, 255], 0), Some((1131, 2)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_two_byte_negative() {
-        // b0=251, b1=0 => -(251-251)*256 - 0 - 108 = -108
-        assert_eq!(parse_dict_operand(&[251, 0], 0), Some((-108, 2)));
-        // b0=254, b1=255 => -(254-251)*256 - 255 - 108 = -1131
-        assert_eq!(parse_dict_operand(&[254, 255], 0), Some((-1131, 2)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_two_byte_truncated() {
-        // b0=247 but no b1
-        assert_eq!(parse_dict_operand(&[247], 0), None);
-        assert_eq!(parse_dict_operand(&[251], 0), None);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_three_byte_int16() {
-        // b0=28, then 16-bit signed int
-        // 0x00, 0x01 => 1
-        assert_eq!(parse_dict_operand(&[28, 0x00, 0x01], 0), Some((1, 3)));
-        // 0xFF, 0xFF => -1
-        assert_eq!(parse_dict_operand(&[28, 0xFF, 0xFF], 0), Some((-1, 3)));
-        // 0x7F, 0xFF => 32767
-        assert_eq!(parse_dict_operand(&[28, 0x7F, 0xFF], 0), Some((32767, 3)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_three_byte_truncated() {
-        assert_eq!(parse_dict_operand(&[28, 0x00], 0), None);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_five_byte_int32() {
-        // b0=29, then 32-bit signed int
-        // 0x00, 0x00, 0x00, 0x01 => 1
-        assert_eq!(parse_dict_operand(&[29, 0x00, 0x00, 0x00, 0x01], 0), Some((1, 5)));
-        // 0xFF, 0xFF, 0xFF, 0xFF => -1
-        assert_eq!(parse_dict_operand(&[29, 0xFF, 0xFF, 0xFF, 0xFF], 0), Some((-1, 5)));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_five_byte_truncated() {
-        assert_eq!(parse_dict_operand(&[29, 0x00, 0x00, 0x00], 0), None);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_real_number() {
-        // b0=30, then nibble pairs terminated by 0xF
-        // 1.5 would be encoded as: 0x1A 0x5F (1, '.', 5, end)
-        // But since we just skip real numbers and return 0...
-        let data = [30, 0x1A, 0x5F];
-        let result = parse_dict_operand(&data, 0);
-        assert!(result.is_some());
-        let (val, consumed) = result.unwrap();
-        assert_eq!(val, 0); // Real numbers return 0
-        assert_eq!(consumed, 3);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_real_nibble1_end() {
-        // nibble1 = 0xF => end marker in high nibble
-        let data = [30, 0xF0];
-        let result = parse_dict_operand(&data, 0);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), (0, 2));
-    }
-
-    #[test]
-    fn test_parse_dict_operand_real_unterminated() {
-        // Real number that runs off the end without terminator
-        let data = [30, 0x12, 0x34];
-        assert_eq!(parse_dict_operand(&data, 0), None);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_unknown_byte() {
-        // Byte values 0-21 are operators, not operands => None
-        assert_eq!(parse_dict_operand(&[0], 0), None);
-        assert_eq!(parse_dict_operand(&[21], 0), None);
-        // Byte 255 should be handled by the 251..=254 range => this is 255
-        assert_eq!(parse_dict_operand(&[255], 0), None);
-    }
-
-    #[test]
-    fn test_parse_dict_operand_with_offset() {
-        // Parse from a non-zero position
-        let data = [0x00, 0x00, 139]; // value 0 at position 2
-        assert_eq!(parse_dict_operand(&data, 2), Some((0, 1)));
-    }
-
-    // ==========================================
-    // parse_top_dict tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_top_dict_empty() {
-        let (enc, charset) = parse_top_dict(&[]);
-        assert_eq!(enc, 0);
-        assert_eq!(charset, 0);
-    }
-
-    #[test]
-    fn test_parse_top_dict_encoding_offset() {
-        // Push operand 42 (139+42=181), then operator 16 (encoding)
-        let data = [181, 16];
-        let (enc, charset) = parse_top_dict(&data);
-        assert_eq!(enc, 42);
-        assert_eq!(charset, 0); // default
-    }
-
-    #[test]
-    fn test_parse_top_dict_charset_offset() {
-        // Push operand 99 (139+99=238), then operator 15 (charset)
-        let data = [238, 15];
-        let (enc, charset) = parse_top_dict(&data);
-        assert_eq!(enc, 0); // default
-        assert_eq!(charset, 99);
-    }
-
-    #[test]
-    fn test_parse_top_dict_both_offsets() {
-        // encoding=50 (189), op 16, charset=100 (239), op 15
-        let data = [189, 16, 239, 15];
-        let (enc, charset) = parse_top_dict(&data);
-        assert_eq!(enc, 50);
-        assert_eq!(charset, 100);
-    }
-
-    #[test]
-    fn test_parse_top_dict_two_byte_operator() {
-        // b0=12 signals two-byte operator; b0=12, b1=X => operator (12<<8)|X
-        // e.g. operator 12, sub 0 => (3072) => not encoding/charset, should be ignored
-        let data = [139, 12, 0]; // push 0, then op 12.0
-        let (enc, charset) = parse_top_dict(&data);
-        assert_eq!(enc, 0);
-        assert_eq!(charset, 0);
-    }
-
-    #[test]
-    fn test_parse_top_dict_unknown_operator() {
-        // Unknown operator 17 (not encoding=16 or charset=15)
-        let data = [181, 17]; // push 42, operator 17
-        let (enc, charset) = parse_top_dict(&data);
-        assert_eq!(enc, 0); // not set
-        assert_eq!(charset, 0); // not set
-    }
-
-    #[test]
-    fn test_parse_top_dict_skip_unparseable() {
-        // If operand parse fails, we just skip the byte
-        // Use byte 255 which is not a valid operand (nor operator)
-        let data = [255, 181, 16]; // 255 skipped, then 42 + encoding op
-        let (enc, charset) = parse_top_dict(&data);
-        assert_eq!(enc, 42);
-        assert_eq!(charset, 0);
-    }
-
-    // ==========================================
-    // parse_charset tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_charset_out_of_bounds() {
-        assert_eq!(parse_charset(&[0x00], 5, 10), None);
-    }
-
-    #[test]
-    fn test_parse_charset_format0() {
-        // format=0, then SIDs for GID 1,2,3...
-        let data = vec![
-            0x00, // format 0
-            0x00, 0x01, // SID 1 (space)
-            0x00, 0x22, // SID 34 (A)
-            0x00, 0x42, // SID 66 (a)
-        ];
-        let result = parse_charset(&data, 0, 4);
-        assert!(result.is_some());
-        let sids = result.unwrap();
-        assert_eq!(sids.len(), 4);
-        assert_eq!(sids[0], 0); // .notdef
-        assert_eq!(sids[1], 1); // space
-        assert_eq!(sids[2], 34); // A
-        assert_eq!(sids[3], 66); // a
-    }
-
-    #[test]
-    fn test_parse_charset_format1() {
-        // format=1, range: first_sid=34, n_left=2 => SIDs 34,35,36
-        let data = vec![
-            0x01, // format 1
-            0x00, 0x22, // first_sid = 34
-            0x02, // n_left = 2
-        ];
-        let result = parse_charset(&data, 0, 4);
-        assert!(result.is_some());
-        let sids = result.unwrap();
-        assert_eq!(sids.len(), 4);
-        assert_eq!(sids[0], 0); // .notdef
-        assert_eq!(sids[1], 34); // A
-        assert_eq!(sids[2], 35); // B
-        assert_eq!(sids[3], 36); // C
-    }
-
-    #[test]
-    fn test_parse_charset_format2() {
-        // format=2, range: first_sid=66, n_left=3 => SIDs 66,67,68,69
-        let data = vec![
-            0x02, // format 2
-            0x00, 0x42, // first_sid = 66
-            0x00, 0x03, // n_left = 3
-        ];
-        let result = parse_charset(&data, 0, 5);
-        assert!(result.is_some());
-        let sids = result.unwrap();
-        assert_eq!(sids.len(), 5);
-        assert_eq!(sids[0], 0);
-        assert_eq!(sids[1], 66); // a
-        assert_eq!(sids[2], 67); // b
-        assert_eq!(sids[3], 68); // c
-        assert_eq!(sids[4], 69); // d
-    }
-
-    #[test]
-    fn test_parse_charset_unknown_format() {
-        let data = vec![0x03]; // format 3 doesn't exist
-        assert_eq!(parse_charset(&data, 0, 2), None);
-    }
-
-    #[test]
-    fn test_parse_charset_format0_truncated() {
-        // format=0 but not enough data for SIDs
-        let data = vec![0x00, 0x00]; // only 1 byte of SID data (need 2)
-        let result = parse_charset(&data, 0, 3);
-        assert!(result.is_some());
-        let sids = result.unwrap();
-        // Should get .notdef + whatever it could parse
-        assert_eq!(sids[0], 0);
-    }
-
-    #[test]
-    fn test_parse_charset_format1_limits_to_num_glyphs() {
-        // Range would give more SIDs than needed
-        let data = vec![
-            0x01, // format 1
-            0x00, 0x01, // first_sid = 1
-            0xFF, // n_left = 255 (way more than we need)
-        ];
-        let result = parse_charset(&data, 0, 3);
-        assert!(result.is_some());
-        let sids = result.unwrap();
-        assert_eq!(sids.len(), 3); // limited to num_glyphs
-    }
-
-    // ==========================================
-    // parse_encoding_table tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_encoding_table_out_of_bounds() {
-        assert_eq!(parse_encoding_table(&[0x00], 5), None);
-    }
-
-    #[test]
-    fn test_parse_encoding_table_format0() {
-        let data = vec![
-            0x00, // format 0 (no supplement)
-            0x03, // n_codes = 3
-            0x41, // code 0x41 => GID 1
-            0x42, // code 0x42 => GID 2
-            0x43, // code 0x43 => GID 3
-        ];
-        let result = parse_encoding_table(&data, 0);
-        assert!(result.is_some());
-        let map = result.unwrap();
-        assert_eq!(map.get(&0x41), Some(&1));
-        assert_eq!(map.get(&0x42), Some(&2));
-        assert_eq!(map.get(&0x43), Some(&3));
-    }
-
-    #[test]
-    fn test_parse_encoding_table_format1() {
-        let data = vec![
-            0x01, // format 1
-            0x01, // n_ranges = 1
-            0x41, // first = 0x41
-            0x02, // n_left = 2 (codes 0x41, 0x42, 0x43)
-        ];
-        let result = parse_encoding_table(&data, 0);
-        assert!(result.is_some());
-        let map = result.unwrap();
-        assert_eq!(map.get(&0x41), Some(&1));
-        assert_eq!(map.get(&0x42), Some(&2));
-        assert_eq!(map.get(&0x43), Some(&3));
-    }
-
-    #[test]
-    fn test_parse_encoding_table_unknown_format() {
-        let data = vec![0x02]; // format 2 doesn't exist for encoding
-                               // 0x02 & 0x7F = 2
-        assert_eq!(parse_encoding_table(&data, 0), None);
-    }
-
-    #[test]
-    fn test_parse_encoding_table_format0_truncated() {
-        let data = vec![
-            0x00, // format 0
-            0x05, // n_codes = 5 but only 2 bytes of data follow
-            0x41, 0x42,
-        ];
-        let result = parse_encoding_table(&data, 0);
-        assert!(result.is_some());
-        let map = result.unwrap();
-        assert_eq!(map.len(), 2);
-    }
-
-    #[test]
-    fn test_parse_encoding_table_with_supplement() {
-        let data = vec![
-            0x80, // format 0 with supplement flag (bit 7 set)
-            0x01, // n_codes = 1
-            0x41, // code 0x41 => GID 1
-            0x01, // n_sups = 1
-            0x42, // supplement code = 0x42
-            0x00, 0x22, // supplement SID = 34
-        ];
-        let result = parse_encoding_table(&data, 0);
-        assert!(result.is_some());
-        let map = result.unwrap();
-        assert_eq!(map.get(&0x41), Some(&1));
-        assert_eq!(map.get(&0x42), Some(&34)); // supplement
-    }
-
-    #[test]
-    fn test_parse_encoding_table_format1_truncated() {
-        let data = vec![
-            0x01, // format 1
-            0x02, // n_ranges = 2, but only 1 range of data follows
-            0x41, 0x01, // range 1: first=0x41, n_left=1
-        ];
-        let result = parse_encoding_table(&data, 0);
-        assert!(result.is_some());
-        let map = result.unwrap();
-        assert_eq!(map.len(), 2); // Only first range parsed
-    }
-
-    #[test]
-    fn test_parse_encoding_table_format0_empty_pos() {
-        // format 0, but pos after format byte is at end
-        let data = vec![0x00];
-        assert_eq!(parse_encoding_table(&data, 0), None);
-    }
-
-    #[test]
-    fn test_parse_encoding_table_format1_empty_pos() {
-        let data = vec![0x01];
-        assert_eq!(parse_encoding_table(&data, 0), None);
-    }
-
-    // ==========================================
-    // resolve_glyph_name tests
-    // ==========================================
-
-    #[test]
-    fn test_resolve_glyph_name_predefined() {
-        let string_index: Vec<&[u8]> = vec![];
-        assert_eq!(resolve_glyph_name(0, &string_index), Some(".notdef".to_string()));
-        assert_eq!(resolve_glyph_name(1, &string_index), Some("space".to_string()));
-        assert_eq!(resolve_glyph_name(34, &string_index), Some("A".to_string()));
-        assert_eq!(resolve_glyph_name(390, &string_index), Some("Semibold".to_string()));
-    }
-
-    #[test]
-    fn test_resolve_glyph_name_custom_string() {
-        let custom: Vec<&[u8]> = vec![b"MyGlyph", b"AnotherGlyph"];
-        // SID 391 => index 0 in string_index
-        assert_eq!(resolve_glyph_name(391, &custom), Some("MyGlyph".to_string()));
-        // SID 392 => index 1
-        assert_eq!(resolve_glyph_name(392, &custom), Some("AnotherGlyph".to_string()));
-    }
-
-    #[test]
-    fn test_resolve_glyph_name_custom_out_of_range() {
-        let custom: Vec<&[u8]> = vec![b"OnlyOne"];
-        assert_eq!(resolve_glyph_name(393, &custom), None); // index 2, but only 1 entry
-    }
-
-    #[test]
-    fn test_resolve_glyph_name_custom_invalid_utf8() {
-        let invalid_utf8: Vec<&[u8]> = vec![&[0xFF, 0xFE]];
-        assert_eq!(resolve_glyph_name(391, &invalid_utf8), None);
-    }
-
-    // ==========================================
-    // extract_cff_from_opentype tests
-    // ==========================================
-
-    #[test]
-    fn test_extract_cff_from_opentype_too_short() {
-        assert_eq!(extract_cff_from_opentype(&[0; 8]), None);
-    }
-
-    #[test]
-    fn test_extract_cff_from_opentype_not_opentype() {
-        let data = vec![0x00; 16];
-        assert_eq!(extract_cff_from_opentype(&data), None);
-    }
-
-    #[test]
-    fn test_extract_cff_from_opentype_otto_no_cff_table() {
-        // "OTTO" magic, 0 tables
-        let data = vec![
-            0x4F, 0x54, 0x54, 0x4F, // "OTTO"
-            0x00, 0x00, // num_tables = 0
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // searchRange, entrySelector, rangeShift
-        ];
-        assert_eq!(extract_cff_from_opentype(&data), None);
-    }
-
-    #[test]
-    fn test_extract_cff_from_opentype_with_cff_table() {
-        let cff_data = b"\x01\x00\x04\x01"; // Minimal CFF header
-        let cff_offset: u32 = 28; // 12 (header) + 16 (one table record)
-        let cff_length: u32 = cff_data.len() as u32;
-
-        let mut data = vec![
-            0x4F, 0x54, 0x54, 0x4F, // "OTTO"
-            0x00, 0x01, // num_tables = 1
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // searchRange etc
-        ];
-        // Table record: tag "CFF ", checksum, offset, length
-        data.extend_from_slice(b"CFF "); // tag
-        data.extend_from_slice(&[0, 0, 0, 0]); // checksum
-        data.extend_from_slice(&cff_offset.to_be_bytes()); // offset
-        data.extend_from_slice(&cff_length.to_be_bytes()); // length
-        data.extend_from_slice(cff_data);
-
-        let result = extract_cff_from_opentype(&data);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), cff_data);
-    }
-
-    #[test]
-    fn test_extract_cff_from_opentype_truncated_table_dir() {
-        // OTTO with 1 table but data too short
-        let data = vec![
-            0x4F, 0x54, 0x54, 0x4F, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            // table record starts but is truncated
-            b'C', b'F',
-        ];
-        assert_eq!(extract_cff_from_opentype(&data), None);
-    }
-
-    // ==========================================
-    // parse_cff_encoding (integration) tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_cff_encoding_too_short() {
-        assert_eq!(parse_cff_encoding(&[0, 1, 2]), None);
-    }
-
-    #[test]
-    fn test_parse_cff_encoding_wrong_version() {
-        // Not version 1, and not an OpenType wrapper
-        let data = vec![0x02, 0x00, 0x04, 0x01, 0x00];
-        assert_eq!(parse_cff_encoding(&data), None);
-    }
-
-    #[test]
-    fn test_parse_cff_encoding_version1_too_short_after_check() {
-        // Version byte is 1 but too small overall
-        let data = vec![0x01, 0x00, 0x04];
-        assert_eq!(parse_cff_encoding(&data), None);
-    }
-
-    #[test]
-    fn test_parse_cff_encoding_expert_encoding() {
-        // Build a minimal valid CFF with encoding_offset=1 (ExpertEncoding)
-        // This requires: header, name INDEX, top dict INDEX (with encoding=1), string INDEX
-        let data = build_minimal_cff(1, 0);
-        let result = parse_cff_encoding(&data);
-        assert_eq!(result, None); // ExpertEncoding => None
-    }
-
-    #[test]
-    fn test_parse_cff_encoding_standard_encoding_default_charset() {
-        // encoding_offset=0, charset_offset=0 (both defaults)
-        let data = build_minimal_cff(0, 0);
-        let result = parse_cff_encoding(&data);
-        assert_eq!(result, None); // StandardEncoding with default charset => None
-    }
-
-    /// Helper: builds a minimal CFF font binary with specified encoding and charset offsets.
-    fn build_minimal_cff(encoding_offset: i32, charset_offset: i32) -> Vec<u8> {
-        // CFF Header: major=1, minor=0, hdrSize=4, offSize=1
-        let mut data = vec![1, 0, 4, 1];
-
-        // Name INDEX: 1 entry "Test"
-        append_index(&mut data, &[b"Test"]);
-
-        // Top DICT INDEX: encode encoding_offset and charset_offset
-        let top_dict = build_top_dict(encoding_offset, charset_offset);
-        append_index(&mut data, &[&top_dict]);
-
-        // String INDEX: empty
-        append_index(&mut data, &[]);
-
-        // Global Subr INDEX: empty
-        append_index(&mut data, &[]);
-
-        data
-    }
-
-    /// Encode a CFF DICT with encoding (op 16) and charset (op 15) operands.
-    fn build_top_dict(encoding_offset: i32, charset_offset: i32) -> Vec<u8> {
-        let mut dict = Vec::new();
-        // Encode encoding_offset as operand, then op 16
-        encode_dict_int(&mut dict, encoding_offset);
-        dict.push(16); // encoding operator
-                       // Encode charset_offset as operand, then op 15
-        encode_dict_int(&mut dict, charset_offset);
-        dict.push(15); // charset operator
-        dict
-    }
-
-    /// Encode a CFF integer operand into DICT format.
-    fn encode_dict_int(out: &mut Vec<u8>, val: i32) {
-        if (-107..=107).contains(&val) {
-            out.push((val + 139) as u8);
-        } else if (108..=1131).contains(&val) {
-            let v = val - 108;
-            out.push((v / 256 + 247) as u8);
-            out.push((v % 256) as u8);
-        } else if (-1131..=-108).contains(&val) {
-            let v = -val - 108;
-            out.push((v / 256 + 251) as u8);
-            out.push((v % 256) as u8);
-        } else if (-32768..=32767).contains(&val) {
-            out.push(28);
-            let bytes = (val as i16).to_be_bytes();
-            out.push(bytes[0]);
-            out.push(bytes[1]);
-        } else {
-            out.push(29);
-            let bytes = val.to_be_bytes();
-            out.extend_from_slice(&bytes);
-        }
-    }
-
-    /// Append a CFF INDEX to a data vector.
-    fn append_index(data: &mut Vec<u8>, entries: &[&[u8]]) {
-        let count = entries.len() as u16;
-        data.extend_from_slice(&count.to_be_bytes());
-        if count == 0 {
-            return;
-        }
-        data.push(1); // off_size = 1
-
-        // Offsets (1-based)
-        let mut offset: u8 = 1;
-        data.push(offset);
-        for entry in entries {
-            offset += entry.len() as u8;
-            data.push(offset);
-        }
-        // Data
-        for entry in entries {
-            data.extend_from_slice(entry);
-        }
-    }
-
-    // ==========================================
-    // glyph_name_to_sid tests
-    // ==========================================
-
-    #[test]
-    fn test_glyph_name_to_sid_known_names() {
-        assert_eq!(glyph_name_to_sid(".notdef"), Some(0));
-        assert_eq!(glyph_name_to_sid("space"), Some(1));
-        assert_eq!(glyph_name_to_sid("A"), Some(34));
-        assert_eq!(glyph_name_to_sid("B"), Some(35));
-        assert_eq!(glyph_name_to_sid("Z"), Some(59));
-        assert_eq!(glyph_name_to_sid("a"), Some(66));
-        assert_eq!(glyph_name_to_sid("z"), Some(91));
-        assert_eq!(glyph_name_to_sid("zero"), Some(17));
-        assert_eq!(glyph_name_to_sid("nine"), Some(26));
-    }
-
-    #[test]
-    fn test_glyph_name_to_sid_unknown() {
-        assert_eq!(glyph_name_to_sid("nonexistent_glyph_xyz"), None);
-        assert_eq!(glyph_name_to_sid(""), None);
-    }
-
-    #[test]
-    fn test_glyph_name_to_sid_roundtrip() {
-        // Verify sid_to_name and glyph_name_to_sid are consistent
-        for sid in 0u16..391 {
-            if let Some(name) = sid_to_name(sid) {
-                assert_eq!(
-                    glyph_name_to_sid(name),
-                    Some(sid),
-                    "Roundtrip failed for SID {} (name '{}')",
-                    sid,
-                    name
-                );
-            }
-        }
-    }
-
-    // ==========================================
-    // parse_cff_gid_mapping tests
-    // ==========================================
-
-    #[test]
-    fn test_parse_cff_gid_mapping_invalid_data() {
-        assert!(parse_cff_gid_mapping(&[]).is_none());
-        assert!(parse_cff_gid_mapping(&[0, 1, 2]).is_none());
-        assert!(parse_cff_gid_mapping(&[2, 0, 4, 2]).is_none()); // wrong version
-    }
-
-    // ==========================================
-    // resolve_bytes_via_pdf_encoding tests
-    //
-    // These exercise the name-resolution layer in isolation — the layer
-    // that was missing in `parse_cff_gid_mapping` and is the substantive
-    // fix here. The CFF binary parser is reused unchanged, so its tests
-    // remain authoritative for the parsing path.
-    // ==========================================
-
-    use crate::fonts::font_dict::Encoding;
-
-    /// Pin a real-world sparse-CFF subset pattern: charset enumerates
-    /// space, A, B, C, O, V, N (SIDs 1, 34, 35, 36, 48, 55, 47) on GIDs
-    /// 1..=7. PDF /Encoding is WinAnsiEncoding. The resolver must produce
-    /// GIDs for every charset entry — not just for byte 0x41 ("A") as the
-    /// sparse CFF Encoding table would have implied.
-    #[test]
-    fn resolve_via_pdf_encoding_recovers_all_charset_glyphs() {
-        // GID order: 0 = .notdef (implicit), 1 = space, 2 = A, 3 = B,
-        // 4 = C, 5 = O, 6 = V, 7 = N.
-        let charset = [0u16, 1, 34, 35, 36, 48, 55, 47];
-        let string_index: Vec<&[u8]> = Vec::new();
-        let pdf_enc = Encoding::Standard("WinAnsiEncoding".to_string());
-        let differences: HashMap<u8, String> = HashMap::new();
-
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-
-        assert_eq!(map.get(&0x20), Some(&1), "0x20 (space) → GID 1");
-        assert_eq!(map.get(&0x41), Some(&2), "0x41 (A) → GID 2");
-        assert_eq!(map.get(&0x42), Some(&3), "0x42 (B) → GID 3");
-        assert_eq!(map.get(&0x43), Some(&4), "0x43 (C) → GID 4");
-        assert_eq!(map.get(&0x4f), Some(&5), "0x4f (O) → GID 5");
-        assert_eq!(map.get(&0x56), Some(&6), "0x56 (V) → GID 6");
-        assert_eq!(map.get(&0x4e), Some(&7), "0x4e (N) → GID 7");
-
-        // Bytes whose glyph name is not in the Charset stay out.
-        assert!(!map.contains_key(&0x7e), "0x7e (asciitilde) not in charset");
-    }
-
-    /// /Differences entries override the base predefined encoding.
-    #[test]
-    fn resolve_via_pdf_encoding_honors_differences_array() {
-        // Charset includes "bullet" (SID 116) at GID 1.
-        let charset = [0u16, 116];
-        let string_index: Vec<&[u8]> = Vec::new();
-        let pdf_enc = Encoding::Standard("WinAnsiEncoding".to_string());
-        let mut differences = HashMap::new();
-        // Override byte 0x95 to glyph name "bullet" — WinAnsi's native
-        // 0x95 is also "bullet", but we want to pin that the /Differences
-        // path is exercised (and would beat a divergent base encoding).
-        differences.insert(0x95u8, "bullet".to_string());
-
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-        assert_eq!(map.get(&0x95), Some(&1));
-    }
-
-    /// Identity encoding short-circuits via the outer function; the
-    /// helper itself is a no-op for Identity.
-    #[test]
-    fn resolve_via_pdf_encoding_skips_identity() {
-        let charset = [0u16, 34];
-        let string_index: Vec<&[u8]> = Vec::new();
-        let pdf_enc = Encoding::Identity;
-        let differences: HashMap<u8, String> = HashMap::new();
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-        assert!(map.is_empty(), "Identity → no base byte→name resolution");
-    }
-
-    /// Custom-string SIDs (>=391) resolved through the String INDEX
-    /// land in the name→GID map.
-    #[test]
-    fn resolve_via_pdf_encoding_resolves_custom_string_sids() {
-        // GID 1 is a glyph named "customGlyph" via custom SID 391.
-        let charset = [0u16, 391];
-        let custom: &[u8] = b"customGlyph";
-        let string_index: Vec<&[u8]> = vec![custom];
-        let pdf_enc = Encoding::Standard("WinAnsiEncoding".to_string());
-        let mut differences = HashMap::new();
-        differences.insert(0x21u8, "customGlyph".to_string());
-
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-        assert_eq!(map.get(&0x21), Some(&1));
-    }
-
-    // ==========================================
-    // Base-encoding selection (§9.6.6.1 / Annex D)
-    //
-    // /BaseEncoding picks which byte→glyph-name table resolves high bytes
-    // 0x80-0xFF. The three predefined bases diverge:
-    //   - WinAnsi 0x80   = "euro"      (Windows-1252)
-    //   - MacRoman 0x80  = "Adieresis" (Annex D Table D.2)
-    //   - Standard 0xA4  = "fraction"  (Annex D Table D.1; WinAnsi = "currency")
-    // Resolving the wrong table for a non-WinAnsi base would mis-route bytes.
-    // ==========================================
-
-    /// MacRomanEncoding: byte 0x80 must resolve via "Adieresis", not "euro".
-    #[test]
-    fn resolve_via_pdf_encoding_uses_mac_roman_table_for_mac_base() {
-        // GID 1 = Adieresis (SID 173, predefined)
-        // GID 2 = euro (custom SID 391 → string_index[0])
-        let charset: Vec<u16> = vec![0, 173, 391];
-        let string_index: Vec<&[u8]> = vec![b"euro"];
-        let differences: HashMap<u8, String> = HashMap::new();
-        let pdf_enc = Encoding::Standard("MacRomanEncoding".to_string());
-
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-        assert_eq!(map.get(&0x80), Some(&1), "MacRoman 0x80 → Adieresis (GID 1)");
-    }
-
-    /// StandardEncoding: byte 0xA4 must resolve via "fraction", not "currency".
-    #[test]
-    fn resolve_via_pdf_encoding_uses_standard_encoding_table_for_standard_base() {
-        // GID 1 = fraction (SID 99), GID 2 = currency (SID 103).
-        let charset: Vec<u16> = vec![0, 99, 103];
-        let string_index: Vec<&[u8]> = vec![];
-        let differences: HashMap<u8, String> = HashMap::new();
-        let pdf_enc = Encoding::Standard("StandardEncoding".to_string());
-
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-        assert_eq!(map.get(&0xA4), Some(&1), "StandardEncoding 0xA4 → fraction (GID 1)");
-    }
-
-    /// WinAnsiEncoding regression guard: byte 0x80 still resolves to "euro".
-    #[test]
-    fn resolve_via_pdf_encoding_uses_winansi_table_for_winansi_base() {
-        // Same fixture as the MacRoman test — only the declared base differs.
-        let charset: Vec<u16> = vec![0, 173, 391];
-        let string_index: Vec<&[u8]> = vec![b"euro"];
-        let differences: HashMap<u8, String> = HashMap::new();
-        let pdf_enc = Encoding::Standard("WinAnsiEncoding".to_string());
-
-        let map = resolve_bytes_via_pdf_encoding(&charset, &string_index, &pdf_enc, &differences);
-        assert_eq!(map.get(&0x80), Some(&2), "WinAnsi 0x80 → euro (GID 2)");
-    }
-
-    // ==========================================
-    // Charset capacity: full nGlyphs, not capped at 256
-    // ==========================================
-
-    /// `parse_charset` already handles arbitrary nGlyphs; the cap lives in the
-    /// caller (`parse_cff_gid_mapping_with_pdf_encoding`). This pins the
-    /// parser's tolerance for >256 entries so a regression there would
-    /// surface independently of the caller refactor.
-    #[test]
-    fn parse_charset_format0_handles_more_than_256_entries() {
-        // Format 0: 1-byte format + 2-byte SID per non-.notdef GID.
-        let mut data = vec![0x00u8];
-        for gid in 1u16..=299u16 {
-            data.extend_from_slice(&gid.to_be_bytes());
-        }
-        let sids = parse_charset(&data, 0, 300).expect("parse_charset returned None");
-        assert_eq!(sids.len(), 300, "300 entries (GID 0 + 299 enumerated)");
-        assert_eq!(sids[0], 0, "GID 0 is .notdef (SID 0)");
-        assert_eq!(sids[1], 1, "GID 1 → SID 1");
-        assert_eq!(sids[256], 256, "GID 256 → SID 256 (past the old 256 cap)");
-        assert_eq!(sids[299], 299, "GID 299 → SID 299 (last entry)");
-    }
-
-    /// CFF Top DICT must surface the CharStrings INDEX offset (op 17) so
-    /// callers can read the real nGlyphs from the INDEX header instead of
-    /// guessing 256.
-    #[test]
-    fn parse_top_dict_surfaces_charstrings_offset() {
-        // Minimal top DICT: one operand + op 17 (CharStrings).
-        // Operand 1234 encoded as a 3-byte int per CFF DICT encoding:
-        //   b0 = 29 (4-byte int marker is 29? Actually 28 = 2-byte, 29 = 4-byte)
-        // Use the 2-byte form: b0=28, then 2 BE bytes.
-        let mut dict = vec![28u8];
-        dict.extend_from_slice(&1234i16.to_be_bytes());
-        dict.push(17u8); // op 17 = CharStrings
-
-        let (charstrings_offset, _enc, _charset) = parse_top_dict_with_charstrings(&dict);
-        assert_eq!(charstrings_offset, 1234, "Top DICT op 17 → CharStrings offset");
-    }
-
-    /// Read the count field of a CFF INDEX header. nGlyphs is the count of
-    /// the CharStrings INDEX.
-    #[test]
-    fn read_index_count_returns_header_count() {
-        // INDEX header: 2-byte count, 1-byte offSize, then offsets+data.
-        // For this helper we only need the first 2 bytes.
-        let data = [0x01u8, 0x2C]; // count = 300 (0x012C)
-        assert_eq!(read_index_count(&data, 0), Some(300));
-    }
-
-    /// A bare CFF whose Top DICT declares `/FontMatrix [1/2048 0 0 1/2048 0 0]`.
-    ///
-    /// Built here rather than embedded as a fixture. Layout: header
-    /// `01 00 04 01`, Name INDEX ("Test"), Top DICT INDEX carrying six real
-    /// operands then operator `12 7`, then an integer and operator `17`
-    /// (CharStrings), empty String and GlobalSubr INDEXes, and a CharStrings
-    /// INDEX with two trivial glyphs.
-    ///
-    /// `1E 0A 00 04 88 28 12 FF` is the real-number encoding of 0.00048828125
-    /// — nibbles `. 0 0 0 4 8 8 2 8 1 2` terminated by `F`.
-    const CFF_2048: &[u8] = &[
-        0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x54, 0x65, 0x73, 0x74, 0x00, 0x01,
-        0x01, 0x01, 0x21, 0x1E, 0x0A, 0x00, 0x04, 0x88, 0x28, 0x12, 0xFF, 0x1E, 0x0A, 0xFF, 0x1E,
-        0x0A, 0xFF, 0x1E, 0x0A, 0x00, 0x04, 0x88, 0x28, 0x12, 0xFF, 0x1E, 0x0A, 0xFF, 0x1E, 0x0A,
-        0xFF, 0x0C, 0x07, 0xC1, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x01, 0x06, 0x0B,
-        0x1C, 0x04, 0x00, 0x8B, 0x0E, 0x1C, 0x04, 0x00, 0x8B, 0x0E,
-    ];
-
-    /// The same font with the `/FontMatrix` operator removed, so the CFF
-    /// default of 1/1000 applies and nothing should be folded in.
-    fn cff_without_font_matrix() -> Vec<u8> {
-        let mut v = CFF_2048.to_vec();
-        // Strip the six real operands and the `0C 07` operator from the Top
-        // DICT, leaving only the CharStrings offset — then fix the INDEX
-        // offset byte that follows the count/offSize header.
-        let start = 18; // first byte of the Top DICT data
-        let end = 48; // one past the `0C 07`
-        v.drain(start..end);
-        v[17] = 0x21 - (end - start) as u8;
-        v
-    }
-
-    /// A subsetter targeting a 2048-unit em declares it, and the glyph-space
-    /// scale must come from the font rather than from the 1000-unit
-    /// assumption in ISO 32000-1 §9.2.2 ("For **most** types of fonts").
-    #[test]
-    fn test_font_matrix_of_one_over_2048_is_read() {
-        let sx = parse_cff_font_matrix_scale(CFF_2048)
-            .expect("the Top DICT declares a FontMatrix, so a scale must come back");
-        assert!(
-            (1.0 / sx - 2048.0).abs() < 1.0,
-            "expected a 2048-unit em, got 1/{sx} = {}",
-            1.0 / sx
-        );
-    }
-
-    /// No `/FontMatrix` means the CFF default, and the caller must keep its own
-    /// 1000-unit assumption rather than being handed a value to fold in.
-    #[test]
-    fn test_absent_font_matrix_yields_nothing_to_fold_in() {
-        assert_eq!(
-            parse_cff_font_matrix_scale(&cff_without_font_matrix()),
-            None,
-            "a CFF with no FontMatrix must not override the default em size"
-        );
-    }
-
-    /// The real-number decoder handles the forms Adobe TN #5176 §4 defines:
-    /// a decimal point, a leading minus, and an exponent.
-    #[test]
-    fn dict_reals_decode() {
-        // 0.001 -> nibbles . 0 0 1, terminated
-        assert_eq!(parse_dict_real(&[0x1E, 0x0A, 0x00, 0x1F], 0), Some((0.001, 4)));
-        // -2.5 -> minus, 2, point, 5
-        let (v, _) = parse_dict_real(&[0x1E, 0xE2, 0xA5, 0xFF], 0).expect("negative real");
-        assert!((v + 2.5).abs() < 1e-9, "expected -2.5, got {v}");
-    }
-
-    /// A minimal **CID-keyed** CFF: the Top DICT carries ROS (operator `12 30`)
-    /// and a format-0 charset mapping GID 1 to **CID 100**.
-    ///
-    /// Built here rather than embedded as a fixture. Layout: header, Name INDEX
-    /// ("CIDT"), Top DICT INDEX with ROS / CIDCount / charset / CharStrings,
-    /// empty String and GlobalSubr INDEXes, the charset, then a CharStrings
-    /// INDEX of two glyphs.
-    const CFF_CID_KEYED: &[u8] = &[
-        0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x43, 0x49, 0x44, 0x54, 0x00, 0x01,
-        0x01, 0x01, 0x13, 0x1C, 0x01, 0x87, 0x1C, 0x01, 0x88, 0x8B, 0x0C, 0x1E, 0x1C, 0x03, 0xE8,
-        0x0C, 0x22, 0xB3, 0x0F, 0xB6, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x02,
-        0x01, 0x01, 0x05, 0x09, 0x1C, 0x03, 0xE8, 0x0E, 0x1C, 0x03, 0xE8, 0x0E,
-    ];
-
-    /// §9.7.4.2 (`docs/spec/pdf.md`:18641-18644): when the Top DICT uses
-    /// CIDFont operators the CID must be resolved through the charset, and the
-    /// NOTE at :18646 warns the CID and GID "may differ". Here CID 100 is
-    /// glyph 1, so treating the CID as a GID would ask for glyph 100 of a
-    /// two-glyph font and paint nothing.
-    #[test]
-    fn test_cid_keyed_charset_maps_cid_to_gid() {
-        let map = parse_cff_cid_to_gid(CFF_CID_KEYED)
-            .expect("the Top DICT carries ROS, so this font is CID-keyed");
-        assert_eq!(map.get(&100), Some(&1), "CID 100 is GID 1 in this charset; got {map:?}");
-    }
-
-    /// A CFF with no ROS is not CID-keyed, and the same clause (:18649-18650)
-    /// then says "the CIDs shall be used directly as GID values" — so the
-    /// caller must get nothing to override that with.
-    #[test]
-    fn test_font_without_ros_yields_no_mapping() {
-        // CFF_2048 is the FontMatrix fixture above: a plain, non-CID-keyed font.
-        assert_eq!(
-            parse_cff_cid_to_gid(CFF_2048),
-            None,
-            "a font whose Top DICT has no ROS operator must not produce a CID map"
-        );
-    }
-}
+#[path = "_tests/cff_encoding__tests.rs"]
+mod tests;

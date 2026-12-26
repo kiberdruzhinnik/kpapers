@@ -6,11 +6,19 @@
 //! PDF's LZW implementation:
 //! - Uses MSB-first bit ordering
 //! - Starts with 9-bit codes
-//! - Increases code size when table fills up
-//! - Uses EarlyChange=1 (change code size one code earlier than GIF/TIFF)
+//! - Increases code size when table fills up: one code early by default
+//!   (`/EarlyChange 1`, as TIFF does), or as late as possible with
+//!   `/EarlyChange 0` (as GIF does)
 //! - Clear code is 256, EOD code is 257
 //! - First available code is 258
 
+// Values read from the file enter here: a cast that truncates, wraps or drops
+// a sign turns an out-of-range value into a plausible wrong one.
+#![deny(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 use crate::decoders::StreamDecoder;
 use crate::error::{Error, Result};
 
@@ -21,14 +29,7 @@ pub struct LzwDecoder;
 
 impl StreamDecoder for LzwDecoder {
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>> {
-        // Try weezl first with PDF-compatible settings
-        match decode_lzw_weezl(input) {
-            Ok(data) => Ok(data),
-            Err(_) => {
-                // Fall back to custom implementation for edge cases
-                decode_lzw_custom(input)
-            },
-        }
+        decode_lzw(input, true)
     }
 
     fn name(&self) -> &str {
@@ -36,51 +37,166 @@ impl StreamDecoder for LzwDecoder {
     }
 }
 
-/// Decode using weezl crate (well-tested LZW implementation).
-fn decode_lzw_weezl(input: &[u8]) -> Result<Vec<u8>> {
-    use weezl::{decode::Decoder as WeezlDecoder, BitOrder};
-
-    // PDF uses MSB bit order, 8-bit minimum code size
-    let mut decoder = WeezlDecoder::new(BitOrder::Msb, 8);
-
-    match decoder.decode(input) {
-        Ok(output) => Ok(output),
-        Err(e) => {
-            log::warn!("Weezl LZW decode failed: {:?}, falling back to custom", e);
-            Err(Error::Decode(format!("LZWDecode error: {:?}", e)))
+/// Decode an LZW stream whose code length grows one code early when
+/// `early_change` is set (ISO 32000-1:2008 Table 8, `/EarlyChange`, default
+/// 1) and as late as possible otherwise.
+///
+/// The declared switch is tried first. Only when it fails is the other
+/// switch tried, for a producer that declared the wrong one, and a structured
+/// warning says so. A stream that ends without its end-of-data code decodes
+/// to what it holds. A stream with an invalid code under both switches keeps
+/// what was decoded before that code, reported as content lost; with
+/// nothing before it, the stream is an error.
+pub(crate) fn decode_lzw(input: &[u8], early_change: bool) -> Result<Vec<u8>> {
+    // Both decoders stop at the decompression limit while they decode, as
+    // FlateDecode does: LZW can repeat a 4,096-byte string per 12-bit
+    // code. Reaching the limit is an answer, not a decode failure, so it
+    // does not fall back to another decoder.
+    let limit = super::flate::decompression_limit();
+    let (msg, prefix) = match decode_with_switch(input, limit, early_change) {
+        Ok(data) => return Ok(data),
+        Err(LzwFailure::LimitReached) => {
+            return Err(super::flate::limit_reached("LZWDecode", limit))
+        },
+        Err(LzwFailure::Decode { message, decoded }) => (message, decoded),
+    };
+    match decode_with_switch(input, limit, !early_change) {
+        Ok(data) => {
+            report(
+                crate::extractors::warnings::WarningCategory::SpecViolation,
+                format!(
+                    "LZWDecode stream read through a recovery: it does not decode with \
+                     /EarlyChange {} ({msg}); read with /EarlyChange {}, {} bytes",
+                    u8::from(early_change),
+                    u8::from(!early_change),
+                    data.len()
+                ),
+            );
+            Ok(data)
+        },
+        Err(LzwFailure::LimitReached) => Err(super::flate::limit_reached("LZWDecode", limit)),
+        Err(LzwFailure::Decode { decoded, .. }) => {
+            // Both switches read the same codes until the table first grows
+            // and part there. The wrong switch misreads the codes after that
+            // and meets an invalid one within a few; the switch the stream
+            // was written with reads on to the damage. So the longer prefix
+            // is the one written, and the declared one on a tie.
+            let prefix = if decoded.len() > prefix.len() {
+                decoded
+            } else {
+                prefix
+            };
+            if prefix.is_empty() {
+                return Err(Error::Decode(msg));
+            }
+            report(
+                crate::extractors::warnings::WarningCategory::ContentSkipped,
+                format!(
+                    "LZWDecode stream recovered only in part, the rest is lost: {} bytes \
+                     decoded before an invalid code ({msg})",
+                    prefix.len()
+                ),
+            );
+            Ok(prefix)
         },
     }
 }
 
-/// Custom LZW decoder for PDF (handles edge cases).
+/// Log `message` and record it as a structured warning citing §7.4.4.
+fn report(category: crate::extractors::warnings::WarningCategory, message: String) {
+    log::warn!("{message}");
+    crate::extractors::warnings::push_global_warning(crate::extractors::warnings::Warning {
+        category,
+        page: None,
+        message,
+        spec_section: Some("7.4.4"),
+    });
+}
+
+/// Decode with one code-size switch.
+fn decode_with_switch(
+    input: &[u8],
+    limit: u64,
+    early_change: bool,
+) -> std::result::Result<Vec<u8>, LzwFailure> {
+    crate::work::add(crate::work::Work::LzwPasses, 1);
+    decode_lzw_custom(input, limit, early_change)
+}
+
+/// Why a decode did not produce the stream.
+enum LzwFailure {
+    /// The output reached the decompression limit.
+    LimitReached,
+    /// A code did not decode: why, and what the codes before it decoded to.
+    Decode {
+        /// Why.
+        message: String,
+        /// The output up to the invalid code.
+        decoded: Vec<u8>,
+    },
+}
+
+/// Decode an LZW stream (§7.4.4.2).
 ///
-/// This implementation follows the PDF spec exactly, including EarlyChange behavior.
-fn decode_lzw_custom(input: &[u8]) -> Result<Vec<u8>> {
+/// The table holds each string as its prefix code and last byte, with its
+/// length, so a code is written by walking its prefixes back to front into
+/// the output, without a copy of the string per entry.
+fn decode_lzw_custom(
+    input: &[u8],
+    limit: u64,
+    early_change: bool,
+) -> std::result::Result<Vec<u8>, LzwFailure> {
     const CLEAR_CODE: u16 = 256;
     const EOD_CODE: u16 = 257;
     const FIRST_CODE: u16 = 258;
+    const TABLE_SIZE: u16 = 4096;
     const MAX_CODE_BITS: u8 = 12;
 
+    let mut prefix = [0u16; TABLE_SIZE as usize];
+    let mut suffix = [0u8; TABLE_SIZE as usize];
+    let mut length = [0u16; TABLE_SIZE as usize];
+    for byte in 0..=255u8 {
+        suffix[usize::from(byte)] = byte;
+        length[usize::from(byte)] = 1;
+    }
+
     let mut output = Vec::new();
-    let mut table = init_lzw_table();
     let mut code_bits = 9;
     let mut next_code = FIRST_CODE;
     let mut bit_reader = BitReader::new(input);
     let mut prev_code: Option<u16> = None;
 
+    // Append the string for `code` (a code below `next_code`, not CLEAR or
+    // EOD) to the output and return its first byte.
+    let emit = |output: &mut Vec<u8>, code: u16, prefix: &[u16], suffix: &[u8], length: &[u16]| {
+        let len = usize::from(length[usize::from(code)]);
+        let start = output.len();
+        output.resize(start + len, 0);
+        let mut c = code;
+        for i in (0..len).rev() {
+            output[start + i] = suffix[usize::from(c)];
+            c = prefix[usize::from(c)];
+        }
+        output[start]
+    };
+
     loop {
-        // EarlyChange=1: Check if we need to increase code size BEFORE reading
-        // PDF's EarlyChange=1 means: increase code size when next_code == 2^code_bits - 1
-        // This is "one code early" compared to standard LZW (which waits until 2^code_bits)
-        if code_bits < MAX_CODE_BITS && next_code > 0 {
-            let increase_at = (1 << code_bits) - 1; // 2^code_bits - 1 (511, 1023, 2047)
+        // Increase the code size BEFORE reading. With EarlyChange 1 it grows
+        // when next_code == 2^code_bits - 1 (511, 1023, 2047), one code
+        // earlier than with EarlyChange 0, which waits until 2^code_bits.
+        if code_bits < MAX_CODE_BITS {
+            let increase_at = (1 << code_bits) - u16::from(early_change);
             if next_code == increase_at {
                 code_bits += 1;
             }
         }
 
         let code = match bit_reader.read_bits(code_bits) {
-            Some(c) => c as u16,
+            // A code of at most 12 bits.
+            Some(c) => match u16::try_from(c) {
+                Ok(code) => code,
+                Err(_) => break,
+            },
             None => break, // End of data
         };
 
@@ -89,51 +205,40 @@ fn decode_lzw_custom(input: &[u8]) -> Result<Vec<u8>> {
         }
 
         if code == CLEAR_CODE {
-            // Reset table
-            table = init_lzw_table();
             code_bits = 9;
             next_code = FIRST_CODE;
             prev_code = None;
             continue;
         }
 
-        // Get the string for this code
-        let string = if code < next_code {
-            // Code is in table
-            table
-                .get(&code)
-                .ok_or_else(|| {
-                    Error::Decode(format!(
-                        "Invalid LZW code: {} (table size: {})",
-                        code,
-                        table.len()
-                    ))
-                })?
-                .clone()
-        } else if code == next_code && prev_code.is_some() {
-            // Special case: code == next_code
-            // String is prev_string + prev_string[0]
-            let prev_string = table.get(&prev_code.unwrap()).unwrap();
-            let mut s = prev_string.clone();
-            s.push(prev_string[0]);
-            s
+        let first_byte = if code < next_code {
+            emit(&mut output, code, &prefix, &suffix, &length)
+        } else if let (true, Some(prev)) = (code == next_code, prev_code) {
+            // The code being defined: the previous string and its own first
+            // byte.
+            let first = emit(&mut output, prev, &prefix, &suffix, &length);
+            output.push(first);
+            first
         } else {
-            return Err(Error::Decode(format!(
-                "Invalid LZW code: {} (next_code={}, code_bits={})",
-                code, next_code, code_bits
-            )));
+            return Err(LzwFailure::Decode {
+                message: format!(
+                    "Invalid LZW code: {} (next_code={}, code_bits={})",
+                    code, next_code, code_bits
+                ),
+                decoded: output,
+            });
         };
-
-        // Output the string
-        output.extend_from_slice(&string);
+        if output.len() as u64 > limit {
+            return Err(LzwFailure::LimitReached);
+        }
 
         // Add new entry to table
         if let Some(prev) = prev_code {
-            if next_code < 4096 {
-                let prev_string = table.get(&prev).unwrap();
-                let mut new_string = prev_string.clone();
-                new_string.push(string[0]);
-                table.insert(next_code, new_string);
+            if next_code < TABLE_SIZE {
+                let at = usize::from(next_code);
+                prefix[at] = prev;
+                suffix[at] = first_byte;
+                length[at] = length[usize::from(prev)] + 1;
                 next_code += 1;
             }
         }
@@ -142,15 +247,6 @@ fn decode_lzw_custom(input: &[u8]) -> Result<Vec<u8>> {
     }
 
     Ok(output)
-}
-
-/// Initialize the LZW string table with single-byte strings.
-fn init_lzw_table() -> std::collections::HashMap<u16, Vec<u8>> {
-    let mut table = std::collections::HashMap::new();
-    for i in 0..=255u16 {
-        table.insert(i, vec![i as u8]);
-    }
-    table
 }
 
 /// Bit reader for MSB-first bit ordering.
@@ -211,62 +307,5 @@ impl<'a> BitReader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use weezl::{encode::Encoder as LzwEncoder, BitOrder};
-
-    #[test]
-    fn test_lzw_decode_simple() {
-        let decoder = LzwDecoder;
-
-        // Compress some data
-        let original = b"ABCABCABCABC";
-        let mut encoder = LzwEncoder::new(BitOrder::Msb, 8);
-        let compressed = encoder.encode(original).unwrap();
-
-        // Decompress
-        let decoded = decoder.decode(&compressed).unwrap();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
-    fn test_lzw_decode_empty() {
-        let decoder = LzwDecoder;
-
-        let original = b"";
-        let mut encoder = LzwEncoder::new(BitOrder::Msb, 8);
-        let compressed = encoder.encode(original).unwrap();
-
-        let decoded = decoder.decode(&compressed).unwrap();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
-    fn test_lzw_decode_repeated_pattern() {
-        let decoder = LzwDecoder;
-
-        // LZW is efficient with repeated patterns
-        let original = b"The quick brown fox jumps over the lazy dog. ".repeat(10);
-        let mut encoder = LzwEncoder::new(BitOrder::Msb, 8);
-        let compressed = encoder.encode(&original).unwrap();
-
-        let decoded = decoder.decode(&compressed).unwrap();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
-    fn test_lzw_decode_invalid_data() {
-        let decoder = LzwDecoder;
-
-        // Invalid LZW data
-        let invalid = b"This is not LZW compressed data";
-        let result = decoder.decode(invalid);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_lzw_decoder_name() {
-        let decoder = LzwDecoder;
-        assert_eq!(decoder.name(), "LZWDecode");
-    }
-}
+#[path = "_tests/lzw__tests.rs"]
+mod tests;

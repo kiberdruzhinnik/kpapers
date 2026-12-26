@@ -84,7 +84,8 @@ impl PdfXLevel {
         matches!(self, Self::X5g | Self::X5pg)
     }
 
-    /// Get the GTS_PDFXVersion value for the Info dictionary.
+    /// The name of the level. It is the Info dictionary's GTS_PDFXVersion too,
+    /// but for PDF/X-1a:2001, whose version is `PDF/X-1:2001`.
     pub fn gts_pdfx_version(&self) -> &'static str {
         match self {
             Self::X1a2001 => "PDF/X-1a:2001",
@@ -97,6 +98,23 @@ impl PdfXLevel {
             Self::X5n => "PDF/X-5n",
             Self::X5pg => "PDF/X-5pg",
             Self::X6 => "PDF/X-6",
+        }
+    }
+
+    /// Whether the XMP metadata identifies a file of this level, as from
+    /// PDF/X-4 on; the Info dictionary does before.
+    pub(crate) fn is_identified_in_xmp(&self) -> bool {
+        self.info_identification().is_none()
+    }
+
+    /// The Info dictionary's `/GTS_PDFXVersion` of a file of this level, and
+    /// its `/GTS_PDFXConformance` where the level has one: PDF/X-1a:2001
+    /// alone, a conformance level of PDF/X-1:2001. `None` from PDF/X-4 on.
+    pub(crate) fn info_identification(&self) -> Option<(&'static str, Option<&'static str>)> {
+        match self {
+            Self::X1a2001 => Some(("PDF/X-1:2001", Some("PDF/X-1a:2001"))),
+            Self::X1a2003 | Self::X32002 | Self::X32003 => Some((self.gts_pdfx_version(), None)),
+            Self::X4 | Self::X4p | Self::X5g | Self::X5n | Self::X5pg | Self::X6 => None,
         }
     }
 
@@ -179,9 +197,9 @@ pub enum XErrorCode {
     XmpMetadataMissing,
     /// XMP metadata invalid or incomplete
     XmpMetadataInvalid,
-    /// GTS_PDFXVersion key missing
+    /// GTS_PDFXVersion key missing, or not the one of the level
     GtsPdfxVersionMissing,
-    /// GTS_PDFXConformance key missing (for X-1a, X-3)
+    /// GTS_PDFXConformance key missing or wrong (PDF/X-1a:2001 alone has it)
     GtsPdfxConformanceMissing,
 
     // Box errors
@@ -235,6 +253,9 @@ pub enum XErrorCode {
     OpiNotAllowed,
     /// Preseparated pages not allowed
     PreseparatedNotAllowed,
+    /// A page, resource or font a check could not read, so the check did not
+    /// cover it — a failure, never a pass.
+    UnreadableContent,
 }
 
 impl fmt::Display for XErrorCode {
@@ -292,6 +313,7 @@ impl fmt::Display for XErrorCode {
             Self::AlternateImageNotAllowed => "XOTHER-003",
             Self::OpiNotAllowed => "XOTHER-004",
             Self::PreseparatedNotAllowed => "XOTHER-005",
+            Self::UnreadableContent => "XREAD-001",
         };
         write!(f, "{}", code)
     }
@@ -388,8 +410,13 @@ impl fmt::Display for XComplianceError {
 /// PDF/X validation result.
 #[derive(Debug, Clone)]
 pub struct XValidationResult {
-    /// Whether the document is compliant
+    /// Whether the document is compliant: true only when `status` is
+    /// `Compliant` (no rule failed and none went unchecked).
     pub is_compliant: bool,
+    /// Compliant, non-compliant, or incomplete (see `unchecked_rules`).
+    pub status: crate::compliance::ComplianceStatus,
+    /// The rules of the level this validator does not check yet, by name.
+    pub unchecked_rules: Vec<String>,
     /// The level validated against
     pub level: PdfXLevel,
     /// Detected PDF/X level from metadata (if any)
@@ -407,6 +434,8 @@ impl XValidationResult {
     pub fn new(level: PdfXLevel) -> Self {
         Self {
             is_compliant: true,
+            status: crate::compliance::ComplianceStatus::Compliant,
+            unchecked_rules: Vec::new(),
             level,
             detected_level: None,
             errors: Vec::new(),
@@ -470,88 +499,5 @@ pub struct XValidationStats {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pdf_x_level_properties() {
-        // X-1a doesn't allow transparency or RGB
-        assert!(!PdfXLevel::X1a2001.allows_transparency());
-        assert!(!PdfXLevel::X1a2001.allows_rgb());
-        assert!(!PdfXLevel::X1a2003.allows_layers());
-
-        // X-3 allows RGB but not transparency
-        assert!(!PdfXLevel::X32003.allows_transparency());
-        assert!(PdfXLevel::X32003.allows_rgb());
-
-        // X-4 allows everything
-        assert!(PdfXLevel::X4.allows_transparency());
-        assert!(PdfXLevel::X4.allows_rgb());
-        assert!(PdfXLevel::X4.allows_layers());
-
-        // X-4p allows external ICC
-        assert!(PdfXLevel::X4p.allows_external_icc());
-        assert!(!PdfXLevel::X4.allows_external_icc());
-
-        // X-5g allows external graphics
-        assert!(PdfXLevel::X5g.allows_external_graphics());
-        assert!(!PdfXLevel::X4.allows_external_graphics());
-    }
-
-    #[test]
-    fn test_pdf_x_level_versions() {
-        assert_eq!(PdfXLevel::X1a2001.required_pdf_version(), "1.3");
-        assert_eq!(PdfXLevel::X1a2003.required_pdf_version(), "1.4");
-        assert_eq!(PdfXLevel::X4.required_pdf_version(), "1.6");
-        assert_eq!(PdfXLevel::X6.required_pdf_version(), "2.0");
-    }
-
-    #[test]
-    fn test_pdf_x_level_display() {
-        assert_eq!(format!("{}", PdfXLevel::X1a2001), "PDF/X-1a:2001");
-        assert_eq!(format!("{}", PdfXLevel::X4), "PDF/X-4");
-        assert_eq!(format!("{}", PdfXLevel::X5pg), "PDF/X-5pg");
-    }
-
-    #[test]
-    fn test_pdf_x_level_from_gts() {
-        assert_eq!(PdfXLevel::from_gts_version("PDF/X-1a:2001"), Some(PdfXLevel::X1a2001));
-        assert_eq!(PdfXLevel::from_gts_version("PDF/X-4"), Some(PdfXLevel::X4));
-        assert_eq!(PdfXLevel::from_gts_version("invalid"), None);
-    }
-
-    #[test]
-    fn test_pdf_x_level_iso_standard() {
-        assert_eq!(PdfXLevel::X1a2001.iso_standard(), "ISO 15930-1:2001");
-        assert_eq!(PdfXLevel::X4.iso_standard(), "ISO 15930-7:2010");
-        assert_eq!(PdfXLevel::X6.iso_standard(), "ISO 15930-9:2020");
-    }
-
-    #[test]
-    fn test_compliance_error() {
-        let error = XComplianceError::new(XErrorCode::RgbColorNotAllowed, "RGB color space found")
-            .with_page(0)
-            .with_clause("6.2.3");
-
-        assert!(error.is_error());
-        assert_eq!(error.page, Some(0));
-        assert_eq!(error.clause, Some("6.2.3".to_string()));
-
-        let display = format!("{}", error);
-        assert!(display.contains("[XCOLOR-001]"));
-        assert!(display.contains("page 1"));
-    }
-
-    #[test]
-    fn test_validation_result() {
-        let mut result = XValidationResult::new(PdfXLevel::X1a2003);
-        assert!(result.is_compliant);
-        assert!(!result.has_errors());
-
-        result.add_error(XComplianceError::new(XErrorCode::FontNotEmbedded, "Font not embedded"));
-
-        assert!(!result.is_compliant);
-        assert!(result.has_errors());
-        assert_eq!(result.errors.len(), 1);
-    }
-}
+#[path = "_tests/types__tests.rs"]
+mod tests;

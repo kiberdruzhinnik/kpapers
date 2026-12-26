@@ -480,111 +480,118 @@ pub fn is_complex_script_mark(code: u32) -> bool {
         || is_khmer_coeng(code)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Script detection tests
-    #[test]
-    fn test_detect_devanagari_range() {
-        assert_eq!(detect_complex_script(0x0915), Some(ComplexScript::Devanagari)); // क (KA)
-        assert_eq!(detect_complex_script(0x0928), Some(ComplexScript::Devanagari)); // न (NA)
-        assert_eq!(detect_complex_script(0x0971), Some(ComplexScript::Devanagari));
-    }
-
-    #[test]
-    fn test_detect_thai_range() {
-        assert_eq!(detect_complex_script(0x0E01), Some(ComplexScript::Thai)); // ก
-        assert_eq!(detect_complex_script(0x0E3F), Some(ComplexScript::Thai));
-    }
-
-    #[test]
-    fn test_detect_khmer_range() {
-        assert_eq!(detect_complex_script(0x1780), Some(ComplexScript::Khmer)); // ក
-        assert_eq!(detect_complex_script(0x17FF), Some(ComplexScript::Khmer));
-    }
-
-    #[test]
-    fn test_detect_tamil_range() {
-        assert_eq!(detect_complex_script(0x0B85), Some(ComplexScript::Tamil)); // அ
-        assert_eq!(detect_complex_script(0x0BBF), Some(ComplexScript::Tamil));
-    }
-
-    #[test]
-    fn test_detect_non_complex_script() {
-        assert_eq!(detect_complex_script(0x0041), None); // Latin 'A'
-        assert_eq!(detect_complex_script(0x0020), None); // Space
-    }
-
-    // Devanagari tests
-    #[test]
-    fn test_devanagari_virama_detection() {
-        assert!(is_devanagari_virama(0x094D)); // ्
-    }
-
-    #[test]
-    fn test_devanagari_matra_detection() {
-        assert!(is_devanagari_matra(0x093F)); // ि
-        assert!(is_devanagari_matra(0x0940)); // ी
-        assert!(is_devanagari_matra(0x0947)); // े
-        assert!(!is_devanagari_matra(0x0915)); // क (consonant)
-    }
-
-    #[test]
-    fn test_devanagari_consonant_detection() {
-        assert!(is_devanagari_consonant(0x0915)); // क (KA)
-        assert!(is_devanagari_consonant(0x0928)); // न (NA)
-        assert!(!is_devanagari_consonant(0x0905)); // अ (vowel)
-    }
-
-    // Thai tests
-    #[test]
-    fn test_thai_tone_mark_detection() {
-        assert!(is_thai_tone_mark(0x0E48)); // ่
-        assert!(is_thai_tone_mark(0x0E49)); // ้
-        assert!(!is_thai_tone_mark(0x0E01)); // ก (consonant)
-    }
-
-    #[test]
-    fn test_thai_vowel_modifier_detection() {
-        assert!(is_thai_vowel_modifier(0x0E31)); // ั
-        assert!(is_thai_vowel_modifier(0x0E34)); // ิ
-        assert!(!is_thai_vowel_modifier(0x0E01)); // ก (consonant)
-    }
-
-    #[test]
-    fn test_thai_digit_detection() {
-        assert!(is_thai_digit(0x0E50)); // ๐
-        assert!(is_thai_digit(0x0031)); // 1 (Western)
-        assert!(!is_thai_digit(0x0E01)); // ก (consonant)
-    }
-
-    // Khmer tests
-    #[test]
-    fn test_khmer_coeng_detection() {
-        assert!(is_khmer_coeng(0x17D2)); // ្
-        assert!(!is_khmer_coeng(0x1780)); // ក (consonant)
-    }
-
-    #[test]
-    fn test_khmer_vowel_detection() {
-        assert!(is_khmer_vowel_inherent(0x17BE)); // ើ
-        assert!(is_khmer_vowel_inherent(0x17C6)); // ំ
-        assert!(!is_khmer_vowel_inherent(0x1780)); // ក (consonant)
-    }
-
-    // Indic scripts tests
-    #[test]
-    fn test_indic_diacritic_detection() {
-        // Bengali
-        assert!(is_indic_diacritic(0x09CD)); // Virama
-                                             // Tamil
-        assert!(is_indic_diacritic(0x0BCD)); // Virama
-                                             // Telugu
-        assert!(is_indic_diacritic(0x0C4D)); // Virama
-                                             // Kannada
-        assert!(is_indic_diacritic(0x0CCD)); // Virama
-                                             // Malayalam
-        assert!(is_indic_diacritic(0x0D4D)); // Virama
-    }
+/// A dependent vowel sign written to the left of the consonant it follows in
+/// logical order (Unicode `Indic_Positional_Category` = Left): Devanagari,
+/// Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Malayalam, Sinhala, Myanmar and
+/// Khmer have them; the left half of a two-part vowel is one too.
+pub fn is_pre_base_vowel_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{093F}' | '\u{094E}' | '\u{09BF}' | '\u{09C7}' | '\u{09C8}' | '\u{0A3F}' | '\u{0ABF}'
+            | '\u{0B47}' | '\u{0BC6}'..='\u{0BC8}' | '\u{0D46}'..='\u{0D48}' | '\u{0DD9}'
+            | '\u{0DDB}' | '\u{1031}' | '\u{1084}' | '\u{17C1}'..='\u{17C3}'
+    )
 }
+
+/// How many times a run's characters break the syllable grammar of the
+/// abugidas: a dependent vowel sign or virama that does not follow a
+/// consonant, its nukta or another sign of its syllable (one opening the run
+/// or following a space), or a vowel sign right after a virama. A reordering
+/// of pre-base signs is kept only when it leaves fewer than the run had, so
+/// a move that makes no syllable well formed leaves the run as drawn.
+pub fn syllable_grammar_breaks(chars: &[char]) -> usize {
+    use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+    use unicode_script::{Script, UnicodeScript};
+    let own_mark =
+        |c: char| is_combining_mark(c) && !matches!(c.script(), Script::Inherited | Script::Common);
+    chars
+        .iter()
+        .enumerate()
+        .filter(|&(k, &c)| {
+            if !own_mark(c) {
+                return false;
+            }
+            match k.checked_sub(1).map(|p| chars[p]) {
+                None => true,
+                Some(prev) if prev.is_whitespace() => true,
+                Some(prev) => {
+                    canonical_combining_class(prev) == 9 && canonical_combining_class(c) != 7
+                },
+            }
+        })
+        .count()
+}
+
+/// The logical order of a run's characters where a producer mapped a
+/// pre-base vowel sign in visual order — the sign's glyph drawn, and mapped,
+/// before the consonant it follows (`েস` for `সে`); `None` when no sign is out
+/// of place. `chars` holds each character with the x where its glyph starts.
+///
+/// The decision is the geometry's, not the sequence's: a sign is moved only
+/// when it precedes a consonant of its own script and its glyph starts left
+/// of that consonant, and not when it starts left of the letter before it,
+/// which it then follows in logical order already (`কেস`: the sign is `ক`'s).
+/// It moves past the consonant cluster: a consonant, its nukta, and each
+/// virama with the consonant after it.
+///
+/// `measured` says the x positions are the glyphs' recorded origins. Without
+/// them positions only follow the advances, rise left to right, and cannot
+/// tell `কেস` in logical order from a sign drawn first; then only a sign that
+/// opens a word is moved — in logical order a dependent vowel sign never
+/// does, since it follows its consonant.
+pub fn logical_order_of_pre_base_signs(
+    chars: &[(char, f32)],
+    measured: bool,
+) -> Option<Vec<usize>> {
+    use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+    use unicode_script::UnicodeScript;
+    let base = |c: char| c.is_alphabetic() && !is_combining_mark(c);
+    // One pass, each character written once: linear in the run's length.
+    let n = chars.len();
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut moved = false;
+    // The last consonant cluster that took a moved sign: a consonant takes
+    // one pre-base sign, so a sign after it belongs to what follows.
+    let mut signed_until: Option<usize> = None;
+    let mut i = 0;
+    while i < n {
+        let (sign, x) = chars[i];
+        let out_of_place = i + 1 < n && is_pre_base_vowel_sign(sign) && {
+            let (next, next_x) = chars[i + 1];
+            let follows_its_base = i > 0 && signed_until != Some(i - 1) && {
+                let (prev, prev_x) = chars[i - 1];
+                base(prev) && prev.script() == sign.script() && (prev_x > x || !measured)
+            };
+            base(next) && next.script() == sign.script() && next_x > x && !follows_its_base
+        };
+        if !out_of_place {
+            order.push(i);
+            i += 1;
+            continue;
+        }
+        // The cluster: the consonant, a nukta, and each virama + consonant.
+        let mut end = i + 1;
+        loop {
+            match chars.get(end + 1).map(|&(c, _)| c) {
+                Some(c) if canonical_combining_class(c) == 7 => end += 1,
+                Some(c)
+                    if canonical_combining_class(c) == 9
+                        && chars.get(end + 2).is_some_and(|&(c, _)| base(c)) =>
+                {
+                    end += 2
+                },
+                _ => break,
+            }
+        }
+        order.extend(i + 1..=end);
+        order.push(i);
+        moved = true;
+        signed_until = Some(end);
+        i = end + 1;
+    }
+    moved.then_some(order)
+}
+
+#[cfg(test)]
+#[path = "_tests/complex_script_detector__tests.rs"]
+mod tests;

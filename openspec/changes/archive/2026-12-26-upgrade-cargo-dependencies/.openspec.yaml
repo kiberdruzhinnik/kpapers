@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-25
+goal: Use upstream pdf_oxide v0.3.81 while preserving PDF extraction behavior,
+  with all Cargo packages current at compilation time.

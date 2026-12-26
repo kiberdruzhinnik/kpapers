@@ -47,16 +47,28 @@ fn span_center(span: &TextSpan) -> Point {
     }
 }
 
-/// Sort indices into `spans` top-to-bottom (Y descending), then left-to-right
-/// (X ascending) — matching `SimpleStrategy`'s convention for a single region.
+/// Sort indices into `spans` top-to-bottom (by the row each run stands on),
+/// then left-to-right (X ascending), as the rest of the pipeline reads a
+/// region. A row is what `snap_baselines_to_rows` makes of the baselines, not
+/// the run's own baseline: words of one line whose baselines differ by a
+/// fraction of a point, or a raised digit, read along the line (§9.4.4).
 fn sort_reading_within_region(indices: &mut [usize], spans: &[TextSpan]) {
-    indices.sort_by(|&a, &b| {
-        let y = crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y);
-        if y != std::cmp::Ordering::Equal {
-            return y;
-        }
-        crate::utils::safe_float_cmp(spans[a].bbox.x, spans[b].bbox.x)
+    let rows = crate::utils::snap_baselines_to_rows(spans, indices);
+    let along = crate::utils::reading_x_in_rows(spans, indices, &rows);
+    let mut keyed: Vec<(f32, f32, usize)> = rows
+        .into_iter()
+        .zip(along)
+        .zip(indices.iter().copied())
+        .map(|((r, x), i)| (r, x, i))
+        .collect();
+    keyed.sort_by(|a, b| {
+        crate::utils::safe_float_cmp(b.0, a.0)
+            .then_with(|| crate::utils::safe_float_cmp(a.1, b.1))
+            .then_with(|| crate::utils::safe_float_cmp(spans[b.2].bbox.y, spans[a.2].bbox.y))
     });
+    for (slot, (_, _, i)) in indices.iter_mut().zip(keyed) {
+        *slot = i;
+    }
 }
 
 impl ReadingOrderStrategy for ArticleThreadStrategy {
@@ -132,70 +144,5 @@ impl ReadingOrderStrategy for ArticleThreadStrategy {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::geometry::Rect;
-    use crate::layout::TextSpan;
-    use crate::pipeline::ReadingOrderSource;
-
-    fn span(text: &str, x: f32, y: f32) -> TextSpan {
-        TextSpan {
-            text: text.to_string(),
-            bbox: Rect::new(x, y, 20.0, 10.0),
-            font_size: 10.0,
-            ..TextSpan::default()
-        }
-    }
-
-    fn texts(ordered: &[OrderedTextSpan]) -> Vec<String> {
-        ordered.iter().map(|o| o.span.text.clone()).collect()
-    }
-
-    #[test]
-    fn two_column_beads_read_left_column_then_right() {
-        // Two bead columns: left bead (x 0..100), right bead (x 200..300).
-        // Spans are supplied in a scrambled order; thread order must be the
-        // left column top-to-bottom, then the right column top-to-bottom.
-        let spans = vec![
-            span("R-top", 210.0, 500.0),
-            span("L-bot", 10.0, 400.0),
-            span("R-bot", 210.0, 400.0),
-            span("L-top", 10.0, 500.0),
-        ];
-        let ctx = ReadingOrderContext::new().with_bead_rects(vec![
-            Rect::from_points(0.0, 380.0, 100.0, 520.0), // left column
-            Rect::from_points(200.0, 380.0, 300.0, 520.0), // right column
-        ]);
-
-        let ordered = ArticleThreadStrategy::new().apply(spans, &ctx).unwrap();
-        assert_eq!(texts(&ordered), vec!["L-top", "L-bot", "R-top", "R-bot"]);
-        assert!(ordered
-            .iter()
-            .all(|o| o.order_info.source == ReadingOrderSource::ArticleThread));
-    }
-
-    #[test]
-    fn spans_outside_all_beads_are_appended_not_dropped() {
-        let spans = vec![
-            span("in-bead", 10.0, 500.0),
-            span("orphan", 400.0, 100.0), // outside every bead
-        ];
-        let ctx = ReadingOrderContext::new()
-            .with_bead_rects(vec![Rect::from_points(0.0, 480.0, 100.0, 520.0)]);
-
-        let ordered = ArticleThreadStrategy::new().apply(spans, &ctx).unwrap();
-        let t = texts(&ordered);
-        assert_eq!(t.len(), 2, "no span may be dropped");
-        assert_eq!(t[0], "in-bead", "bead content comes first");
-        assert!(t.contains(&"orphan".to_string()), "orphan must be appended");
-    }
-
-    #[test]
-    fn no_bead_rects_falls_back_to_geometric() {
-        // Empty/absent bead rects → identical to the geometric fallback.
-        let spans = vec![span("a", 10.0, 500.0), span("b", 10.0, 400.0)];
-        let ctx = ReadingOrderContext::new();
-        let ordered = ArticleThreadStrategy::new().apply(spans, &ctx).unwrap();
-        assert_eq!(ordered.len(), 2);
-    }
-}
+#[path = "_tests/article_thread__tests.rs"]
+mod tests;
