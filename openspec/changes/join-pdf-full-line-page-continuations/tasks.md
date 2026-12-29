@@ -15,7 +15,7 @@
 
 - [x] 3.1 Copy the supplied PDF into `tests/fixtures/pdf-page-continuations/` (short kebab-case filename, e.g. `reuters-imagearium-20250513.pdf`) and add `tests/pdf_page_continuations.rs` (modeled on `tests/pdf_page_leaks.rs`, using `kpapers_api::pdf_processing::extract_pdf`) asserting `full_text`, a single `<p>` in `html`, and one paragraph in `markdown` contain `поглотило вечное проклятие Востока — вечная варварская угроза`, and verify with `cargo test --test pdf_page_continuations`.
 - [x] 3.2 Increment `EXTRACTION_PIPELINE_REVISION` in `src/pdf/extract.rs` from 56 to 57, update the pinned `pdf-text-v56:...` cache-key assertion in `src/pdf/extract.rs` (around line 308) to `pdf-text-v57`, and verify with `cargo test --lib extract`.
-- [ ] 3.3 Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked`, and `cargo test --all-targets --locked` and confirm they pass with no existing PDF extraction regressions.
+- [x] 3.3 Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked`, and `cargo test --all-targets --locked` and confirm they pass with no existing PDF extraction regressions.
 
 ## Workflow follow-up
 
