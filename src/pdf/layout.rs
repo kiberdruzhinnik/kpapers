@@ -705,6 +705,10 @@ pub(super) fn page_boundary_continues_with_position(
             || has_unclosed_guillemet(&previous_text)
             || previous_end.to_lowercase().ends_with("группы")
             || previous_end.to_lowercase().ends_with("бояться")
+            || previous_end
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| word.to_lowercase() == "если")
             || ends_with_genitive_modifier(previous_end)
             || ends_with_honorific_modifier_phrase(previous_end)
             || proper_name_continuation);
@@ -2314,6 +2318,34 @@ mod tests {
             lines_to_html(&completed_pages),
             "<p>Предыдущий абзац полностью завершён.</p>\n<p>Фукусимы-на-Одере начинается новый абзац.</p>"
         );
+    }
+
+    #[test]
+    fn conditional_clause_across_pages() {
+        let clause = "Гавана предпримет ответные меры.";
+        for (first, offset, joins) in [
+            ("Он пригрозил ударом, если", 0.0, true),
+            ("Они это перенесли", 0.0, false),
+            ("Он завершил выступление.", 0.0, false),
+            ("Он пригрозил ударом, если", 20.0, false),
+        ] {
+            let mut next = supplied_pdf_body_line(clause);
+            next.left += offset;
+            let pages = vec![vec![supplied_pdf_body_line(first)], vec![next]];
+            let (text, html) = if joins {
+                (
+                    format!("{first} {clause}"),
+                    format!("<p>{first} {clause}</p>"),
+                )
+            } else {
+                (
+                    format!("{first}\n\n{clause}"),
+                    format!("<p>{first}</p>\n<p>{clause}</p>"),
+                )
+            };
+            assert_eq!(normalize_text(&pages_to_text(&pages)), text);
+            assert_eq!(lines_to_html(&pages), html);
+        }
     }
 
     #[test]
