@@ -61,6 +61,7 @@ pub(super) fn line(text: &str, size: f32) -> StyledLine {
         size,
         gap_before: 0.0,
         left: 50.0,
+        right: 50.0 + text.chars().count() as f32 * size * 0.5,
         y: 0.0,
 
         quote_member: false,

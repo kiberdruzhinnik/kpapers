@@ -1,6 +1,6 @@
 use super::images::is_safe_inline_jpeg_image_markup;
 use super::layout::{
-    PositionedImage, StyledLine, StyledRun, append_runs, body_text_size,
+    PositionedImage, StyledLine, StyledRun, append_runs, body_right_edge, body_text_size,
     hyphenated_line_continuation, is_heading_candidate, is_opening_title_candidate,
     large_gap_starts_paragraph, lowercase_prose_continuation_shape, merge_wrapped_title_lines,
     page_boundary_continues, page_boundary_quote_continues, push_line_separator,
@@ -431,6 +431,7 @@ pub(super) fn lines_and_images_to_html(
     }
 
     let body_size = body_text_size(pages);
+    let body_right = body_right_edge(pages, body_size);
     let headings = HeadingInfo::new(&all_lines, body_size);
     let mut builder = PageBlockBuilder::default();
     for (index, page) in pages.iter().enumerate() {
@@ -438,6 +439,7 @@ pub(super) fn lines_and_images_to_html(
             page,
             page_images.get(index).map(Vec::as_slice).unwrap_or(&[]),
             body_size,
+            body_right,
             &headings,
         );
     }
@@ -544,6 +546,7 @@ impl PageBlockBuilder {
         page: &[StyledLine],
         page_images: &[PositionedImage],
         body_size: f32,
+        body_right: Option<f32>,
         headings: &HeadingInfo,
     ) {
         let mut images = page_images.to_vec();
@@ -566,15 +569,13 @@ impl PageBlockBuilder {
             .min_by(f32::total_cmp)
             .unwrap_or(0.0);
         let quote_continues = first.left >= base_left + 5.0
-            && self
-                .previous_page_last
-                .as_ref()
-                .is_some_and(|previous| page_boundary_quote_continues(previous, first, body_size));
+            && self.previous_page_last.as_ref().is_some_and(|previous| {
+                page_boundary_quote_continues(previous, first, body_size, body_right)
+            });
         let continues = quote_continues
-            || self
-                .previous_page_last
-                .as_ref()
-                .is_some_and(|previous| page_boundary_continues(previous, first, body_size));
+            || self.previous_page_last.as_ref().is_some_and(|previous| {
+                page_boundary_continues(previous, first, body_size, body_right)
+            });
         if quote_continues && !self.paragraph.is_empty() {
             self.paragraph_quote = true;
         }
@@ -1070,6 +1071,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1083,6 +1085,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 32.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1103,6 +1106,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 16.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1116,6 +1120,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 32.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1139,6 +1144,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1152,6 +1158,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 27.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1165,6 +1172,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 40.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1283,6 +1291,7 @@ mod tests {
                 size: 14.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1296,6 +1305,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 35.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1309,6 +1319,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 26.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1322,6 +1333,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 26.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1335,6 +1347,7 @@ mod tests {
                 size: 16.0,
                 gap_before: 40.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1348,6 +1361,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 36.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1377,6 +1391,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1390,6 +1405,7 @@ mod tests {
                 size: 16.0,
                 gap_before: 16.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1403,6 +1419,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 16.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1429,6 +1446,7 @@ mod tests {
                 size: 24.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
             y: 0.0,
 
                 quote_member: false,},
@@ -1442,6 +1460,7 @@ mod tests {
                 size: 14.0,
                 gap_before: 36.0,
                 left: 50.0,
+                right: 250.0,
             y: 0.0,
 
                 quote_member: false,},
@@ -1555,6 +1574,7 @@ mod tests {
                 size: 22.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1568,6 +1588,7 @@ mod tests {
                 size: 16.0,
                 gap_before: 16.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1581,6 +1602,7 @@ mod tests {
                 size: 14.0,
                 gap_before: 16.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1594,6 +1616,7 @@ mod tests {
                 size: 13.0,
                 gap_before: 32.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
@@ -1607,6 +1630,7 @@ mod tests {
                 size: 12.0,
                 gap_before: 32.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,

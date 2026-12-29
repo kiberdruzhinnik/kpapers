@@ -23,6 +23,7 @@ pub(super) struct StyledLine {
     pub(super) size: f32,
     pub(super) gap_before: f32,
     pub(super) left: f32,
+    pub(super) right: f32,
     pub(super) y: f32,
     pub(super) quote_member: bool,
 }
@@ -120,6 +121,12 @@ pub(super) fn text_lines_to_styled_lines(lines: Vec<TextLine>) -> Vec<StyledLine
             size,
             gap_before,
             left: line.bbox.x,
+            right: line
+                .words
+                .iter()
+                .filter(|word| !word.text.trim().is_empty())
+                .map(|word| word.bbox.x + word.bbox.width)
+                .fold(line.bbox.x, f32::max),
             y: line.bbox.y,
 
             quote_member: false,
@@ -443,6 +450,23 @@ pub(super) fn body_text_size(pages: &[Vec<StyledLine>]) -> f32 {
         .max(1.0)
 }
 
+pub(super) fn body_right_edge(pages: &[Vec<StyledLine>], body_size: f32) -> Option<f32> {
+    let mut rights = pages
+        .iter()
+        .flatten()
+        .filter(|line| !line.text().trim().is_empty())
+        .filter(|line| (line.size - body_size).abs() <= body_size * 0.05)
+        .filter(|line| line.right - line.left >= 20.0 * body_size)
+        .map(|line| line.right)
+        .collect::<Vec<_>>();
+    if rights.len() < 8 {
+        return None;
+    }
+    rights.sort_by(f32::total_cmp);
+    let index = ((rights.len() as f32) * 0.9).ceil() as usize - 1;
+    rights.get(index).copied()
+}
+
 pub(super) fn is_heading_candidate(line: &StyledLine, body_size: f32) -> bool {
     let text_length = line.text().chars().count();
     if text_length > 160 {
@@ -649,22 +673,25 @@ pub(super) fn page_boundary_continues(
     previous: &StyledLine,
     next: &StyledLine,
     body_size: f32,
+    body_right: Option<f32>,
 ) -> bool {
-    page_boundary_continues_with_position(previous, next, body_size, true)
+    page_boundary_continues_with_position(previous, next, body_size, body_right, true)
 }
 
 pub(super) fn page_boundary_quote_continues(
     previous: &StyledLine,
     next: &StyledLine,
     body_size: f32,
+    body_right: Option<f32>,
 ) -> bool {
-    page_boundary_continues_with_position(previous, next, body_size, false)
+    page_boundary_continues_with_position(previous, next, body_size, body_right, false)
 }
 
 pub(super) fn page_boundary_continues_with_position(
     previous: &StyledLine,
     next: &StyledLine,
     body_size: f32,
+    body_right: Option<f32>,
     require_compatible_position: bool,
 ) -> bool {
     let previous_text = previous.text();
@@ -700,6 +727,18 @@ pub(super) fn page_boundary_continues_with_position(
     let quoted_uppercase_continuation =
         opening_quote_uppercase_continues_unfinished_text(&previous_text, &next_text);
     let proper_name_continuation = proper_name_continues_across_page(&previous_text, &next_text);
+    let full_line_continuation = body_right.is_some_and(|right_edge| {
+        right_edge > previous.left
+            && (previous.right - previous.left) >= 0.85 * (right_edge - previous.left)
+            && previous_text
+                .trim_end_matches(|ch: char| {
+                    ch.is_whitespace()
+                        || matches!(ch, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}')
+                })
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphabetic)
+    });
     let uppercase_continuation = continuation_char.is_some_and(char::is_uppercase)
         && (has_unclosed_parenthesis(&previous_text)
             || has_unclosed_guillemet(&previous_text)
@@ -711,7 +750,8 @@ pub(super) fn page_boundary_continues_with_position(
                 .is_some_and(|word| word.to_lowercase() == "если")
             || ends_with_genitive_modifier(previous_end)
             || ends_with_honorific_modifier_phrase(previous_end)
-            || proper_name_continuation);
+            || proper_name_continuation
+            || full_line_continuation);
     if (!lowercase_continuation
         && !uppercase_continuation
         && !abbreviation_continuation
@@ -802,6 +842,7 @@ pub(super) fn large_gap_starts_paragraph(previous: &StyledLine, next: &StyledLin
 
 pub(super) fn pages_to_text(pages: &[Vec<StyledLine>]) -> String {
     let body_size = body_text_size(pages);
+    let body_right = body_right_edge(pages, body_size);
     let mut text = String::new();
     let mut previous_page_last: Option<&StyledLine> = None;
     for page in pages {
@@ -816,7 +857,7 @@ pub(super) fn pages_to_text(pages: &[Vec<StyledLine>]) -> String {
         if let Some(previous) = previous_page_last
             && !text.is_empty()
         {
-            let separator = if page_boundary_continues(previous, first, body_size) {
+            let separator = if page_boundary_continues(previous, first, body_size, body_right) {
                 "\n"
             } else {
                 "\n\n"
@@ -918,6 +959,7 @@ pub(super) fn merge_wrapped_title_lines(pages: &mut [Vec<StyledLine>]) {
             push_line_separator(&mut previous.runs, &next.runs);
             append_runs(&mut previous.runs, &next.runs);
             previous.size = previous.size.max(next.size);
+            previous.right = previous.right.max(next.right);
             previous.quote_member |= next.quote_member;
         }
     }
@@ -1048,6 +1090,288 @@ mod tests {
     use pdf_oxide::layout::{FontWeight, TextChar, TextLine, Word};
     use rand::{Rng, RngCore, SeedableRng, rngs::StdRng};
     use spellbook::Dictionary;
+
+    #[test]
+    fn body_right_edge_returns_none_for_sparse_pages_and_narrow_fragments() {
+        assert_eq!(body_right_edge(&[], 12.0), None);
+        assert_eq!(body_right_edge(&[Vec::new(), Vec::new()], 12.0), None);
+
+        let mut narrow_only = Vec::new();
+        for _ in 0..12 {
+            let mut label = line("123", 12.0);
+            label.left = 300.0;
+            label.right = 320.0;
+            narrow_only.push(label);
+        }
+        assert_eq!(body_right_edge(&[narrow_only], 12.0), None);
+
+        let seven_wide = (0..7)
+            .map(|_| {
+                let mut body = line("Full-width body line", 12.0);
+                body.left = 60.0;
+                body.right = 548.0;
+                body
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(body_right_edge(&[seven_wide], 12.0), None);
+    }
+
+    #[test]
+    fn body_right_edge_uses_ninetieth_percentile_of_wide_body_lines() {
+        let mut lines = (0..10)
+            .map(|_| {
+                let mut body = line("Full-width body line", 12.0);
+                body.left = 60.0;
+                body.right = 540.0;
+                body
+            })
+            .collect::<Vec<_>>();
+        let mut outlier = line("Protruding wide line", 12.0);
+        outlier.left = 60.0;
+        outlier.right = 620.0;
+        lines.push(outlier);
+
+        let mut page_number = line("4", 12.0);
+        page_number.left = 295.0;
+        page_number.right = 305.0;
+        let mut heading = line("1. Introduction", 22.0);
+        heading.left = 60.0;
+        heading.right = 600.0;
+        let mut footer = line("Small print footer note with width", 9.0);
+        footer.left = 60.0;
+        footer.right = 600.0;
+        lines.extend([page_number, heading, footer]);
+
+        assert_eq!(body_right_edge(&[lines], 12.0), Some(540.0));
+    }
+
+    #[test]
+    fn page_boundary_full_line_continues_uppercase_after_unpunctuated_prose() {
+        let cases = [
+            (
+                "... государствах, все их рано или поздно поглотило вечное проклятие",
+                "Востока — вечная варварская угроза и вечный ответ на неё в виде рабства и деспотизма.",
+            ),
+            (
+                "... преобладающее большинство в Сенате [через превращение]",
+                "Вашингтона и Пуэрто-Рико в штаты [прим. Кримсон]",
+            ),
+            (
+                "... президентских выборов, о которых говорил",
+                "Маск для того, чтобы успеть сбежать из страны.",
+            ),
+        ];
+        for (first, second) in cases {
+            let mut previous = supplied_pdf_body_line(first);
+            previous.left = 85.0;
+            previous.right = 508.0;
+            let mut next = supplied_pdf_body_line(second);
+            next.left = 85.0;
+            assert!(
+                page_boundary_continues(&previous, &next, 12.0, Some(550.0)),
+                "expected full-line continuation for {first:?} / {second:?}"
+            );
+            assert!(
+                !page_boundary_continues(&previous, &next, 12.0, None),
+                "expected no full-line continuation without body_right for {first:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_boundary_full_line_rejects_short_lines_punctuation_and_bad_layout() {
+        let mut short_previous = supplied_pdf_body_line("3. Ему нравился вкус колы");
+        short_previous.left = 85.0;
+        short_previous.right = 227.0;
+        let mut list_next =
+            supplied_pdf_body_line("Даже в периоды экономических сложностей, Монро докупал акции");
+        list_next.left = 85.0;
+        assert!(!page_boundary_continues(
+            &short_previous,
+            &list_next,
+            12.0,
+            Some(550.0)
+        ));
+
+        let context_lines = (0..9)
+            .map(|_| {
+                let mut body = supplied_pdf_body_line("Full width context line in body text");
+                body.left = 85.0;
+                body.right = 548.0;
+                body
+            })
+            .collect::<Vec<_>>();
+        let pages = vec![context_lines, vec![short_previous.clone()]];
+        let derived_right = body_right_edge(&pages, 12.0);
+        assert_eq!(derived_right, Some(548.0));
+        assert!(!page_boundary_continues(
+            &short_previous,
+            &list_next,
+            12.0,
+            derived_right
+        ));
+
+        let mut period_previous = supplied_pdf_body_line(
+            "... государствах, все их рано или поздно поглотило вечное проклятие.",
+        );
+        period_previous.left = 85.0;
+        period_previous.right = 508.0;
+        let next = supplied_pdf_body_line("Востока — вечная варварская угроза");
+        assert!(!page_boundary_continues(
+            &period_previous,
+            &next,
+            12.0,
+            Some(550.0)
+        ));
+
+        let mut url_previous =
+            supplied_pdf_body_line("... апдейт тут -> sponsr.ru/crimsonanalytics/172225");
+        url_previous.left = 85.0;
+        url_previous.right = 508.0;
+        let url_next = supplied_pdf_body_line("Традиционно напоминаю несколько моментов:");
+        assert!(!page_boundary_continues(
+            &url_previous,
+            &url_next,
+            12.0,
+            Some(550.0)
+        ));
+
+        let mut previous = supplied_pdf_body_line("... поглотило вечное проклятие");
+        previous.left = 85.0;
+        previous.right = 508.0;
+        let mut indented_next = supplied_pdf_body_line("Востока — вечная варварская угроза");
+        indented_next.left = 85.0 + 12.0;
+        assert!(!page_boundary_continues(
+            &previous,
+            &indented_next,
+            12.0,
+            Some(550.0)
+        ));
+
+        let mut different_size_next = supplied_pdf_body_line("Востока — вечная варварская угроза");
+        different_size_next.left = 85.0;
+        different_size_next.size = 14.0;
+        assert!(!page_boundary_continues(
+            &previous,
+            &different_size_next,
+            12.0,
+            Some(550.0)
+        ));
+
+        let mut different_style_next = supplied_pdf_body_line("Востока — вечная варварская угроза");
+        different_style_next.left = 85.0;
+        for run in &mut different_style_next.runs {
+            run.bold = true;
+        }
+        assert!(!page_boundary_continues(
+            &previous,
+            &different_style_next,
+            12.0,
+            Some(550.0)
+        ));
+
+        let mut heading_next = supplied_pdf_body_line("Востока");
+        heading_next.left = 85.0;
+        heading_next.size = 13.0;
+        for run in &mut heading_next.runs {
+            run.bold = true;
+        }
+        assert!(!page_boundary_continues(
+            &previous,
+            &heading_next,
+            12.0,
+            Some(550.0)
+        ));
+    }
+
+    #[test]
+    fn full_line_page_continuations_join_in_text_html_and_markdown_only_when_full_width() {
+        fn positioned(text: &str, right: f32) -> StyledLine {
+            let mut line = line(text, 12.0);
+            line.left = 85.0;
+            line.right = right;
+            line.gap_before = 18.0;
+            line
+        }
+        fn context_lines() -> Vec<StyledLine> {
+            (0..10)
+                .map(|index| {
+                    positioned(
+                        &format!(
+                            "Обычная строка основного текста номер {index} продолжает повествование"
+                        ),
+                        545.0 + (index % 4) as f32,
+                    )
+                })
+                .collect()
+        }
+
+        let mut positive_first_page = context_lines();
+        positive_first_page.push(positioned(
+            "государствах, все их рано или поздно поглотило вечное проклятие",
+            508.0,
+        ));
+        let positive_pages = vec![
+            positive_first_page,
+            vec![
+                positioned(
+                    "Востока — вечная варварская угроза и вечный ответ на неё в виде",
+                    504.0,
+                ),
+                positioned("рабства и деспотизма.", 227.0),
+            ],
+        ];
+        let joined_phrase = "поглотило вечное проклятие Востока — вечная варварская угроза и вечный ответ на неё в виде рабства и деспотизма.";
+
+        let positive_text = normalize_text(&pages_to_text(&positive_pages));
+        assert!(positive_text.contains(joined_phrase), "{positive_text}");
+        let positive_html =
+            lines_and_images_to_html(&positive_pages, &vec![Vec::new(); positive_pages.len()]);
+        assert!(
+            positive_html.contains(joined_phrase),
+            "expected one joined paragraph in HTML, got: {positive_html}"
+        );
+        assert!(!positive_html.contains("проклятие</p>"), "{positive_html}");
+        let positive_markdown = html_to_markdown(&positive_html);
+        assert!(
+            positive_markdown
+                .split("\n\n")
+                .any(|paragraph| paragraph.contains(joined_phrase)),
+            "expected one joined Markdown paragraph, got: {positive_markdown}"
+        );
+
+        let mut negative_first_page = context_lines();
+        negative_first_page.push(positioned("3. Ему нравился вкус колы", 227.0));
+        let negative_pages = vec![
+            negative_first_page,
+            vec![
+                positioned(
+                    "Даже в периоды экономических сложностей, Монро докупал акции.",
+                    450.0,
+                ),
+                positioned("Ставка себя оправдала.", 200.0),
+            ],
+        ];
+        let negative_text = normalize_text(&pages_to_text(&negative_pages));
+        assert!(
+            negative_text
+                .contains("3. Ему нравился вкус колы\n\nДаже в периоды экономических сложностей"),
+            "{negative_text}"
+        );
+        let negative_html = lines_to_html(&negative_pages);
+        assert!(
+            negative_html.contains("колы</p>\n<p>Даже в периоды"),
+            "{negative_html}"
+        );
+        let negative_markdown = html_to_markdown(&negative_html);
+        assert!(
+            !negative_markdown
+                .split("\n\n")
+                .any(|paragraph| paragraph.contains("вкус колы")
+                    && paragraph.contains("Даже в периоды")),
+            "expected separate Markdown paragraphs, got: {negative_markdown}"
+        );
+    }
 
     #[test]
     fn expands_orange_quote_markers_over_intervening_paragraphs_and_images() {
@@ -2033,6 +2357,7 @@ mod tests {
             size: 12.0,
             gap_before: 0.0,
             left: 50.0,
+            right: 250.0,
             y: 0.0,
 
             quote_member: false,
@@ -2053,6 +2378,7 @@ mod tests {
             size: 12.0,
             gap_before: 0.0,
             left: 50.0,
+            right: 250.0,
             y: 0.0,
 
             quote_member: false,
@@ -2102,6 +2428,7 @@ mod tests {
                 size: 15.0,
                 gap_before: 0.0,
                 left: 50.0,
+                right: 250.0,
                 y: 0.0,
 
                 quote_member: false,
