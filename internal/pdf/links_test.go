@@ -120,6 +120,35 @@ func TestRepairPageTextRestoresCorruptedAnnotatedURL(t *testing.T) {
 	}
 }
 
+func TestRepairPageTextRestoresCorruptedAnnotatedURLAcrossLines(t *testing.T) {
+	uri := "https://finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
+	first := linkTestWord("nance.yahoo.com/news/france-approves-proposal-0055-1", 10, 10)
+	second := linkTestWord("141", 0, 0)
+	third := linkTestWord("750.html", 4, 0)
+	lines := []TextLine{
+		TextLineFromWords([]Word{linkTestWord("before", 0, 10), first}),
+		TextLineFromWords([]Word{second, third, linkTestWord(")", 13, 0), linkTestWord("after", 16, 0)}),
+	}
+	annotations := []LinkAnnotation{
+		{URI: uri, Rect: NewRect(9, 9, 100, 12)},
+		{URI: uri, Rect: NewRect(-1, -1, 13, 12)},
+	}
+
+	repairPageText(lines, annotations)
+
+	if got, want := lines[0].Text, "before finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"; got != want {
+		t.Fatalf("multi-line annotated URL = %q, want %q", got, want)
+	}
+	if got, want := lines[1].Text, ") after"; got != want {
+		t.Fatalf("lower URL line = %q, want %q", got, want)
+	}
+	for _, word := range allWords(lines) {
+		if got := charsText(word.Chars); got != word.Text {
+			t.Errorf("word characters = %q, want %q", got, word.Text)
+		}
+	}
+}
+
 func TestLinkURIValidationMatchesAnnotationFilter(t *testing.T) {
 	for _, test := range []struct {
 		uri  string

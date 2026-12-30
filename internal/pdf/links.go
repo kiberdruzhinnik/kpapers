@@ -60,6 +60,9 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 	sort.Strings(keys)
 	for _, uri := range keys {
 		rects := targets[uri]
+		if tryRepairAnnotatedURL(lines, uri, rects) {
+			continue
+		}
 		if tryRepairWrappedURL(lines, uri, rects) {
 			continue
 		}
@@ -100,6 +103,48 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 			}
 		}
 	}
+}
+
+func tryRepairAnnotatedURL(lines []TextLine, uri string, rects [][4]float64) bool {
+	type linkedRange struct {
+		line  int
+		words wordRange
+	}
+	linked := make([]linkedRange, 0, 2)
+	var visible strings.Builder
+	for lineIndex, line := range lines {
+		selected, ok := linkedWordRange(line.Words, rects)
+		if !ok {
+			continue
+		}
+		part := joinedWords(line, selected)
+		visible.WriteString(part)
+		linked = append(linked, linkedRange{line: lineIndex, words: selected})
+	}
+	if len(linked) == 0 {
+		return false
+	}
+
+	display := uri
+	if !strings.Contains(visible.String(), "://") {
+		display = strings.TrimPrefix(strings.TrimPrefix(uri, "https://"), "http://")
+	}
+	if !matchesAnnotatedURL(visible.String(), display) {
+		return false
+	}
+
+	combined := visible.String()
+	leading := combined[:len(combined)-len(strings.TrimLeft(combined, "(<[\"'` "))]
+	trailing := combined[len(strings.TrimRight(combined, ")]}>.,;:!?\"'` ")):]
+	first := linked[0]
+	firstLine := &lines[first.line]
+	replaceWords(firstLine, first.words, leading+display+trailing)
+	for _, item := range linked[1:] {
+		line := &lines[item.line]
+		line.Words = append(line.Words[:item.words.start], line.Words[item.words.end:]...)
+		syncLineText(line)
+	}
+	return true
 }
 
 func tryRepairInlineURL(lines []TextLine, uri string, rects [][4]float64) bool {

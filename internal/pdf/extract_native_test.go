@@ -49,6 +49,10 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 	}
 	defer document.Close()
 	var diagnostic []string
+	reader, ok := document.reader.(nativeDocument)
+	if !ok {
+		t.Fatal("native PDF reader was not installed")
+	}
 	pageCount, err := document.PageCount()
 	if err != nil {
 		t.Fatalf("read Russian list page count: %v", err)
@@ -58,9 +62,29 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 		if err != nil {
 			t.Fatalf("extract Russian list page %d: %v", pageIndex+1, err)
 		}
-		for _, line := range page.Lines {
+		var links []string
+		annotations, annotationErr := reader.document.Annotations(pageIndex)
+		if annotationErr == nil {
+			for _, annotation := range annotations {
+				if strings.Contains(strings.ToLower(annotation.LinkURI), "yahoo.com") {
+					links = append(links, fmt.Sprintf("%s @ (%g,%g,%g,%g)", annotation.LinkURI, annotation.X, annotation.Y, annotation.Width, annotation.Height))
+				}
+			}
+		}
+		for lineIndex, line := range page.Lines {
 			if strings.Contains(strings.ToLower(line.Text), "yahoo") {
-				diagnostic = append(diagnostic, fmt.Sprintf("page %d line %q words %#v", pageIndex+1, line.Text, line.Words))
+				start := max(0, lineIndex-1)
+				end := min(len(page.Lines), lineIndex+2)
+				for nearby := start; nearby < end; nearby++ {
+					words := make([]string, 0, len(page.Lines[nearby].Words))
+					for _, word := range page.Lines[nearby].Words {
+						words = append(words, word.Text)
+					}
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d line %q words %q", pageIndex+1, page.Lines[nearby].Text, words))
+				}
+				if len(links) > 0 {
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d Yahoo links %q", pageIndex+1, links))
+				}
 			}
 		}
 	}
