@@ -52,6 +52,7 @@ func NewRouter(database *sql.DB, runtime config.AppConfig, authentication auth.A
 			c.Header("Allow", strings.Join(methods, ","))
 		}
 		c.Status(http.StatusMethodNotAllowed)
+		c.Writer.WriteHeaderNow()
 	})
 
 	engine.GET("/healthz", api.health)
