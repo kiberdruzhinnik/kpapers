@@ -49,7 +49,7 @@ func main() {
 
 func runPragmaProbes() error {
 	probes := []struct {
-		name string
+		name  string
 		query string
 	}{
 		{name: "_pragma", query: "_pragma=busy_timeout(5000)"},
