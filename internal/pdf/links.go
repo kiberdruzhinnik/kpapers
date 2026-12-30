@@ -184,7 +184,9 @@ func annotatedURLHost(text string) string {
 		text = text[separator+3:]
 	}
 	host := strings.SplitN(text, "/", 2)[0]
-	host = strings.SplitAny(host, "?#")[0]
+	if separator := strings.IndexAny(host, "?#"); separator >= 0 {
+		host = host[:separator]
+	}
 	return strings.Trim(strings.ToLower(host), "(<[\"'` )]}>.,;:!?")
 }
 
