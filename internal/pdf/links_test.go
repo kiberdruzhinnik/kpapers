@@ -41,6 +41,38 @@ func TestRepairWrappedURLKeepsCharactersAndLineTextInSync(t *testing.T) {
 	}
 }
 
+func TestRepairWrappedURLSplitsMergedWordAtLinkBoundary(t *testing.T) {
+	uri := "https://example.com/long-path-part-end"
+	lines := []TextLine{
+		TextLineFromWords([]Word{linkTestWord("Seeexample.com/long-path-", 0, 20)}),
+		TextLineFromWords([]Word{
+			linkTestWord("part", 0, 0),
+			linkTestWord("end", 4, 0),
+			linkTestWord(")", 7, 0),
+			linkTestWord("after", 12, 0),
+		}),
+	}
+	targets := map[string][][4]float64{
+		uri: {{3, 19, 27, 21}, {0, 0, 7, 1}},
+	}
+	repairWrappedURLs(lines, targets)
+
+	if got, want := lines[0].Text, "See example.com/long-path-part-end)"; got != want {
+		t.Fatalf("merged URL repair = %q, want %q", got, want)
+	}
+	if lines[1].Text != "after" {
+		t.Fatalf("lower wrapped line = %q, want %q", lines[1].Text, "after")
+	}
+	if len(lines[0].Words) != 2 || len(lines[0].Words[1].Chars) == 0 || !lines[0].Words[1].Chars[0].Synthetic {
+		t.Fatalf("split URL word was not replaced with synthetic characters: %#v", lines[0].Words)
+	}
+	for _, word := range allWords(lines) {
+		if got := charsText(word.Chars); got != word.Text {
+			t.Errorf("word characters = %q, want %q", got, word.Text)
+		}
+	}
+}
+
 func TestRepairPageTextProtectsLinkedDecimalsAndRepairsUnlinkedDecimals(t *testing.T) {
 	linked := []TextLine{TextLineFromWords([]Word{
 		decimalTestWord("12", 0, 10, 10),
