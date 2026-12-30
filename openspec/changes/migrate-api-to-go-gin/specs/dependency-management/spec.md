@@ -17,6 +17,17 @@ Before compiling the Go backend, committed `go.mod` and `go.sum` SHALL resolve G
 - **WHEN** a maintainer builds the API or extractor binaries in CI or with the published Dockerfiles
 - **THEN** the build runs with the Go baseline version declared for the project rather than an unpinned or older Go toolchain
 
+### Requirement: Pin the native PDF engine from crates.io
+The cgo PDF binding and native `pdf_oxide` engine SHALL use the matching 0.3.82 release for this migration. Native source SHALL be downloaded from the versioned crates.io crate archive, checked against a committed SHA-256 value, and built with a committed native Cargo lockfile using `--locked` after that lockfile is resolved.
+
+#### Scenario: Build the native PDF engine
+- **WHEN** CI or a Docker builder produces the native library for the Go binding
+- **THEN** it builds unmodified `pdf_oxide` 0.3.82 from its crates.io archive, verifies the archive checksum before extraction, and uses the committed native dependency lockfile
+
+#### Scenario: Upgrade the PDF engine and binding together
+- **WHEN** a later `pdf_oxide` release is selected for the application
+- **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link spike, and extraction compatibility checks are refreshed as one change
+
 ## REMOVED Requirements
 
 ### Requirement: Compile with current compatible Cargo packages
