@@ -7,7 +7,7 @@ RUN PDF_OXIDE_TARGET=x86_64-unknown-linux-musl PDF_OXIDE_OUTPUT_DIR=/native ./sc
 
 FROM golang:1.27.5-alpine3.25 AS builder
 WORKDIR /app
-RUN apk add --no-cache build-base binutils python3
+RUN apk add --no-cache bash build-base binutils python3
 COPY --from=native-builder /native /native
 COPY go.mod go.sum ./
 RUN go mod download
