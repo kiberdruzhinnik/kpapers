@@ -80,6 +80,12 @@ func TestItemDateUsesFilenamePublicationProviderAndDiscoveryPriority(t *testing.
 	if got := itemDate(item, now); !got.Equal(time.Date(2026, 12, 25, 1, 2, 3, 0, time.UTC)) {
 		t.Fatalf("discovery timestamp priority = %s", got)
 	}
+	unixSeconds := "1797782400"
+	item.ProviderModifiedAt = &unixSeconds
+	if got := itemDate(item, now); !got.Equal(time.Unix(1797782400, 0).UTC()) {
+		t.Fatalf("Unix provider timestamp = %s", got)
+	}
+	item.ProviderModifiedAt = nil
 	item.DiscoveredAt = "bad timestamp"
 	if got := itemDate(item, now); !got.Equal(now) {
 		t.Fatalf("fallback date = %s, want %s", got, now)

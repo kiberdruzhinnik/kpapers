@@ -62,3 +62,11 @@ func TestDownloadTargetRedirectsOnlyToValidatedFixtureURL(t *testing.T) {
 		t.Fatalf("download redirect target = %q", target.String())
 	}
 }
+
+func TestRenderRSSMapsMissingFeedToNotFound(t *testing.T) {
+	database := testdb.New(t)
+	_, err := RenderRSS(context.Background(), database, "missing", "https://kpapers.example", time.Unix(0, 0), nil)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RenderRSS() missing feed error = %v", err)
+	}
+}
