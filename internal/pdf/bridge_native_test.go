@@ -83,7 +83,7 @@ func TestVectorFigureRenderOmitsLinkAnnotationBorder(t *testing.T) {
 		t.Fatal("native PDF reader was not installed")
 	}
 	annotations, err := reader.document.Annotations(0)
-	if err != nil || len(annotations) != 1 || annotations[0].LinkURI != "https://example.test/vector" {
+	if err != nil || len(annotations) != 1 || annotations[0].Subtype != "Link" || annotations[0].BorderWidth != 6 {
 		t.Fatalf("link annotation fixture = %#v, %v", annotations, err)
 	}
 
@@ -131,6 +131,54 @@ func linkedVectorNativePDF() []byte {
 		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream)+1, stream),
 		"<< /Type /Annot /Subtype /Link /Rect [20 60 280 160] /Border [0 0 6] /C [0 1 0] /A << /Type /Action /S /URI /URI (https://example.test/vector) >> >>",
 		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	}
+	var output strings.Builder
+	output.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 0, len(objects))
+	for index, object := range objects {
+		offsets = append(offsets, output.Len())
+		fmt.Fprintf(&output, "%d 0 obj\n%s\nendobj\n", index+1, object)
+	}
+	xref := output.Len()
+	fmt.Fprintf(&output, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&output, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&output, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return []byte(output.String())
+}
+
+func TestNativeOrangeQuoteRuleMarksOnlyOrangeLine(t *testing.T) {
+	document, err := OpenDocument(orangeAndBlueRulesNativePDF())
+	if err != nil {
+		t.Fatalf("open colored quote rule fixture: %v", err)
+	}
+	defer document.Close()
+
+	lines := []StyledLine{
+		testStyledLine("orange quote", 12, 24, 150, false, false),
+		testStyledLine("blue rule text", 12, 64, 150, false, false),
+		testStyledLine("outside text", 12, 100, 180, false, false),
+	}
+	lines[0].Y, lines[1].Y, lines[2].Y = 95, 95, 145
+	if _, err := document.ExtractPageImages(0, lines, &ImageBudget{}); err != nil {
+		t.Fatalf("extract colored quote rules: %v", err)
+	}
+	if !lines[0].QuoteMember || lines[1].QuoteMember || lines[2].QuoteMember {
+		t.Fatalf("quote rule membership = [%t %t %t], want [true false false]", lines[0].QuoteMember, lines[1].QuoteMember, lines[2].QuoteMember)
+	}
+}
+
+func orangeAndBlueRulesNativePDF() []byte {
+	stream := strings.Join([]string{
+		"q 0.94 0.55 0.39 rg 20 80 3 30 re f Q",
+		"q 0 0 1 rg 60 80 3 30 re f Q",
+	}, "\n")
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream)+1, stream),
 	}
 	var output strings.Builder
 	output.WriteString("%PDF-1.4\n")
