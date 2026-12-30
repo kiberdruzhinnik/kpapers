@@ -333,7 +333,7 @@ mod tests {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
         }
         let request = builder
-            .body(body.map_or_else(|| Body::empty(), Body::from))
+            .body(body.map_or_else(Body::empty, Body::from))
             .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         let headers = response
