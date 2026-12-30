@@ -96,17 +96,9 @@ func TestDiscoverMonthAndExtractUseFixtureProvider(t *testing.T) {
 	if !errors.Is(err, ErrNotFound) || result.Status != "" {
 		t.Fatalf("missing document = %#v, err=%v", result, err)
 	}
-	rows, err := database.QueryContext(context.Background(), "SELECT id FROM source_documents WHERE month_id='month'")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		t.Fatal("discovery did not insert a document")
-	}
 	var documentID string
-	if err := rows.Scan(&documentID); err != nil {
-		t.Fatal(err)
+	if err := database.QueryRowContext(context.Background(), "SELECT id FROM source_documents WHERE month_id='month'").Scan(&documentID); err != nil {
+		t.Fatalf("load discovered document: %v", err)
 	}
 	result, err = ExtractDocument(context.Background(), database, documentID, false, runtime, processor)
 	if err != nil || result.Status != "success" || result.PageCount != 2 || result.Characters != len("published text") || processor.calls != 1 {
