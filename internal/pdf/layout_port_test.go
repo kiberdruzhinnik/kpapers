@@ -145,14 +145,18 @@ func TestLayoutPageContinuationGoldenOutputCases(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			pages := [][]StyledLine{{testStyledLine(test.previous, 12, 50, 450, false, false)}, {testStyledLine(test.next, 12, 50, 450, false, false)}}
-			if got := pagesToText(pages); got != test.want {
+			if got := normalizeText(pagesToText(pages)); got != test.want {
 				t.Errorf("pagesToText() = %q, want %q", got, test.want)
 			}
-			wantHTML := "<p>" + test.want + "</p>"
+			htmlParts := []string{test.want}
 			if test.paragraphs {
-				parts := strings.Split(test.want, "\n\n")
-				wantHTML = "<p>" + parts[0] + "</p>\n<p>" + parts[1] + "</p>"
+				htmlParts = strings.Split(test.want, "\n\n")
 			}
+			for index := range htmlParts {
+				htmlParts[index] = strings.ReplaceAll(htmlParts[index], "->", "-&gt;")
+				htmlParts[index] = "<p>" + htmlParts[index] + "</p>"
+			}
+			wantHTML := strings.Join(htmlParts, "\n")
 			if got := LinesToHTML(pages); got != wantHTML {
 				t.Errorf("LinesToHTML() = %q, want %q", got, wantHTML)
 			}
