@@ -172,6 +172,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pdf-golden-report.md
             ${{ runner.temp }}/pdf-golden-report.json
+            ${{ runner.temp }}/pdf-golden-report-diff-details.md
           if-no-files-found: ignore
           retention-days: 14
 

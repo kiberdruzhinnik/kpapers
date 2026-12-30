@@ -1,11 +1,5 @@
-# Fuzz testing
+# Go fuzz testing
 
-Fuzz targets use cargo-fuzz and call production parsing functions. Install nightly Rust with `llvm-tools-preview`, `cargo-fuzz`, . `scripts/fuzz-smoke.sh` checks these prerequisites, copies the hand-authored seeds into a temporary writable corpus, and runs each target for a bounded duration. It defaults to 10 seconds per target.
+Fuzz targets use Go's `testing.F` in `internal/pdf` and `internal/fuzzing`. The curated seeds in `fuzz/corpus/` cover PDF bytes, proxy and provider URLs, session cookies, forum HTML, and date or JSON inputs. Go's normal package tests execute each seed once; `.github/workflows/fuzz-smoke.yml` runs bounded fuzz sessions on pull requests and longer sessions on its schedule or manual dispatch.
 
-```sh
-FUZZ_SMOKE_SECONDS=30 ./scripts/fuzz-smoke.sh
-```
-
-The PDF target rejects inputs larger than 2 MiB before calling `pdf_oxide`. Both targets apply a five-second per-input timeout and a 1 GiB RSS bound. The script preserves mutated corpora and crash artifacts on failure under `fuzz/artifacts/`; CI uploads its run data on failure. The scheduled workflow retains its generated corpus and artifacts for 30 days. To reproduce a reported crash, copy its input into `fuzz/corpus/<target>/` and run `cargo +nightly fuzz run <target> fuzz/corpus/<target> -- -runs=1 -timeout=5`.
-
-Only curated starting seeds belong in `fuzz/corpus/`. When a failure is found, minimize it with `cargo +nightly fuzz cmin <target> fuzz/corpus/<target>` and retain the minimized input there, or encode it as a deterministic regression test.
+The PDF target skips inputs larger than 2 MiB before calling `pdf_oxide`. CI preserves generated corpus and crash artifacts under its workflow artifact when a run fails; scheduled and manual runs retain their corpus artifacts for 30 days. Keep only reviewed starting seeds in `fuzz/corpus/`, and turn minimized failures into a seed or deterministic regression test.

@@ -18,6 +18,7 @@ import (
 const goldenReportMaximumPDFBytes = 25 * 1024 * 1024
 
 var goldenImageDataURI = regexp.MustCompile(`data:image/[^;]+;base64,[A-Za-z0-9+/=]+`)
+var goldenImageMarkup = regexp.MustCompile(`<img src="data:image/[^;]+;base64,[A-Za-z0-9+/=]+" alt="" width="([0-9]+)" height="([0-9]+)" style="[^"]*">`)
 
 type goldenReportFixture struct {
 	Path     string `json:"path"`
@@ -63,6 +64,7 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 	}
 
 	entries := make([]goldenReportEntry, 0, len(fixtures))
+	var details strings.Builder
 	for _, fixture := range fixtures {
 		content, err := os.ReadFile(filepath.Join(fixtureRoot, filepath.FromSlash(fixture.Path)))
 		if err != nil {
@@ -119,6 +121,9 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 		if entry.AdMarkerCountBaseline != entry.AdMarkerCountGo {
 			entry.Categories = append(entry.Categories, "Skladchik ad-page cleanup")
 		}
+		appendGoldenFixtureDiffDetails(&details, fixture.Path, baselineText, extracted.FullText,
+			baselineFirstPage, extracted.FirstPage, baselineMarkdown, extracted.Markdown,
+			baselineHTML, extracted.HTML, entry.InlineImageBytesOld != entry.InlineImageBytesGo)
 		entries = append(entries, entry)
 	}
 
@@ -135,7 +140,113 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 		if err := os.WriteFile(strings.TrimSuffix(outputPath, filepath.Ext(outputPath))+".json", jsonBytes, 0o644); err != nil {
 			t.Fatalf("write JSON PDF golden report: %v", err)
 		}
+		detailsPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + "-diff-details.md"
+		if err := os.WriteFile(detailsPath, []byte(details.String()), 0o644); err != nil {
+			t.Fatalf("write PDF golden diff details: %v", err)
+		}
 	}
+}
+
+func appendGoldenFixtureDiffDetails(report *strings.Builder, fixture, baselineText, goText, baselineFirstPage, goFirstPage, baselineMarkdown, goMarkdown, baselineHTML, goHTML string, imagePayloadChanged bool) {
+	baselineMarkdown = normalizeGoldenImageData(baselineMarkdown)
+	goMarkdown = normalizeGoldenImageData(goMarkdown)
+	baselineHTML = normalizeGoldenImageData(baselineHTML)
+	goHTML = normalizeGoldenImageData(goHTML)
+	if baselineText == goText && baselineFirstPage == goFirstPage && baselineMarkdown == goMarkdown && baselineHTML == goHTML && !imagePayloadChanged &&
+		equalGoldenImageMetrics(baselineHTML, goHTML) {
+		return
+	}
+
+	fmt.Fprintf(report, "## `%s`\n\n", fixture)
+	appendGoldenLineDiff(report, "Extracted text", baselineText, goText)
+	appendGoldenLineDiff(report, "First page", baselineFirstPage, goFirstPage)
+	appendGoldenLineDiff(report, "Markdown (image data normalized)", baselineMarkdown, goMarkdown)
+	appendGoldenHTMLDiff(report, baselineHTML, goHTML)
+	appendGoldenImageMetrics(report, "Rust baseline", baselineHTML)
+	appendGoldenImageMetrics(report, "Go output", goHTML)
+}
+
+func appendGoldenLineDiff(report *strings.Builder, title, baseline, current string) {
+	baselineLines := strings.Split(baseline, "\n")
+	currentLines := strings.Split(current, "\n")
+	maximum := max(len(baselineLines), len(currentLines))
+	differences := 0
+	for index := 0; index < maximum; index++ {
+		left, right := "<missing>", "<missing>"
+		if index < len(baselineLines) {
+			left = baselineLines[index]
+		}
+		if index < len(currentLines) {
+			right = currentLines[index]
+		}
+		if left == right {
+			continue
+		}
+		if differences == 0 {
+			fmt.Fprintf(report, "### %s\n\n", title)
+		}
+		differences++
+		if differences > 120 {
+			report.WriteString("(diff truncated after 120 changed line positions)\n\n")
+			return
+		}
+		fmt.Fprintf(report, "- line %d: %s\n+ line %d: %s\n", index+1, strconv.Quote(left), index+1, strconv.Quote(right))
+	}
+	if differences > 0 {
+		report.WriteByte('\n')
+	}
+}
+
+func appendGoldenHTMLDiff(report *strings.Builder, baseline, current string) {
+	if baseline == current {
+		return
+	}
+	baselineRunes, currentRunes := []rune(baseline), []rune(current)
+	limit := min(len(baselineRunes), len(currentRunes))
+	index := 0
+	for index < limit && baselineRunes[index] == currentRunes[index] {
+		index++
+	}
+	const radius = 240
+	start := max(0, index-radius)
+	baselineEnd := min(len(baselineRunes), index+radius)
+	currentEnd := min(len(currentRunes), index+radius)
+	fmt.Fprintf(report, "### HTML structure/style at first changed position %d\n\n", index+1)
+	report.WriteString("Rust baseline snippet:\n\n```text\n")
+	report.WriteString(string(baselineRunes[start:baselineEnd]))
+	report.WriteString("\n```\n\nGo snippet:\n\n```text\n")
+	report.WriteString(string(currentRunes[start:currentEnd]))
+	report.WriteString("\n```\n\n")
+}
+
+func appendGoldenImageMetrics(report *strings.Builder, title, html string) {
+	matches := goldenImageMarkup.FindAllStringSubmatchIndex(html, -1)
+	fmt.Fprintf(report, "### %s image order, dimensions, and nearby markup\n\n", title)
+	if len(matches) == 0 {
+		report.WriteString("No inline images.\n\n")
+		return
+	}
+	for index, match := range matches {
+		start := max(0, match[0]-80)
+		end := min(len(html), match[1]+80)
+		context := goldenImageDataURI.ReplaceAllString(html[start:end], "[image payload]")
+		fmt.Fprintf(report, "- image %d: %sx%s; context `%s`\n", index+1, html[match[2]:match[3]], html[match[4]:match[5]], context)
+	}
+	report.WriteByte('\n')
+}
+
+func equalGoldenImageMetrics(left, right string) bool {
+	leftMatches := goldenImageMarkup.FindAllStringSubmatch(left, -1)
+	rightMatches := goldenImageMarkup.FindAllStringSubmatch(right, -1)
+	if len(leftMatches) != len(rightMatches) {
+		return false
+	}
+	for index := range leftMatches {
+		if leftMatches[index][1] != rightMatches[index][1] || leftMatches[index][2] != rightMatches[index][2] {
+			return false
+		}
+	}
+	return true
 }
 
 func collectPDFGoldenInputs(t *testing.T, root string) []string {

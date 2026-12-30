@@ -45,7 +45,10 @@ func NewRouter(database *sql.DB, runtime config.AppConfig, authentication auth.A
 	engine.HandleMethodNotAllowed = true
 	engine.Use(api.requestLog(), api.recoverPanic())
 
-	engine.NoRoute(func(c *gin.Context) { c.Status(http.StatusNotFound) })
+	engine.NoRoute(func(c *gin.Context) {
+		c.Status(http.StatusNotFound)
+		c.Writer.WriteHeaderNow()
+	})
 	engine.NoMethod(func(c *gin.Context) {
 		methods := api.allowedMethods(engine, c.Request.URL.Path)
 		if len(methods) != 0 {

@@ -1,8 +1,6 @@
-# Golden snapshots
+# Rust revision 59 PDF baseline snapshots
 
-Committed expected outputs for the regression harness. Tests compare current output byte-for-byte with these files through `tests/support/mod.rs`.
+These expected PDF outputs were captured from the Rust `pdf-text-v59` pipeline. The native Go comparison test reads them and writes a categorized Actions report with text and markup diffs plus image order and dimensions. Review that report before changing canonical outputs; there is no automatic golden-update command.
 
 - `extraction/<fixture>/`: extracted text, first page, sanitized HTML, Markdown, promotion classification, and page count for each fixture PDF. Inline `data:image/...` payloads are stored as a SHA-256 digest and length so large images stay reviewable; any byte change still fails.
 - `output/`: RSS XML and export ZIP bytes produced from a fixed database, clock, and ZIP timestamp.
-
-Run `UPDATE_GOLDEN=1 cargo test` only for an intentional output change, and review every golden diff in the pull request. Refactoring changes must leave these files untouched.
