@@ -46,7 +46,9 @@ func TestFormatTimestampMatchesChronoAutoSI(t *testing.T) {
 		{123_456_000, "2026-12-30T14:15:16.123456+00:00"},
 		{123_456_789, "2026-12-30T14:15:16.123456789+00:00"},
 	} {
-		value := time.Date(2026, 12, 30, 14, 15, 16, tc.nanoseconds, time.FixedZone("offset", 3600))
+		// A non-UTC input must be converted to the UTC instant before writing
+		// the chrono-compatible +00:00 representation.
+		value := time.Date(2026, 12, 30, 15, 15, 16, tc.nanoseconds, time.FixedZone("offset", 3600))
 		if got := FormatTimestamp(value); got != tc.want {
 			t.Errorf("FormatTimestamp(%d) = %q, want %q", tc.nanoseconds, got, tc.want)
 		}

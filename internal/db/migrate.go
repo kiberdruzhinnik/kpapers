@@ -69,13 +69,23 @@ func MigrateFS(ctx context.Context, database *sql.DB, source fs.FS) error {
 	for _, item := range loaded {
 		byVersion[item.version] = item
 	}
-	for version, record := range applied {
-		item, ok := byVersion[version]
-		if !ok {
-			return fmt.Errorf("applied migration %d is missing from source", version)
+	// Check source versions in order first. When a migration body changed and
+	// later migrations are absent from an injected source, report the checksum
+	// mismatch at the earliest common version instead of a map-order-dependent
+	// missing migration error.
+	for _, item := range loaded {
+		if record, ok := applied[item.version]; ok && !bytes.Equal(record.checksum, item.checksum) {
+			return fmt.Errorf("migration %d checksum does not match applied migration", item.version)
 		}
-		if !bytes.Equal(record.checksum, item.checksum) {
-			return fmt.Errorf("migration %d checksum does not match applied migration", version)
+	}
+	appliedVersions := make([]int64, 0, len(applied))
+	for version := range applied {
+		appliedVersions = append(appliedVersions, version)
+	}
+	sort.Slice(appliedVersions, func(i, j int) bool { return appliedVersions[i] < appliedVersions[j] })
+	for _, version := range appliedVersions {
+		if _, ok := byVersion[version]; !ok {
+			return fmt.Errorf("applied migration %d is missing from source", version)
 		}
 	}
 	for _, item := range loaded {
