@@ -31,8 +31,14 @@ for line in metadata_path.read_text(encoding="utf-8").splitlines():
 
 if metadata.get("registry") != "crates.io":
     raise SystemExit("native pdf_oxide source must come from crates.io")
-if metadata.get("cargo_lock_checksum") != metadata.get("tarball_sha256"):
-    raise SystemExit("native pdf_oxide archive hash differs from the original Cargo.lock checksum")
+if metadata.get("registry_checksum") != metadata.get("tarball_sha256"):
+    raise SystemExit("native pdf_oxide archive hash differs from the crates.io registry checksum")
+if not metadata.get("baseline_cargo_lock_version") or not metadata.get("baseline_cargo_lock_checksum"):
+    raise SystemExit("Rust baseline pdf_oxide Cargo.lock provenance is missing")
+if len(metadata["baseline_cargo_lock_checksum"]) != 64:
+    raise SystemExit("Rust baseline pdf_oxide Cargo.lock checksum is not a SHA-256 value")
+if len(metadata["registry_checksum"]) != 64 or len(metadata["tarball_sha256"]) != 64:
+    raise SystemExit("target pdf_oxide archive checksum is not a SHA-256 value")
 if not metadata.get("version") or not metadata.get("features"):
     raise SystemExit("native pdf_oxide version or feature set is missing")
 PY
