@@ -147,6 +147,28 @@ func TestBodyRightEdgeRejectsSparseAndNarrowPages(t *testing.T) {
 	}
 }
 
+func TestBodyTextSizeAndHeadingCandidatesUseSizeStyleAndIsolation(t *testing.T) {
+	if got := bodyTextSize([][]StyledLine{{
+		testStyledLine("Body one", 12, 50, 250, false, false),
+		testStyledLine("Body two", 12, 50, 250, false, false),
+		testStyledLine("Large title", 22, 50, 250, true, false),
+	}}); got != 12 {
+		t.Fatalf("body text size = %v", got)
+	}
+	if !isHeadingCandidate(testStyledLine("Bold heading", 13, 50, 250, true, false), 12) {
+		t.Fatal("slightly larger bold line was not recognized as a heading")
+	}
+	if !isHeadingCandidate(testStyledLine("Short label:", 13, 50, 250, false, false), 12) {
+		t.Fatal("short colon heading was not recognized")
+	}
+	if !isHeadingCandidate(StyledLine{Runs: []StyledRun{{Text: "Isolated title"}}, Size: 17, GapBefore: 20}, 12) {
+		t.Fatal("large isolated line was not recognized as a heading")
+	}
+	if isHeadingCandidate(testStyledLine("Ordinary body", 12, 50, 250, false, false), 12) {
+		t.Fatal("ordinary body line was treated as a heading")
+	}
+}
+
 func TestPageBoundaryContinuationUsesTextLayoutAndStyle(t *testing.T) {
 	previous := testStyledLine("... государствах, все их поглотило проклятие", 12, 85, 508, false, false)
 	next := testStyledLine("Востока — вечная варварская угроза", 12, 85, 500, false, false)
@@ -378,6 +400,27 @@ func TestQuoteRuleMarksAndExpandsQuoteSpansAcrossImage(t *testing.T) {
 	expandQuoteSpans(pages, images)
 	if !pages[0][1].QuoteMember || !images[0][0].QuoteMember {
 		t.Fatalf("quote span was not expanded: %#v %#v", pages, images)
+	}
+}
+
+func TestQuoteSpanExpandsAcrossPageBoundaryAndKeepsOutsideTextUnmarked(t *testing.T) {
+	start := testStyledLine("Quoted passage begins,", 12, 60, 300, false, false)
+	start.Y, start.QuoteMember = 300, true
+	continued := testStyledLine("continues on next page.", 12, 54, 300, false, false)
+	continued.Y = 400
+	end := testStyledLine("last quoted sentence.", 12, 54, 300, false, false)
+	end.Y, end.QuoteMember = 350, true
+	after := testStyledLine("Ordinary text after quote.", 12, 50, 300, false, false)
+	after.Y = 300
+	pages := [][]StyledLine{{start}, {continued, end, after}}
+	imageY := float32(375)
+	images := [][]PositionedImage{{}, {{Y: &imageY}}}
+	expandQuoteSpans(pages, images)
+	if !pages[1][0].QuoteMember || !pages[1][1].QuoteMember || pages[1][2].QuoteMember {
+		t.Fatalf("page-spanning quote membership = %#v", pages[1])
+	}
+	if !images[1][0].QuoteMember {
+		t.Fatal("image inside page-spanning quote was not marked")
 	}
 }
 
