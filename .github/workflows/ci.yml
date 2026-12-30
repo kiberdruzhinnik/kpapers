@@ -33,6 +33,28 @@ jobs:
       - name: Test configuration and domain packages
         run: go test ./internal/config ./internal/domain ./internal/proxy ./internal/services ./internal/logging
 
+      - name: Run Go checks
+        run: ./scripts/check-go.sh
+
+      - name: Verify static checker rejects a dynamic ELF
+        run: |
+          set -euo pipefail
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          cat > "$temp_dir/main.go" <<'GO'
+          package main
+          /*
+          #include <stdio.h>
+          */
+          import "C"
+          func main() { C.puts(C.CString("dynamic-check")) }
+          GO
+          CGO_ENABLED=1 go build -o "$temp_dir/dynamic-elf" "$temp_dir/main.go"
+          if ./scripts/check-static-binary.sh "$temp_dir/dynamic-elf"; then
+            echo "static binary checker accepted a dynamic ELF" >&2
+            exit 1
+          fi
+
       - name: Upload resolved module files
         uses: actions/upload-artifact@v4
         with:
