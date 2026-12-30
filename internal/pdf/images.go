@@ -462,11 +462,11 @@ func cropRenderedPage(rendered image.Image, media, crop Rect) (image.Image, bool
 	}
 	scaleX := float64(pageBounds.Dx()) / float64(media.Width)
 	scaleY := float64(pageBounds.Dy()) / float64(media.Height)
-	x0 := pageBounds.Min.X + int(math.Floor(float64(relative.X)*scaleX))
-	x1 := pageBounds.Min.X + int(math.Ceil(float64(relative.Right())*scaleX))
+	x0 := pageBounds.Min.X + int(math.Round(float64(relative.X)*scaleX))
+	x1 := x0 + int(math.Round(float64(relative.Width)*scaleX))
 	// PDF page-space Y increases upward; rendered PNG rows increase downward.
-	y0 := pageBounds.Min.Y + int(math.Floor(float64(media.Height-relative.Bottom())*scaleY))
-	y1 := pageBounds.Min.Y + int(math.Ceil(float64(media.Height-relative.Y)*scaleY))
+	y0 := pageBounds.Min.Y + int(math.Round(float64(media.Height-relative.Bottom())*scaleY))
+	y1 := y0 + int(math.Round(float64(relative.Height)*scaleY))
 	region := image.Rect(x0, y0, x1, y1).Intersect(pageBounds)
 	if region.Empty() || uint64(region.Dx())*uint64(region.Dy()) > 4_000_000 {
 		return nil, false

@@ -63,10 +63,8 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 		if tryRepairWrappedURL(lines, uri, rects) {
 			continue
 		}
-		if tryRepairInlineURL(lines, uri, rects) {
-			continue
-		}
 		if !hasDifferentLinkRows(rects) {
+			tryRepairInlineURL(lines, uri, rects)
 			continue
 		}
 

@@ -284,6 +284,16 @@ func TestCropRegionAndRenderedPageCropRespectPDFCoordinates(t *testing.T) {
 	}
 }
 
+func TestRenderedPageCropRoundsTheRegionSizeOnce(t *testing.T) {
+	media := NewRect(0, 0, 480, 480)
+	crop := NewRect(10.4, 15.4, 50.2, 40.2)
+	rendered := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
+	cut, ok := cropRenderedPage(rendered, media, crop)
+	if !ok || cut.Bounds().Dx() != 105 || cut.Bounds().Dy() != 84 {
+		t.Fatalf("fractional rendered crop = %#v, %t; want 105x84", cut, ok)
+	}
+}
+
 func TestRenderBudgetRejectsHugeAndNonFinitePages(t *testing.T) {
 	if !RenderBudgetAllowsPage(NewRect(0, 0, 595, 842)) {
 		t.Fatal("ordinary page was rejected")
