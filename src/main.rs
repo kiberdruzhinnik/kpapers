@@ -1194,9 +1194,7 @@ mod tests {
         )
         .expect("write Rust ground-truth vectors");
 
-        sqlx::query(
-            "INSERT INTO feeds (id, slug, display_name, description) VALUES (?, ?, ?, ?)",
-        )
+        sqlx::query("INSERT INTO feeds (id, slug, display_name, description) VALUES (?, ?, ?, ?)")
         .bind("baseline-feed")
         .bind("baseline-feed")
         .bind("Baseline feed")
