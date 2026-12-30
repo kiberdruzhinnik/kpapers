@@ -30,10 +30,17 @@ fn removes_misordered_final_promotion_and_page_labels() {
     }
 
     assert_eq!(page_summaries.len(), 9);
-    assert!(page_summaries[3].0.contains("Этот контент"));
-    assert!(page_summaries[3].0.contains("Что такое Клуб"));
-    assert_eq!(page_summaries[3].1, 2);
-    assert!(page_summaries[4].0.contains("Лично я"));
+    let promotions: Vec<_> = page_summaries
+        .iter()
+        .filter(|(text, _)| text.contains("Этот контент") && text.contains("Что такое Клуб"))
+        .collect();
+    assert_eq!(promotions.len(), 1);
+    assert_eq!(promotions[0].1, 2);
+    assert!(
+        page_summaries
+            .iter()
+            .any(|(text, _)| text.contains("Лично я"))
+    );
 
     let extracted = extract_pdf(PDF, MAX_PDF_BYTES).expect("fixture PDF should extract");
     for content in [

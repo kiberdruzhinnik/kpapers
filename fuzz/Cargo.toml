@@ -59,6 +59,3 @@ bench = false
 
 [workspace]
 members = ["."]
-
-[patch.crates-io]
-pdf_oxide = { path = "../vendor/pdf_oxide" }

@@ -1,5 +1,5 @@
 use pdf_oxide::geometry::Rect;
-use pdf_oxide::layout::TextLine;
+use pdf_oxide::layout::{FontWeight, TextLine};
 use spellbook::Dictionary;
 use std::sync::OnceLock;
 
@@ -64,54 +64,154 @@ pub(super) fn mark_lines_with_quote_rules(lines: &mut [StyledLine], rules: &[Rec
     }
 }
 
+pub(super) fn rejoin_split_decimals(lines: &mut [TextLine], is_linked: impl Fn(Rect) -> bool) {
+    for line in lines {
+        let mut index = 0;
+        let mut changed = false;
+        while index + 1 < line.words.len() {
+            if decimal_gap(&line.words, index)
+                && !is_linked(line.words[index].bbox)
+                && !is_linked(line.words[index + 1].bbox)
+            {
+                let mut right = line.words.remove(index + 1);
+                let left = &mut line.words[index];
+                let end = left.bbox.right();
+                if let Some(last) = left.chars.last() {
+                    let mut dot = last.clone();
+                    dot.char = '.';
+                    dot.synthetic = true;
+                    dot.bbox.x = end;
+                    dot.bbox.width = right.bbox.x - end;
+                    left.chars.push(dot);
+                    left.chars.append(&mut right.chars);
+                }
+                left.text.push('.');
+                left.text.push_str(&right.text);
+                if !left
+                    .chars
+                    .iter()
+                    .map(|glyph| glyph.char)
+                    .eq(left.text.chars())
+                {
+                    left.chars.clear();
+                }
+                left.bbox = left.bbox.union(&right.bbox);
+                changed = true;
+            }
+            index += 1;
+        }
+        if changed {
+            super::links::sync_line_text(line);
+        }
+    }
+}
+
+fn decimal_gap(words: &[pdf_oxide::layout::Word], index: usize) -> bool {
+    let left = &words[index];
+    let right = &words[index + 1];
+    let size = left.avg_font_size;
+    let other_size = right.avg_font_size;
+    let gap = right.bbox.x - left.bbox.right();
+    if left.text.is_empty()
+        || !(1..=2).contains(&right.text.len())
+        || !left
+            .text
+            .bytes()
+            .chain(right.text.bytes())
+            .all(|byte| byte.is_ascii_digit())
+        || size.min(other_size) < size.max(other_size) * 0.85
+        || !(gap > size * 0.4 && gap < size * 1.3)
+    {
+        return false;
+    }
+
+    let vertical = left.bbox.union(&right.bbox);
+    let band = Rect::new(left.bbox.right(), vertical.y, gap, vertical.height);
+    !words
+        .iter()
+        .enumerate()
+        .any(|(i, word)| i != index && i != index + 1 && band.intersects(&word.bbox))
+}
+
 pub(super) fn text_lines_to_styled_lines(lines: Vec<TextLine>) -> Vec<StyledLine> {
     let mut styled = Vec::with_capacity(lines.len());
     let mut previous_top = None;
     let mut quote_stack = Vec::new();
     for line in lines {
-        let mut runs = Vec::new();
-        let mut previous_word: Option<(&str, f32)> = None;
-        let mut previous_word_style = None;
-        let mut previous_word_closed_quote = false;
-        for word in &line.words {
-            let text = word.text.trim();
+        let mut runs: Vec<StyledRun> = Vec::new();
+        let mut previous_right = 0.0;
+        let mut previous_closed_quote = false;
+        let mut size = 1.0_f32;
+        let mut push_run = |text: &str, bbox: Rect, font_size: f32, bold: bool, italic: bool| {
+            let text = text.trim();
             if text.is_empty() {
-                continue;
+                return;
             }
-            if let Some((previous_text, previous_right)) = previous_word
+            if let Some(previous) = runs.last()
                 && (should_insert_word_space(
-                    previous_text,
+                    &previous.text,
                     text,
-                    word.bbox.x - previous_right,
-                    word.avg_font_size,
-                ) || (previous_word_closed_quote
-                    && text.chars().next().is_some_and(char::is_alphanumeric)))
+                    bbox.x - previous_right,
+                    font_size,
+                ) || (previous_closed_quote && text.starts_with(char::is_alphanumeric)))
             {
-                let (previous_bold, previous_italic) = previous_word_style.unwrap_or_default();
                 runs.push(StyledRun {
                     text: " ".into(),
-                    bold: previous_bold && word.is_bold,
-                    italic: previous_italic && word.is_italic,
+                    bold: previous.bold && bold,
+                    italic: previous.italic && italic,
                 });
             }
             runs.push(StyledRun {
                 text: text.into(),
-                bold: word.is_bold,
-                italic: word.is_italic,
+                bold,
+                italic,
             });
-            previous_word_closed_quote = update_quote_stack(text, &mut quote_stack);
-            previous_word = Some((text, word.bbox.x + word.bbox.width));
-            previous_word_style = Some((word.is_bold, word.is_italic));
+            previous_closed_quote = update_quote_stack(text, &mut quote_stack);
+            previous_right = bbox.right();
+            size = size.max(font_size);
+        };
+        for word in &line.words {
+            if word.chars.is_empty()
+                || !word
+                    .chars
+                    .iter()
+                    .map(|glyph| glyph.char)
+                    .eq(word.text.chars())
+            {
+                push_run(
+                    &word.text,
+                    word.bbox,
+                    word.avg_font_size,
+                    word.is_bold,
+                    word.is_italic,
+                );
+                continue;
+            }
+
+            // Recover span seams inside words merged by the upstream extractor.
+            for glyphs in word.chars.chunk_by(|left, right| {
+                left.sequence == right.sequence
+                    && left.font_weight == right.font_weight
+                    && left.is_italic == right.is_italic
+                    && left.font_size.to_bits() == right.font_size.to_bits()
+            }) {
+                let first = &glyphs[0];
+                let bbox = glyphs[1..]
+                    .iter()
+                    .fold(first.bbox, |bbox, glyph| bbox.union(&glyph.bbox));
+                let text: String = glyphs.iter().map(|glyph| glyph.char).collect();
+                push_run(
+                    &text,
+                    bbox,
+                    first.font_size,
+                    first.font_weight == FontWeight::Bold,
+                    first.is_italic,
+                );
+            }
         }
         if runs.is_empty() {
             continue;
         }
-        let size = line
-            .words
-            .iter()
-            .map(|word| word.avg_font_size)
-            .fold(0.0_f32, f32::max)
-            .max(1.0);
         let gap_before = previous_top
             .map(|top: f32| (top - line.bbox.y).max(0.0))
             .unwrap_or(0.0);
@@ -1083,6 +1183,80 @@ pub(super) fn expand_quote_spans(
 #[cfg(test)]
 #[allow(unused_imports)]
 mod tests {
+    fn test_word(text: &str, x: f32, size: f32) -> pdf_oxide::layout::Word {
+        use pdf_oxide::layout::{TextChar, Word};
+        Word::from_chars(
+            text.chars()
+                .enumerate()
+                .map(|(index, ch)| {
+                    TextChar::simple(
+                        ch,
+                        Rect::new(x + index as f32 * 5.0, 0.0, 5.0, size),
+                        "Fixture".into(),
+                        size,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn merged_word_restores_styles_size_spacing_and_uses_word_fallback() {
+        let mut glyphs = test_word("AbC", 0.0, 10.0).chars;
+        glyphs[0].font_weight = FontWeight::Bold;
+        glyphs[0].font_size = 12.0;
+        glyphs[1].bbox.x += 3.0;
+        glyphs[2].bbox.x += 3.0;
+        glyphs[2].font_weight = FontWeight::Bold;
+        glyphs[2].is_italic = true;
+        let word = pdf_oxide::layout::Word::from_chars(glyphs);
+        let mut stale_word = word.clone();
+        stale_word.text = "replacement".into();
+        stale_word.is_bold = true;
+        let lines = text_lines_to_styled_lines(vec![
+            TextLine::new(vec![word]),
+            TextLine::new(vec![stale_word]),
+        ]);
+        assert_eq!(lines[0].text(), "A bC");
+        assert_eq!(lines[0].size, 12.0);
+        assert!(lines[0].runs[0].bold);
+        assert!(!lines[0].runs[2].bold);
+        assert!(lines[0].runs[3].bold && lines[0].runs[3].italic);
+        assert_eq!(lines[1].text(), "replacement");
+        assert!(lines[1].runs[0].bold);
+    }
+
+    #[test]
+    fn joins_decimal_digits_only_at_a_clear_compatible_gap() {
+        let left = test_word("12", 0.0, 10.0);
+        let right = test_word("34", 16.0, 10.0);
+        let mut line = TextLine::new(vec![left.clone(), right.clone()]);
+        rejoin_split_decimals(std::slice::from_mut(&mut line), |bbox| bbox.x == 16.0);
+        assert_eq!(line.text, "12 34");
+        rejoin_split_decimals(std::slice::from_mut(&mut line), |_| false);
+        assert_eq!(line.text, "12.34");
+        assert!(
+            line.words[0]
+                .chars
+                .iter()
+                .map(|glyph| glyph.char)
+                .eq(line.text.chars())
+        );
+        for rest in [
+            vec![test_word("34", 25.0, 10.0)],
+            vec![test_word("34", 16.0, 8.0)],
+            vec![test_word("ab", 16.0, 10.0)],
+            vec![right, test_word("x", 11.0, 10.0)],
+        ] {
+            let mut words = vec![left.clone()];
+            words.extend(rest);
+            let mut line = TextLine::new(words);
+            let expected = line.text.clone();
+            rejoin_split_decimals(std::slice::from_mut(&mut line), |_| false);
+            assert_eq!(line.text, expected);
+        }
+    }
+
     use super::*;
     use crate::pdf::ExtractedText;
     use crate::pdf::extract::*;

@@ -1,4 +1,4 @@
-use pdf_oxide::PdfDocument;
+use pdf_oxide::{PdfDocument, object::Object};
 
 use super::ExtractedText;
 use super::images::{ImageBudget, extract_pdf_page_images, extract_vector_page_images};
@@ -13,7 +13,7 @@ use super::site::newsdesk::strip_trailing_sponsr_navigation;
 use super::site::skladchik::remove_skladchik_ad_pages;
 use super::site::sponsr::{strip_sponsr_branding, strip_sponsr_preamble};
 
-pub(super) const EXTRACTION_PIPELINE_REVISION: u32 = 58;
+pub(super) const EXTRACTION_PIPELINE_REVISION: u32 = 59;
 
 pub fn cache_fingerprint(source_fingerprint: &str) -> String {
     format!("pdf-text-v{EXTRACTION_PIPELINE_REVISION}:pdf_oxide:{source_fingerprint}")
@@ -46,7 +46,60 @@ pub fn extract_pdf(bytes: &[u8], maximum_bytes: usize) -> Result<ExtractedText, 
         page_images.push(images);
     }
 
+    if let Some(order) = encrypted_page_order(&document, page_count) {
+        let mut extracted: Vec<_> = pages.into_iter().zip(page_images).map(Some).collect();
+        (pages, page_images) = order
+            .into_iter()
+            .filter_map(|index| extracted[index].take())
+            .unzip();
+    }
     finalize_pages_with_images(pages, page_images, page_count)
+}
+
+fn encrypted_page_order(document: &PdfDocument, page_count: usize) -> Option<Vec<usize>> {
+    if !document.is_encrypted() {
+        return None;
+    }
+    let catalog = document.catalog().ok()?;
+    let root = document
+        .resolve_object(catalog.as_dict()?.get("Pages")?)
+        .ok()?;
+    let root = root.as_dict()?;
+    let kids = root.get("Kids")?;
+    kids.as_reference()?;
+    let kids = document.resolve_object(kids).ok()?;
+    let count = document
+        .resolve_object(root.get("Count")?)
+        .ok()?
+        .as_integer()?;
+    let kids = kids.as_array()?;
+    if kids.len() != page_count
+        || kids.iter().any(|kid| {
+            document.resolve_object(kid).ok().and_then(|object| {
+                object
+                    .as_dict()?
+                    .get("Type")?
+                    .as_name()
+                    .map(|name| name == "Page")
+            }) != Some(true)
+        })
+    {
+        return None;
+    }
+    flat_page_order(kids, count)
+}
+
+fn flat_page_order(kids: &[Object], count: i64) -> Option<Vec<usize>> {
+    if usize::try_from(count).ok()? != kids.len() {
+        return None;
+    }
+    let refs: Vec<_> = kids
+        .iter()
+        .map(Object::as_reference)
+        .collect::<Option<_>>()?;
+    let mut indices: Vec<_> = (0..refs.len()).collect();
+    indices.sort_by_key(|&index| (refs[index].id, refs[index].r#gen));
+    Some(indices)
 }
 
 fn validate_page_tree_root(document: &PdfDocument) -> Result<(), String> {
@@ -83,7 +136,7 @@ pub(super) fn extract_pdf_page(
             page_index + 1
         )
     })?;
-    super::links::repair_wrapped_urls(document, page_index, &mut lines);
+    super::links::repair_page_text(document, page_index, &mut lines);
     let mut lines = text_lines_to_styled_lines(lines);
     if let Ok(paths) = document.extract_paths(page_index) {
         let rules = paths
@@ -179,6 +232,21 @@ pub(super) fn strip_images_above_first_content_line(
 #[cfg(test)]
 #[allow(unused_imports)]
 mod tests {
+    #[test]
+    fn flat_page_order_sorts_refs_and_checks_shape() {
+        use pdf_oxide::object::ObjectRef;
+
+        let low = Object::Reference(ObjectRef { id: 2, r#gen: 0 });
+        let high = Object::Reference(ObjectRef { id: 3, r#gen: 0 });
+        assert_eq!(
+            flat_page_order(&[low.clone(), high.clone()], 2),
+            Some(vec![0, 1])
+        );
+        assert_eq!(flat_page_order(&[high.clone(), low], 2), Some(vec![1, 0]));
+        assert_eq!(flat_page_order(std::slice::from_ref(&high), 2), None);
+        assert_eq!(flat_page_order(&[Object::Array(vec![high])], 1), None);
+    }
+
     use super::*;
     use crate::pdf::ExtractedText;
     use crate::pdf::images::*;
@@ -305,7 +373,7 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v58:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v59:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v57:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v56:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v53:pdf_oxide:{source}"));

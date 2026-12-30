@@ -1,0 +1,6 @@
+schema: spec-driven
+created: 2026-12-30
+skip_specs: true
+goal: Revert to original upstream crates.io pdf_oxide with zero vendor patches,
+  omitting upstream pdf_oxide fuzz bugs and keeping current extraction as close
+  as possible.

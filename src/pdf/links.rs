@@ -1,14 +1,13 @@
 use pdf_oxide::PdfDocument;
 use pdf_oxide::annotations::LinkAction;
-use pdf_oxide::layout::TextLine;
+use pdf_oxide::geometry::Rect;
+use pdf_oxide::layout::{FontWeight, TextChar, TextLine, Word};
 use std::{collections::BTreeMap, ops::Range};
 
-/// Recover a visibly printed URL split over two link rectangles. The visible
-/// text must match the target closely, so ordinary linked labels stay intact.
-pub(super) fn repair_wrapped_urls(document: &PdfDocument, page: usize, lines: &mut [TextLine]) {
-    let Ok(annotations) = document.get_annotations(page) else {
-        return;
-    };
+/// Recover split decimal boxes and wrapped links using the page annotations
+/// to keep numeric URL fragments out of decimal reconstruction.
+pub(super) fn repair_page_text(document: &PdfDocument, page: usize, lines: &mut [TextLine]) {
+    let annotations = document.get_annotations(page).unwrap_or_default();
     let mut targets = BTreeMap::new();
     for annotation in annotations {
         let (Some(LinkAction::Uri(uri)), Some(rect)) = (annotation.action, annotation.rect) else {
@@ -19,29 +18,94 @@ pub(super) fn repair_wrapped_urls(document: &PdfDocument, page: usize, lines: &m
         }
     }
 
+    super::layout::rejoin_split_decimals(lines, |bbox| {
+        targets
+            .values()
+            .flatten()
+            .any(|&rect| rect_contains(rect, bbox))
+    });
+    repair_wrapped_urls(lines, targets);
+}
+
+fn repair_wrapped_urls(lines: &mut [TextLine], targets: BTreeMap<String, Vec<[f64; 4]>>) {
     for (uri, rects) in targets {
-        let Some((first, upper, lower)) = wrapped_word_ranges(lines, &rects) else {
-            continue;
-        };
-        let left = joined_words(&lines[first], upper.clone());
-        let right = joined_words(&lines[first + 1], lower.clone());
-        let Some(target) = corrected_url(&uri, &left, &right) else {
-            continue;
-        };
-        let Some(punctuation) = lines[first + 1].words.get(lower.end) else {
-            continue;
-        };
-        if !punctuation
-            .text
-            .chars()
-            .all(|ch| matches!(ch, ')' | ']' | ',' | '.' | ';'))
-        {
+        if try_repair_wrapped_url(lines, &uri, &rects) {
             continue;
         }
-        let text = format!("{target}{}", punctuation.text);
-        replace_words(&mut lines[first], upper, &text);
-        lines[first + 1].words.drain(..=lower.end);
+
+        if !rects.windows(2).any(|pair| pair[0][1] != pair[1][1]) {
+            continue;
+        }
+
+        // A merged word can include glyphs on both sides of the annotation
+        // boundary. Keep a split only on lines changed by a validated repair.
+        let mut candidate = lines.to_vec();
+        for line in &mut candidate {
+            let words = std::mem::take(&mut line.words);
+            for word in words {
+                let inside =
+                    |glyph: &TextChar| rects.iter().any(|rect| rect_contains(*rect, glyph.bbox));
+                if word
+                    .chars
+                    .iter()
+                    .map(|glyph| glyph.char)
+                    .eq(word.text.chars())
+                    && word
+                        .chars
+                        .windows(2)
+                        .any(|pair| inside(&pair[0]) != inside(&pair[1]))
+                {
+                    line.words.extend(
+                        word.chars
+                            .chunk_by(|a, b| inside(a) == inside(b))
+                            .map(|glyphs| Word::from_chars(glyphs.to_vec())),
+                    );
+                } else {
+                    line.words.push(word);
+                }
+            }
+        }
+        if try_repair_wrapped_url(&mut candidate, &uri, &rects) {
+            for (line, repaired) in lines.iter_mut().zip(candidate) {
+                if line.text != repaired.text {
+                    *line = repaired;
+                }
+            }
+        }
     }
+}
+
+fn try_repair_wrapped_url(lines: &mut [TextLine], uri: &str, rects: &[[f64; 4]]) -> bool {
+    let Some((first, upper, lower)) = wrapped_word_ranges(lines, rects) else {
+        return false;
+    };
+    let left = joined_words(&lines[first], upper.clone());
+    let right = joined_words(&lines[first + 1], lower.clone());
+    let Some(target) = corrected_url(uri, &left, &right) else {
+        return false;
+    };
+    let Some(punctuation) = lines[first + 1].words.get(lower.end) else {
+        return false;
+    };
+    if !punctuation
+        .text
+        .chars()
+        .all(|ch| matches!(ch, ')' | ']' | ',' | '.' | ';'))
+    {
+        return false;
+    }
+
+    let text = format!("{target}{}", punctuation.text);
+    replace_words(&mut lines[first], upper, &text);
+    lines[first + 1].words.drain(..=lower.end);
+    sync_line_text(&mut lines[first + 1]);
+    true
+}
+
+fn rect_contains([x1, y1, x2, y2]: [f64; 4], bbox: Rect) -> bool {
+    let x = f64::from(bbox.x + bbox.width / 2.0);
+    let y = f64::from(bbox.y);
+    (x1..=x2).contains(&x) && (y1..=y2).contains(&y)
 }
 
 fn wrapped_word_ranges(
@@ -49,12 +113,10 @@ fn wrapped_word_ranges(
     rects: &[[f64; 4]],
 ) -> Option<(usize, Range<usize>, Range<usize>)> {
     let mut hits = BTreeMap::<usize, Range<usize>>::new();
-    for [x1, y1, x2, y2] in rects.iter().copied() {
+    for &rect in rects {
         for (line_idx, line) in lines.iter().enumerate() {
             for (index, word) in line.words.iter().enumerate() {
-                let x = f64::from(word.bbox.x + word.bbox.width / 2.0);
-                let y = f64::from(word.bbox.y);
-                if (x1..=x2).contains(&x) && (y1..=y2).contains(&y) {
+                if rect_contains(rect, word.bbox) {
                     let hit = hits.entry(line_idx).or_insert(index..index);
                     hit.start = hit.start.min(index);
                     hit.end = hit.end.max(index + 1);
@@ -114,5 +176,99 @@ fn replace_words(line: &mut TextLine, range: Range<usize>, text: &str) {
     let word = &mut line.words[range.start];
     word.bbox.width = right - word.bbox.x;
     word.text = text.to_owned();
+    // The replacement includes characters from the lower line and the link
+    // target. Give it the original upper word's style and display bounds.
+    let width = word.bbox.width / text.chars().count() as f32;
+    word.chars = text
+        .chars()
+        .enumerate()
+        .map(|(index, ch)| {
+            let mut glyph = TextChar::simple(
+                ch,
+                Rect::new(
+                    word.bbox.x + index as f32 * width,
+                    word.bbox.y,
+                    width,
+                    word.bbox.height,
+                ),
+                word.dominant_font.clone(),
+                word.avg_font_size,
+            );
+            glyph.font_weight = if word.is_bold {
+                FontWeight::Bold
+            } else {
+                FontWeight::Normal
+            };
+            glyph.is_italic = word.is_italic;
+            glyph.synthetic = true;
+            glyph
+        })
+        .collect();
     line.words.drain(range.start + 1..range.end);
+    sync_line_text(line);
+}
+
+pub(super) fn sync_line_text(line: &mut TextLine) {
+    line.text = line
+        .words
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(text: &str, x: f32, y: f32) -> Word {
+        Word::from_chars(
+            text.chars()
+                .enumerate()
+                .map(|(index, ch)| {
+                    TextChar::simple(
+                        ch,
+                        Rect::new(x + index as f32, y, 1.0, 10.0),
+                        "Fixture".into(),
+                        10.0,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn repaired_wrapped_url_keeps_word_characters_and_line_text_in_sync() {
+        let uri = "https://example.com/long-path-part-end";
+        let mut lines = [
+            TextLine::new(vec![
+                word("See", 0.0, 20.0),
+                word("example.com/", 10.0, 20.0),
+                word("long-path-", 22.0, 20.0),
+            ]),
+            TextLine::new(vec![
+                word("part", 0.0, 0.0),
+                word("end)", 4.0, 0.0),
+                word("after", 12.0, 0.0),
+            ]),
+        ];
+        let targets = BTreeMap::from([(
+            uri.to_owned(),
+            vec![[9.0, 19.0, 32.0, 21.0], [0.0, 0.0, 7.0, 1.0]],
+        )]);
+        repair_wrapped_urls(&mut lines, targets);
+
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[1].text, "example.com/long-path-part-end)");
+        assert_eq!(lines[0].text, "See example.com/long-path-part-end)");
+        assert_eq!(lines[1].text, "after");
+        for word in lines.iter().flat_map(|line| &line.words) {
+            assert!(
+                word.chars
+                    .iter()
+                    .map(|glyph| glyph.char)
+                    .eq(word.text.chars())
+            );
+        }
+    }
 }
