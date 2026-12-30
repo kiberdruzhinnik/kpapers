@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,6 +24,11 @@ func testRouter(t *testing.T) *gin.Engine {
 	runtime := config.FromLookup(func(name string) (string, bool) { return "", false })
 	runtime.PublicBaseURL = "https://kpapers.example"
 	runtime.E2EFixtureMode = true
+	return testRouterWithRuntime(t, database, runtime)
+}
+
+func testRouterWithRuntime(t *testing.T, database *sql.DB, runtime config.AppConfig) *gin.Engine {
+	t.Helper()
 	passwordHash := "$argon2id$v=19$m=19456,t=2,p=1$AQEBAQEBAQEBAQEBAQEBAQ$gU6q4SSknyIca4APZ1i3UtP0/uH+4cvfdSY+F5MDR/Q"
 	authentication, err := auth.FromConfig(config.FromLookup(func(name string) (string, bool) {
 		switch name {
@@ -39,6 +48,41 @@ func testRouter(t *testing.T) *gin.Engine {
 		t.Fatal(err)
 	}
 	return NewRouter(database, runtime, authentication, nil)
+}
+
+func TestPublicDownloadRedirectIsEmpty307(t *testing.T) {
+	root := t.TempDir()
+	folder := filepath.Join(root, "demo")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "article.pdf"), []byte("%PDF-fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("E2E_FIXTURE_MODE", "true")
+	t.Setenv("E2E_FIXTURE_DIR", root)
+
+	database := testdb.New(t)
+	testdb.Scope(t, database, "feed", "Feed", "month", 2026, 12)
+	if _, err := database.ExecContext(context.Background(), "UPDATE feed_months SET source_url=? WHERE id=?", "fixture://demo/", "month"); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Document(t, database, "doc", "month", "article.pdf", "article.pdf", "publish", "success", nil)
+	testdb.Cache(t, database, "doc", "source text", "<p>source text</p>")
+
+	runtime := config.FromLookup(func(name string) (string, bool) { return "", false })
+	runtime.E2EFixtureMode = true
+	runtime.E2EFixtureDir = &root
+	response := request(testRouterWithRuntime(t, database, runtime), http.MethodGet, "/documents/doc/download", "", nil)
+	if response.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("download status = %d, want 307", response.Code)
+	}
+	if got, want := response.Header().Get("Location"), "https://fixture.invalid/demo/article.pdf"; got != want {
+		t.Fatalf("download Location = %q, want %q", got, want)
+	}
+	if response.Body.Len() != 0 {
+		t.Fatalf("download redirect body = %q, want empty", response.Body.String())
+	}
 }
 
 func request(router http.Handler, method, target, cookie string, body []byte) *httptest.ResponseRecorder {
