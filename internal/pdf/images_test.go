@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
+	"math"
 	"strings"
 	"testing"
 )
@@ -80,7 +82,7 @@ func TestOptimizePDFImageDecodesPngAlphaAndEmitsBaselineJpeg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := image.Decode(bytes.NewReader(encoded))
+	decoded, _, err := image.Decode(bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +111,23 @@ func TestOptimizeDecodedImageUsesRounded1200PixelResize(t *testing.T) {
 	}
 }
 
+func TestOptimizePDFImageDecodesJpegRecords(t *testing.T) {
+	source := image.NewRGBA(image.Rect(0, 0, 20, 10))
+	for y := 0; y < 10; y++ {
+		for x := 0; x < 20; x++ {
+			source.SetRGBA(x, y, color.RGBA{R: 30, G: 160, B: 90, A: 255})
+		}
+	}
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, source, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	uri, width, height, keep, err := OptimizePDFImage(PDFImageRecord{Width: 20, Height: 10, Format: "jpeg", Data: encoded.Bytes()})
+	if err != nil || !keep || width != 20 || height != 10 || !strings.HasPrefix(uri, "data:image/jpeg;base64,") {
+		t.Fatalf("optimized JPEG = (%d, %d, %t, %v)", width, height, keep, err)
+	}
+}
+
 func TestDecodePDFImageSupportsGrayRGBAndCMYKRawPixels(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -129,6 +148,22 @@ func TestDecodePDFImageSupportsGrayRGBAndCMYKRawPixels(t *testing.T) {
 				t.Fatalf("raw pixel = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestProcessPDFImageRecordsChargesBudgetsAndPreservesPlacement(t *testing.T) {
+	placement := NewRect(10, 20, 30, 40)
+	record := PDFImageRecord{
+		Width: 2, Height: 2, Format: "raw", Colorspace: "DeviceRGB", BitsPerComponent: 8,
+		Data: []byte{30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140}, Placement: &placement,
+	}
+	budget := &ImageBudget{}
+	images := processPDFImageRecords([]PDFImageRecord{record}, budget)
+	if len(images) != 1 || images[0].Y == nil || *images[0].Y != 40 || !isSafeInlineJPEGImageMarkup(images[0].HTML) {
+		t.Fatalf("positioned PDF image = %#v", images)
+	}
+	if budget.Count != 1 || budget.Pixels != 4 || budget.InlineBytes != len(images[0].HTML) {
+		t.Fatalf("PDF image budget = %#v", budget)
 	}
 }
 
@@ -185,9 +220,73 @@ func TestInlineJPEGMarkupRequiresFixedDataURIShape(t *testing.T) {
 	for _, invalid := range []string{
 		"<img src=\"https://example.com/image.jpg\" alt=\"\" width=\"12\" height=\"8\" style=\"max-width:100%;height:auto\">",
 		"<img src=\"data:image/jpeg;base64,YQ==\" alt=\"x\" width=\"12\" height=\"8\" style=\"max-width:100%;height:auto\">",
+		"<img src=\"data:image/jpeg;base64,YQ==\" onerror=\"alert(1)\" alt=\"\" width=\"12\" height=\"8\" style=\"max-width:100%;height:auto\">",
+		"<img src=\"data:image/jpeg;base64,YQ==\" alt=\"\" width=\"1201\" height=\"8\" style=\"max-width:100%;height:auto\">",
 	} {
 		if isSafeInlineJPEGImageMarkup(invalid) {
 			t.Errorf("unsafe image markup accepted: %s", invalid)
 		}
+	}
+	if _, ok := inlineJPEGImageHTML("https://example.test/image.jpg", 12, 8); ok {
+		t.Fatal("external image URL was accepted")
+	}
+	if _, ok := inlineJPEGImageHTML("data:image/jpeg;base64,YQ==\" onerror=\"alert(1)", 12, 8); ok {
+		t.Fatal("image attribute injection was accepted")
+	}
+}
+
+func TestVectorFigureSelectionUsesRenderedBoundsAndTextIsolation(t *testing.T) {
+	media := NewRect(0, 0, 595, 842)
+	path := RenderedPathRecord{BBox: NewRect(50, 300, 500, 150)}
+	lines := []StyledLine{{Y: 500}, {Y: 250}}
+	figures := extractVectorFigures([]RenderedPathRecord{path}, media, lines)
+	if len(figures) != 1 || figures[0].BBox != path.BBox || figures[0].Crop != NewRect(48, 298, 504, 154) {
+		t.Fatalf("isolated vector figure = %#v", figures)
+	}
+	for _, candidate := range []RenderedPathRecord{
+		{BBox: NewRect(50, 300, 200, 150)},
+		{BBox: NewRect(50, 300, 500, 79)},
+		{BBox: NewRect(50, 300, 500, 150)},
+		{BBox: NewRect(-1, 300, 500, 150)},
+	} {
+		nearText := []StyledLine{{Y: 500}, {Y: candidate.BBox.Y + candidate.BBox.Height}}
+		if got := extractVectorFigures([]RenderedPathRecord{candidate}, media, nearText); len(got) != 0 {
+			t.Errorf("unisolated or undersized path accepted: %#v", candidate)
+		}
+	}
+}
+
+func TestCropRegionAndRenderedPageCropRespectPDFCoordinates(t *testing.T) {
+	media := NewRect(10, 20, 595, 842)
+	crop := NewRect(20, 40, 100, 200)
+	if got, ok := CropRegionPoints(media, crop); !ok || got != NewRect(10, 20, 100, 200) {
+		t.Fatalf("media-relative crop = %#v, %t", got, ok)
+	}
+	rendered := image.NewRGBA(image.Rect(0, 0, 595, 842))
+	for y := 0; y < 842; y++ {
+		for x := 0; x < 595; x++ {
+			rendered.SetRGBA(x, y, color.RGBA{R: uint8(x % 255), G: uint8(y % 255), B: 12, A: 255})
+		}
+	}
+	pageMedia := NewRect(0, 0, 595, 842)
+	pageCrop := NewRect(10, 20, 100, 200)
+	cut, ok := cropRenderedPage(rendered, pageMedia, pageCrop)
+	if !ok || cut.Bounds().Dx() != 100 || cut.Bounds().Dy() != 200 {
+		t.Fatalf("rendered crop = %#v, %t", cut, ok)
+	}
+	if got := cut.At(0, 0); got != rendered.At(10, 622) {
+		t.Fatalf("crop top-left pixel = %#v, want rendered pixel %#v", got, rendered.At(10, 622))
+	}
+}
+
+func TestRenderBudgetRejectsHugeAndNonFinitePages(t *testing.T) {
+	if !RenderBudgetAllowsPage(NewRect(0, 0, 595, 842)) {
+		t.Fatal("ordinary page was rejected")
+	}
+	if RenderBudgetAllowsPage(NewRect(0, 0, 12_608, 16_806)) {
+		t.Fatal("oversized page was accepted")
+	}
+	if RenderBudgetAllowsPage(NewRect(float32(math.NaN()), 0, 595, 842)) {
+		t.Fatal("non-finite page was accepted")
 	}
 }

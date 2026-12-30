@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	imagedraw "image/draw"
 	"image/jpeg"
 	"image/png"
+	"math"
+	"strconv"
 	"strings"
 
 	xdraw "golang.org/x/image/draw"
@@ -45,6 +48,16 @@ type PDFImageRecord struct {
 	BitsPerComponent int
 	Data             []byte
 	Placement        *Rect
+}
+
+// RenderedPathRecord carries the stroke-inflated bounds of one vector path.
+type RenderedPathRecord struct {
+	BBox Rect
+}
+
+type vectorFigure struct {
+	BBox Rect
+	Crop Rect
 }
 
 // ImageWithinBudget validates an image's source dimensions and charges its
@@ -250,16 +263,164 @@ func isSkladchikBanner(source image.Image) bool {
 }
 
 func inlineJPEGImageHTML(dataURI string, width, height int) (string, bool) {
+	if width <= 0 || width > maxInlineImageWidth || height <= 0 || height > maxPDFImageDimension {
+		return "", false
+	}
 	markup := fmt.Sprintf("<img src=\"%s\" alt=\"\" width=\"%d\" height=\"%d\" style=\"max-width:100%%;height:auto\">", dataURI, width, height)
 	return markup, isSafeInlineJPEGImageMarkup(markup)
 }
 
 func isSafeInlineJPEGImageMarkup(markup string) bool {
-	if !strings.HasPrefix(markup, "<img src=\"data:image/jpeg;base64,") {
+	attributes, found := strings.CutPrefix(markup, "<img src=\"data:image/jpeg;base64,")
+	if !found {
 		return false
 	}
-	if !strings.HasSuffix(markup, "\" style=\"max-width:100%;height:auto\">") {
+	encoded, attributes, found := strings.Cut(attributes, "\" alt=\"\" width=\"")
+	if !found {
 		return false
 	}
-	return strings.Count(markup, "<img ") == 1 && strings.Count(markup, "data:image/jpeg;base64,") == 1
+	if _, err := base64.StdEncoding.DecodeString(encoded); err != nil {
+		return false
+	}
+	widthText, attributes, found := strings.Cut(attributes, "\" height=\"")
+	if !found || !allDecimalDigits(widthText) {
+		return false
+	}
+	heightText, style, found := strings.Cut(attributes, "\" style=\"")
+	if !found || !allDecimalDigits(heightText) || style != "max-width:100%;height:auto\">" {
+		return false
+	}
+	width, widthErr := strconv.Atoi(widthText)
+	height, heightErr := strconv.Atoi(heightText)
+	return widthErr == nil && heightErr == nil && width > 0 && width <= maxInlineImageWidth && height > 0 && height <= maxPDFImageDimension
+}
+
+func allDecimalDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, character := range value {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func processPDFImageRecords(records []PDFImageRecord, budget *ImageBudget) []PositionedImage {
+	positioned := make([]PositionedImage, 0, len(records))
+	for _, record := range records {
+		if !ReserveImageSlot(budget) {
+			break
+		}
+		if !ImageWithinBudget(record.Width, record.Height, budget) {
+			continue
+		}
+		uri, width, height, keep, err := OptimizePDFImage(record)
+		if err != nil || !keep {
+			continue
+		}
+		markup, safe := inlineJPEGImageHTML(uri, width, height)
+		if !safe || !InlineImageWithinBudget(markup, budget) {
+			continue
+		}
+		var y *float32
+		if record.Placement != nil {
+			center := record.Placement.Y + record.Placement.Height/2
+			y = &center
+		}
+		positioned = append(positioned, PositionedImage{Y: y, HTML: markup})
+	}
+	return positioned
+}
+
+func extractVectorFigures(paths []RenderedPathRecord, media Rect, lines []StyledLine) []vectorFigure {
+	pageWidth := media.Width
+	if pageWidth <= 0 || !finiteFloat32(media.X) || !finiteFloat32(media.Y) || !finiteFloat32(media.Width) || !finiteFloat32(media.Height) {
+		return nil
+	}
+	figures := make([]vectorFigure, 0)
+	for _, path := range paths {
+		bbox := path.BBox
+		if !finiteFloat32(bbox.X) || !finiteFloat32(bbox.Y) || !finiteFloat32(bbox.Width) || !finiteFloat32(bbox.Height) ||
+			bbox.Width < pageWidth*0.45 || bbox.Height < 80 || bbox.Width*bbox.Height < 10_000 ||
+			bbox.X < media.X || bbox.Y < media.Y || bbox.Right() > media.Right() || bbox.Bottom() > media.Bottom() {
+			continue
+		}
+		var nearestLineAbove, nearestLineBelow *float32
+		for index := range lines {
+			lineY := lines[index].Y
+			if lineY >= bbox.Bottom() && (nearestLineAbove == nil || lineY < *nearestLineAbove) {
+				nearestLineAbove = &lineY
+			}
+			if lineY <= bbox.Y && (nearestLineBelow == nil || lineY > *nearestLineBelow) {
+				nearestLineBelow = &lineY
+			}
+		}
+		if nearestLineAbove == nil || nearestLineBelow == nil || *nearestLineAbove-bbox.Bottom() < 2 || bbox.Y-*nearestLineBelow < 2 {
+			continue
+		}
+		left := max(bbox.X-2, media.X)
+		bottom := max(bbox.Y-2, media.Y)
+		right := min(bbox.Right()+2, media.Right())
+		top := min(bbox.Bottom()+2, media.Bottom())
+		figures = append(figures, vectorFigure{
+			BBox: bbox,
+			Crop: NewRect(left, bottom, right-left, top-bottom),
+		})
+	}
+	return figures
+}
+
+// RenderBudgetAllowsPage bounds the full-page PNG allocation at the vector
+// figure render DPI before calling pdf_oxide.
+func RenderBudgetAllowsPage(media Rect) bool {
+	if !finiteFloat32(media.X) || !finiteFloat32(media.Y) || !finiteFloat32(media.Width) || !finiteFloat32(media.Height) || media.Width <= 0 || media.Height <= 0 {
+		return false
+	}
+	width := math.Ceil(float64(media.Width) * 150 / 72)
+	height := math.Ceil(float64(media.Height) * 150 / 72)
+	return width > 0 && height > 0 && width*height <= 4_000_000
+}
+
+// CropRegionPoints converts a page-space crop to media-box-relative points.
+func CropRegionPoints(media, crop Rect) (Rect, bool) {
+	if !finiteFloat32(media.X) || !finiteFloat32(media.Y) || !finiteFloat32(crop.X) || !finiteFloat32(crop.Y) ||
+		!finiteFloat32(media.Width) || !finiteFloat32(media.Height) || !finiteFloat32(crop.Width) || !finiteFloat32(crop.Height) ||
+		media.Width <= 0 || media.Height <= 0 || crop.Width <= 0 || crop.Height <= 0 {
+		return Rect{}, false
+	}
+	return NewRect(crop.X-media.X, crop.Y-media.Y, crop.Width, crop.Height), true
+}
+
+func cropRenderedPage(rendered image.Image, media, crop Rect) (image.Image, bool) {
+	if rendered == nil || media.Width <= 0 || media.Height <= 0 {
+		return nil, false
+	}
+	relative, ok := CropRegionPoints(media, crop)
+	if !ok {
+		return nil, false
+	}
+	pageBounds := rendered.Bounds()
+	if pageBounds.Empty() {
+		return nil, false
+	}
+	scaleX := float64(pageBounds.Dx()) / float64(media.Width)
+	scaleY := float64(pageBounds.Dy()) / float64(media.Height)
+	x0 := pageBounds.Min.X + int(math.Floor(float64(relative.X)*scaleX))
+	x1 := pageBounds.Min.X + int(math.Ceil(float64(relative.Right())*scaleX))
+	// PDF page-space Y increases upward; rendered PNG rows increase downward.
+	y0 := pageBounds.Min.Y + int(math.Floor(float64(media.Height-relative.Bottom())*scaleY))
+	y1 := pageBounds.Min.Y + int(math.Ceil(float64(media.Height-relative.Y)*scaleY))
+	region := image.Rect(x0, y0, x1, y1).Intersect(pageBounds)
+	if region.Empty() || uint64(region.Dx())*uint64(region.Dy()) > 4_000_000 {
+		return nil, false
+	}
+	result := image.NewRGBA(image.Rect(0, 0, region.Dx(), region.Dy()))
+	imagedraw.Draw(result, result.Bounds(), rendered, region.Min, imagedraw.Src)
+	return result, true
+}
+
+func finiteFloat32(value float32) bool {
+	return !math.IsNaN(float64(value)) && !math.IsInf(float64(value), 0)
 }

@@ -15,6 +15,10 @@ type documentReader interface {
 	ExtractPage(index int) (PageLayout, error)
 }
 
+type pageImageReader interface {
+	ExtractPageImages(index int, lines []StyledLine, budget *ImageBudget) ([]PositionedImage, error)
+}
+
 // Document holds the native reader and the input slice for the reader's full
 // lifetime. Keeping content reachable also protects the OpenFromBytes cgo call
 // from early finalization while native code establishes ownership.
@@ -46,4 +50,17 @@ func (document *Document) ExtractPage(index int) (PageLayout, error) {
 		return PageLayout{}, errors.New("PDF document is closed")
 	}
 	return document.reader.ExtractPage(index)
+}
+
+// ExtractPageImages returns safe inline images associated with one page.
+// Vector figures are considered when the page has no retained raster images.
+func (document *Document) ExtractPageImages(index int, lines []StyledLine, budget *ImageBudget) ([]PositionedImage, error) {
+	if document == nil || document.reader == nil {
+		return nil, errors.New("PDF document is closed")
+	}
+	reader, ok := document.reader.(pageImageReader)
+	if !ok {
+		return nil, ErrNativeUnavailable
+	}
+	return reader.ExtractPageImages(index, lines, budget)
 }

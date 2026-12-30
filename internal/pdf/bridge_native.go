@@ -3,8 +3,10 @@
 package pdf
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image/png"
 	"log/slog"
 	"math"
 	"runtime"
@@ -148,6 +150,86 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 		"fallback_words", page.Consistency.FallbackWordCount,
 		"missing_characters", page.Consistency.MissingCharacters)
 	return page, nil
+}
+
+func (document nativeDocument) ExtractPageImages(index int, lines []StyledLine, budget *ImageBudget) ([]PositionedImage, error) {
+	images, err := document.document.Images(index)
+	if err != nil {
+		slog.Warn("PDF page image extraction failed; continuing with text", "event", "pdf_image_extract_failed", "page", index+1, "error", err.Error())
+	} else {
+		records := make([]PDFImageRecord, 0, len(images))
+		for _, source := range images {
+			record := PDFImageRecord{
+				Width: source.Width, Height: source.Height, Format: source.Format,
+				Colorspace: source.Colorspace, BitsPerComponent: source.BitsPerComponent,
+				Data: source.Data,
+			}
+			if source.BBox != nil {
+				placement := NewRect(source.BBox.X, source.BBox.Y, source.BBox.Width, source.BBox.Height)
+				record.Placement = &placement
+			}
+			records = append(records, record)
+		}
+		positioned := processPDFImageRecords(records, budget)
+		if len(positioned) > 0 {
+			return positioned, nil
+		}
+	}
+
+	page, err := document.document.PageInfo(index)
+	if err != nil {
+		return nil, nil
+	}
+	media := NewRect(page.MediaBox.X, page.MediaBox.Y, page.MediaBox.Width, page.MediaBox.Height)
+	paths, err := document.document.ExtractPaths(index)
+	if err != nil {
+		return nil, nil
+	}
+	renderedPaths := make([]RenderedPathRecord, 0, len(paths))
+	for _, path := range paths {
+		renderedPaths = append(renderedPaths, RenderedPathRecord{BBox: NewRect(path.RenderedX, path.RenderedY, path.RenderedW, path.RenderedH)})
+	}
+	figures := extractVectorFigures(renderedPaths, media, lines)
+	if len(figures) == 0 || !RenderBudgetAllowsPage(media) {
+		return nil, nil
+	}
+	rendered, err := document.document.RenderPageWithOptions(index, pdfoxide.RenderOptions{
+		Dpi: 150, Format: pdfoxide.RenderFormatPng,
+	}.WithAnnotationsOff())
+	if err != nil {
+		return nil, nil
+	}
+	defer rendered.Close()
+	data, err := rendered.Bytes()
+	if err != nil {
+		return nil, nil
+	}
+	pageImage, err := png.Decode(bytes.NewReader(data))
+	if err != nil || pageImage.Bounds().Dx() == 0 || pageImage.Bounds().Dy() == 0 {
+		return nil, nil
+	}
+
+	positioned := make([]PositionedImage, 0, len(figures))
+	for _, figure := range figures {
+		if !ReserveImageSlot(budget) {
+			break
+		}
+		crop, ok := cropRenderedPage(pageImage, media, figure.Crop)
+		if !ok || !ImageWithinBudget(crop.Bounds().Dx(), crop.Bounds().Dy(), budget) {
+			continue
+		}
+		uri, width, height, err := OptimizeDecodedImage(crop)
+		if err != nil {
+			continue
+		}
+		markup, safe := inlineJPEGImageHTML(uri, width, height)
+		if !safe || !InlineImageWithinBudget(markup, budget) {
+			continue
+		}
+		center := figure.BBox.Y + figure.BBox.Height/2
+		positioned = append(positioned, PositionedImage{Y: &center, HTML: markup})
+	}
+	return positioned, nil
 }
 
 func charRotation(character pdfoxide.Char) float32 {
