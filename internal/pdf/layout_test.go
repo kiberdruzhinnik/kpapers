@@ -237,6 +237,25 @@ func TestPageBoundaryContinuationGoldenCases(t *testing.T) {
 	}
 }
 
+func TestPageBoundaryContinuationReportedUppercaseCases(t *testing.T) {
+	bodyRight := float32(550)
+	cases := [][2]string{
+		{"... посадить некоторых и напугать многих представителей группы", "Вэнса, Тиля, Маска и всех остальных прагматиков."},
+		{"... случае реализации действий в адрес Пекина (Москвы,", "Тегерана и далее нужно понимать последствия."},
+		{"... ибо если вы помогаете Его", "Превосходительству Генерал-Адмиралу."},
+		{"... самое безопасное место для форсирования", "Мары (это участок на границе Кении и Танзании)."},
+		{"... послания покойного", "Баффетта акционерам и уроки китайского."},
+		{"... упомянутом ув. Петром", "Риме. Речь об Акта Диурна."},
+	}
+	for _, pair := range cases {
+		previous := testStyledLine(pair[0], 12, 85, 508, false, false)
+		next := testStyledLine(pair[1], 12, 85, 500, false, false)
+		if !pageBoundaryContinues(previous, next, 12, &bodyRight) {
+			t.Errorf("reported uppercase continuation rejected: %q / %q", pair[0], pair[1])
+		}
+	}
+}
+
 func TestPageBoundaryContinuationRejectsUnrelatedCapitalizedParagraphs(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -363,6 +382,12 @@ func TestLargeGapRecognizesHonorificAndRejectsCompletedOrIncompatibleText(t *tes
 	next.Runs[0].Bold = true
 	if largeGapContinuesSentence(previous, next) {
 		t.Fatal("style mismatch continued across a large gap")
+	}
+	if !largeGapContinuesSentence(testStyledLine("Рассказчик продолжил", 15, 50, 490, false, false), testStyledLine("«важную историю»", 15, 50, 490, false, false)) {
+		t.Fatal("unfinished sentence before an opening quote was not continued")
+	}
+	if largeGapContinuesSentence(testStyledLine("Составное слово содержитнеув.", 15, 50, 490, false, false), testStyledLine("Продолжение начинается здесь.", 15, 50, 490, false, false)) {
+		t.Fatal("embedded abbreviation continued across a large gap")
 	}
 }
 
