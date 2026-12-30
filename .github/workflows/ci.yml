@@ -250,6 +250,9 @@ jobs:
     name: Browser and RSS integration
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -330,19 +333,18 @@ jobs:
           fi
           test ! -e .env.quickstart
 
-      - name: Check out Rust API rollback baseline
-        uses: actions/checkout@v4
+      - name: Log in to GHCR for the Rust rollback image
+        uses: docker/login-action@v3
         with:
-          ref: e5db18fc39a275adae7086ad6836e1388df03d8f
-          path: .tmp/rust-baseline
-
-      - name: Build Rust API rollback image
-        run: docker buildx build --load --file .tmp/rust-baseline/Dockerfile.api --tag kpapers-api:rust-baseline .tmp/rust-baseline
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run SQLite upgrade and rollback integration
         run: |
+          docker pull ghcr.io/kiberdruzhinnik/kpapers-api:sha-e5db18f
           docker pull python:3.13-alpine
           python3 tests/e2e/migration_rollback.py
         env:
           MIGRATION_E2E_GO_API_IMAGE: kpapers-api:e2e
-          MIGRATION_E2E_RUST_API_IMAGE: kpapers-api:rust-baseline
+          MIGRATION_E2E_RUST_API_IMAGE: ghcr.io/kiberdruzhinnik/kpapers-api:sha-e5db18f

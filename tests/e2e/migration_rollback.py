@@ -20,9 +20,12 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_DATABASE = ROOT / "testdata/baseline/rust-migrated.sqlite"
-PDF_PATH = ROOT / "tests/fixtures/pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf"
+PDF_PATH = ROOT / "fuzz/corpus/pdf_bytes/article-alpha.pdf"
 API_IMAGE = os.environ.get("MIGRATION_E2E_GO_API_IMAGE", "kpapers-api:e2e")
-RUST_API_IMAGE = os.environ.get("MIGRATION_E2E_RUST_API_IMAGE", "kpapers-api:rust-baseline")
+RUST_API_IMAGE = os.environ.get(
+    "MIGRATION_E2E_RUST_API_IMAGE",
+    "ghcr.io/kiberdruzhinnik/kpapers-api:sha-e5db18f",
+)
 FOLDER = "migration"
 MONTH_ID = "baseline-month"
 DOCUMENT_ID = "baseline-document"
