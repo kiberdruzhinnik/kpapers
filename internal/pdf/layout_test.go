@@ -373,6 +373,19 @@ func TestPagesToTextKeepsContinuationAndParagraphBoundariesDistinct(t *testing.T
 	}
 }
 
+func TestPagesToTextJoinsWrappedLinesAndKeepsLargeGapParagraphsSeparate(t *testing.T) {
+	previous := testStyledLine("Предыдущая часть заканчивается запятой,", 12, 50, 250, false, false)
+	next := testStyledLine("и продолжение текста", 12, 50, 250, false, false)
+	next.GapBefore = 32
+	paragraph := testStyledLine("Новый абзац после точки.", 12, 50, 250, false, false)
+	paragraph.GapBefore = 32
+	got := pagesToText([][]StyledLine{{previous, next, paragraph}})
+	want := "Предыдущая часть заканчивается запятой, и продолжение текста\n\nНовый абзац после точки."
+	if got != want {
+		t.Fatalf("wrapped line / paragraph text = %q, want %q", got, want)
+	}
+}
+
 func TestPagesToTextReconstructsDiscretionaryAndPreservedHyphens(t *testing.T) {
 	if err := InitializeHunspell(); err != nil {
 		t.Fatal(err)
