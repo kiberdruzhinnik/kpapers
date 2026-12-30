@@ -678,7 +678,7 @@ The system SHALL omit recognizable CrimsonAnalytics branding and publication dat
 - **THEN** extracted text and published HTML omit the branding and metadata and begin with the article headline
 
 ### Requirement: Preserve lexical hyphens across visual line wraps
-The system SHALL retain lexical hyphens when a hyphenated Russian word or compound is split across visual lines or adjacent PDF pages, without adding whitespace around the hyphen. It SHALL remove a line-ending hyphen when Russian lexical data identifies the joined fragments as a word and the hyphen represents discretionary wrapping.
+The system SHALL retain lexical hyphens when a hyphenated Russian word or compound is split across visual lines or adjacent PDF pages, without adding whitespace around the hyphen. It SHALL remove a line-ending hyphen only when Russian lexical data identifies the joined fragments as a word and rejects the hyphenated form. When lexical classification is inconclusive or either fragment is not a Russian word, the system SHALL preserve the hyphen and join the continuation without whitespace.
 
 #### Scenario: Russian lexical compound wraps between its components
 - **WHEN** a PDF line ends with `проповедники-` and the next line begins with `фундаменталисты`
@@ -711,6 +711,22 @@ The system SHALL retain lexical hyphens when a hyphenated Russian word or compou
 #### Scenario: Hyphen reconstruction works across a page boundary
 - **WHEN** a lexical or discretionary Russian hyphen break occurs between adjacent PDF pages
 - **THEN** extracted text and published HTML apply the same lexical classification and joining behavior as for a break within a page
+
+#### Scenario: Numeric prefix hyphen before a lowercase Cyrillic continuation
+- **WHEN** a visual line or page ends with `18-` and the next begins with `летняя`
+- **THEN** extracted text and published HTML preserve the hyphen and contain `18-летняя` without whitespace around the hyphen
+
+#### Scenario: Latin or mixed-script stem hyphen before a lowercase continuation
+- **WHEN** a visual line ends with a stem containing non-Cyrillic letters or digits followed by a hyphen, such as `PDF-` or `18-` with Latin continuation, and Russian lexical data does not confirm a discretionary join
+- **THEN** extracted text and published HTML preserve the hyphen and join the fragments without whitespace
+
+#### Scenario: Unrecognized Russian fragments retain their hyphen
+- **WHEN** a visual line ends with Cyrillic fragments joined by a hyphen whose concatenated and hyphenated forms are both unrecognized by Russian lexical data
+- **THEN** extracted text and published HTML preserve the hyphen and join the fragments without whitespace
+
+#### Scenario: Line hyphen is not removed when next fragment is not a lexical continuation
+- **WHEN** a line ends with a non-Russian or numeric stem and hyphen and the next line begins with an uppercase or non-letter character that does not establish a hyphenated line continuation
+- **THEN** the hyphen is preserved and normal line or paragraph separation rules apply without stripping the hyphen
 
 ### Requirement: Preserve supported public folder input hosts
 The system SHALL continue accepting configured public folder input URLs only on `cloud.mail.ru` and `disk.yandex.ru`, subject to their existing URL shape and validation rules. Download destination host policy SHALL NOT broaden input URL validation.

@@ -362,34 +362,38 @@ pub(super) fn hyphenated_line_continuation(previous: &str, next: &str) -> bool {
             || lexical_line_hyphen(previous, next))
 }
 
+fn line_hyphen_fragments<'a>(previous: &'a str, next: &'a str) -> Option<(&'a str, &'a str)> {
+    let left = previous
+        .trim_end()
+        .strip_suffix(['-', '‐', '‑'])?
+        .rsplit(|ch: char| !ch.is_alphabetic())
+        .next()?;
+    let right = next
+        .trim_start()
+        .split(|ch: char| !ch.is_alphabetic())
+        .next()?;
+    Some((left, right))
+}
+
+fn russian_dictionary() -> Option<&'static Dictionary> {
+    RUSSIAN_DICTIONARY
+        .get_or_init(|| Dictionary::new(RUSSIAN_AFFIXES, RUSSIAN_WORDS).ok())
+        .as_ref()
+}
+
 pub(super) fn lexical_line_hyphen(previous: &str, next: &str) -> bool {
-    let previous = previous.trim_end();
-    let next = next.trim_start();
-    let Some(left) = previous
-        .strip_suffix(['-', '‐', '‑'])
-        .and_then(|word| word.rsplit(|ch: char| !ch.is_alphabetic()).next())
-    else {
+    let Some((left, right)) = line_hyphen_fragments(previous, next) else {
         return false;
     };
-    let Some(right) = next.split(|ch: char| !ch.is_alphabetic()).next() else {
-        return false;
-    };
-    if left.is_empty() || right.is_empty() || !is_russian_word(left) || !is_russian_word(right) {
+    if !is_russian_word(left) || !is_russian_word(right) {
         return false;
     }
-
-    let joined = format!("{left}{right}").to_lowercase();
-    let hyphenated = format!("{left}-{right}").to_lowercase();
-    let dictionary =
-        RUSSIAN_DICTIONARY.get_or_init(|| Dictionary::new(RUSSIAN_AFFIXES, RUSSIAN_WORDS).ok());
-    let Some(dictionary) = dictionary.as_ref() else {
+    let Some(dictionary) = russian_dictionary() else {
         return true;
     };
-    let joined_is_word = dictionary.check(&joined);
-    let hyphenated_is_word = dictionary.check(&hyphenated);
+    let joined_is_word = dictionary.check(&format!("{left}{right}").to_lowercase());
+    let hyphenated_is_word = dictionary.check(&format!("{left}-{right}").to_lowercase());
 
-    // Only remove the hyphen when the lexicon supports the joined form and
-    // rejects the hyphenated form. Ambiguous and unknown forms retain it.
     preserve_russian_hyphen(joined_is_word, hyphenated_is_word)
 }
 
@@ -405,11 +409,18 @@ pub(super) fn is_russian_word(word: &str) -> bool {
 }
 
 pub(super) fn discretionary_line_hyphen(previous: &str, next: &str) -> bool {
-    if !hyphenated_line_continuation(previous, next) {
+    let Some((left, right)) = line_hyphen_fragments(previous, next) else {
+        return false;
+    };
+    if !is_russian_word(left) || !is_russian_word(right) {
         return false;
     }
+    let Some(dictionary) = russian_dictionary() else {
+        return false;
+    };
 
-    !lexical_line_hyphen(previous, next)
+    dictionary.check(&format!("{left}{right}").to_lowercase())
+        && !dictionary.check(&format!("{left}-{right}").to_lowercase())
 }
 
 pub(super) fn body_text_size(pages: &[Vec<StyledLine>]) -> f32 {
@@ -1856,8 +1867,12 @@ mod tests {
         assert!(!dictionary.check("вовторых"));
         assert!(!discretionary_line_hyphen("во-", "вторых"));
         assert!(lexical_line_hyphen("неизвестнослово-", "неизвестнаячасть"));
-        assert!(discretionary_line_hyphen("frozen-", "thawed"));
-        assert!(discretionary_line_hyphen("Rаpporteur-", "other"));
+        assert!(!discretionary_line_hyphen("frozen-", "thawed"));
+        assert!(!discretionary_line_hyphen("Rаpporteur-", "other"));
+        assert!(!discretionary_line_hyphen("18-", "летняя"));
+        assert!(!discretionary_line_hyphen("PDF-", "файл"));
+        assert!(!discretionary_line_hyphen("18‐", "летняя"));
+        assert!(!discretionary_line_hyphen("18‑", "летняя"));
 
         assert!(!preserve_russian_hyphen(true, false));
         assert!(preserve_russian_hyphen(false, true));
@@ -1903,6 +1918,53 @@ mod tests {
         }
         assert!(!extracted.full_text.contains("пристрасти-лись"));
         assert!(!extracted.full_text.contains("неискушен-ными"));
+    }
+
+    #[test]
+    fn preserves_unclassified_line_hyphens_in_text_and_html() {
+        let cases = [
+            (
+                "В районе Закамск погибла 18-",
+                "летняя девица.",
+                "В районе Закамск погибла 18-летняя девица.",
+            ),
+            (
+                "Откройте документ в формате PDF-",
+                "файл для чтения.",
+                "Откройте документ в формате PDF-файл для чтения.",
+            ),
+            (
+                "Встретилось слово неизвестнослово-",
+                "неизвестнаячасть в тексте.",
+                "Встретилось слово неизвестнослово-неизвестнаячасть в тексте.",
+            ),
+        ];
+
+        for (first, second, expected) in cases {
+            let same_page = vec![vec![line(first, 12.0), line(second, 12.0)]];
+            let page_boundary = vec![vec![line(first, 12.0)], vec![line(second, 12.0)]];
+            for pages in [same_page, page_boundary] {
+                assert_eq!(normalize_text(&pages_to_text(&pages)), expected);
+                assert_eq!(lines_to_html(&pages), format!("<p>{expected}</p>"));
+
+                let page_count = pages.len();
+                let extracted = finalize_pages(pages, page_count).unwrap();
+                assert!(
+                    extracted.full_text.contains(expected),
+                    "{}",
+                    extracted.full_text
+                );
+                assert!(extracted.html.contains(expected), "{}", extracted.html);
+            }
+        }
+
+        let non_continuation = vec![vec![
+            line("Версия 18-", 12.0),
+            line("Следующий абзац.", 12.0),
+        ]];
+        let text = normalize_text(&pages_to_text(&non_continuation));
+        assert!(text.contains("18-"), "{text}");
+        assert!(!text.contains("18-Следующий"), "{text}");
     }
 
     #[test]
