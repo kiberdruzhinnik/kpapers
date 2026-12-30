@@ -31,7 +31,7 @@ jobs:
           go list ./...
 
       - name: Test configuration and domain packages
-        run: go test ./internal/config ./internal/domain ./internal/proxy ./internal/services ./internal/logging ./internal/auth
+        run: go test ./internal/config ./internal/domain ./internal/proxy ./internal/services ./internal/logging ./internal/auth ./cmd/kpapers-api
 
       - name: Run Go checks
         run: ./scripts/check-go.sh

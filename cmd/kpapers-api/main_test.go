@@ -1,0 +1,92 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/kiberdruzhinnik/kpapers/internal/auth"
+)
+
+func TestHashPasswordFlagReadsOneLineAndPrintsPHC(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--hash-password"}, strings.NewReader("correct horse\r\nignored second line\n"), &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("run returned code=%d stderr=%q", code, stderr.String())
+	}
+	phc := strings.TrimSuffix(stdout.String(), "\n")
+	if strings.Contains(phc, "\n") || !auth.VerifyPassword("correct horse", phc) {
+		t.Fatalf("hash output did not verify or included extra lines: %q", stdout.String())
+	}
+}
+
+func TestHashPasswordFlagRejectsEmptyInputWithExactStderr(t *testing.T) {
+	for _, input := range []string{"", "\n", "\r\n", " \t\r\n"} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"--hash-password"}, strings.NewReader(input), &stdout, &stderr)
+		if code != 1 || stdout.Len() != 0 || stderr.String() != "kpapers-api: password must not be empty\n" {
+			t.Errorf("empty input %q returned code=%d stdout=%q stderr=%q", input, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestHashPasswordFlagReportsReadFailure(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--hash-password"}, failingReader{}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "kpapers-api: could not read password: ") {
+		t.Fatalf("read failure returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestHealthcheckFlagSucceedsOnAny2xxAndWritesNoOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	t.Setenv("HEALTHCHECK_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--healthcheck"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("healthy run returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestHealthcheckFlagReturnsExactStatusError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		http.Error(writer, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	t.Setenv("HEALTHCHECK_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--healthcheck"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || stderr.String() != "kpapers-api: API health check failed with status 503 Service Unavailable\n" {
+		t.Fatalf("unhealthy run returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestHealthcheckFlagReportsConnectionFailure(t *testing.T) {
+	t.Setenv("HEALTHCHECK_URL", "http://127.0.0.1:1/healthz")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--healthcheck"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "kpapers-api: health check request failed: ") {
+		t.Fatalf("connection failure returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestHashPasswordFlagTakesPrecedence(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--healthcheck", "--hash-password"}, strings.NewReader("password\n"), &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 || !auth.VerifyPassword("password", strings.TrimSpace(stdout.String())) {
+		t.Fatalf("flag precedence returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("input failed") }
+
+var _ io.Reader = failingReader{}
