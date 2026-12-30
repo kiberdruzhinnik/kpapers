@@ -1,0 +1,8 @@
+# Source archive and feature set used by the planned Go cgo bridge.
+name=pdf_oxide
+version=0.3.81
+registry=crates.io
+cargo_lock_checksum=0a0648796be9de4ed84b54edac9377b97320562607951778a5aeaff0de2d320a
+tarball_sha256=0a0648796be9de4ed84b54edac9377b97320562607951778a5aeaff0de2d320a
+features=jpeg2000,rendering
+lockfile_strategy=exact-version-and-registry-checksum-from-Cargo.lock

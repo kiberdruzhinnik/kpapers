@@ -5,11 +5,14 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export KPAPERS_BASELINE_HTTP_OUTPUT="$ROOT/testdata/baseline/http-response-corpus.json"
+export KPAPERS_BASELINE_GROUND_TRUTH_OUTPUT="$ROOT/testdata/baseline/ground-truth.json"
+export KPAPERS_BASELINE_SQLITE_OUTPUT="$ROOT/testdata/baseline/rust-migrated.sqlite"
 cargo test --locked --bin kpapers-api -- --ignored capture_http_response_corpus
 
 python3 - <<'PY'
 import json
 import re
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -61,4 +64,81 @@ if missing_cases:
     raise SystemExit("HTTP corpus does not cover router_contract cases: " + formatted)
 
 print(f"capture-baseline: {len(source_files)} PDF golden files and {len(records)} HTTP responses verified")
+
+ground_truth_path = baseline / "ground-truth.json"
+ground_truth = json.loads(ground_truth_path.read_text(encoding="utf-8"))
+for key, minimum in {
+    "url": 5,
+    "proxy_sanitized": 3,
+    "axum_rejections": 6,
+    "argon2_phc_hashes": 3,
+    "signed_kpapers_session_cookies": 3,
+}.items():
+    values = ground_truth.get(key)
+    if not isinstance(values, list) or len(values) < minimum:
+        raise SystemExit(f"ground-truth vector {key!r} is missing or incomplete")
+expected_rejections = {
+    "path_i64_invalid",
+    "query_bool_invalid",
+    "oversized_json_body",
+    "trailing_slash",
+    "wrong_method",
+    "unknown_path",
+}
+actual_rejections = {record.get("id") for record in ground_truth["axum_rejections"]}
+if actual_rejections != expected_rejections:
+    raise SystemExit("ground-truth axum rejection probes do not match the required cases")
+if any(not record.get("body_base64") for record in ground_truth["axum_rejections"]):
+    raise SystemExit("ground-truth axum rejection body is empty")
+if any(not item.get("phc", "").startswith("$argon2id$") for item in ground_truth["argon2_phc_hashes"]):
+    raise SystemExit("ground-truth Argon2 hashes must be Argon2id PHC strings")
+if any(not item.get("cookie", "").startswith("kpapers_session=") for item in ground_truth["signed_kpapers_session_cookies"]):
+    raise SystemExit("ground-truth signed session cookie is empty or malformed")
+
+sqlite_path = baseline / "rust-migrated.sqlite"
+if not sqlite_path.is_file() or sqlite_path.stat().st_size == 0:
+    raise SystemExit("Rust-migrated SQLite fixture is missing or empty")
+with sqlite3.connect(sqlite_path) as connection:
+    if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise SystemExit("Rust-migrated SQLite fixture failed integrity_check")
+    migrations = connection.execute("SELECT version FROM _sqlx_migrations ORDER BY version").fetchall()
+    if len(migrations) != 8:
+        raise SystemExit(f"expected 8 Rust SQLx migrations, found {len(migrations)}")
+    if connection.execute("SELECT count(*) FROM feeds WHERE id='baseline-feed'").fetchone()[0] != 1:
+        raise SystemExit("SQLite fixture is missing the baseline feed row")
+    if connection.execute("SELECT count(*) FROM cached_content WHERE document_id='baseline-document'").fetchone()[0] != 1:
+        raise SystemExit("SQLite fixture is missing the baseline cached-content row")
+
+print("capture-baseline: URL, proxy, rejection, Argon2, session, and migrated SQLite vectors verified")
+PY
+
+python3 - <<'PY'
+import hashlib
+import tomllib
+import urllib.request
+from pathlib import Path
+
+metadata = {}
+for line in Path("scripts/native-pdf-oxide.lock").read_text(encoding="utf-8").splitlines():
+    line = line.strip()
+    if line and not line.startswith("#"):
+        key, value = line.split("=", 1)
+        metadata[key.strip()] = value.strip()
+
+lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
+packages = [package for package in lock["package"] if package["name"] == "pdf_oxide"]
+if len(packages) != 1:
+    raise SystemExit(f"expected one pdf_oxide Cargo.lock entry, found {len(packages)}")
+package = packages[0]
+if package["version"] != metadata["version"] or package["checksum"] != metadata["cargo_lock_checksum"]:
+    raise SystemExit("native-pdf-oxide.lock does not match Cargo.lock")
+if metadata["features"] != "jpeg2000,rendering":
+    raise SystemExit("native pdf_oxide feature list changed unexpectedly")
+
+url = f"https://static.crates.io/crates/pdf_oxide/pdf_oxide-{metadata['version']}.crate"
+with urllib.request.urlopen(url, timeout=60) as response:
+    digest = hashlib.sha256(response.read()).hexdigest()
+if digest != metadata["tarball_sha256"] or digest != package["checksum"]:
+    raise SystemExit("downloaded pdf_oxide crate SHA-256 does not match the lock metadata")
+print(f"capture-baseline: pdf_oxide {metadata['version']} tarball SHA-256 verified")
 PY

@@ -367,18 +367,124 @@ mod tests {
     }
 
     fn baseline_session_cookie() -> String {
+        baseline_session_cookie_with("4102444800", "YmFzZWxpbmU")
+    }
+
+    fn baseline_session_cookie_with(expires: &str, nonce: &str) -> String {
         use hmac::Mac;
 
         const KEY: [u8; 32] = [b't'; 32];
-        const PAYLOAD: &[u8] = b"4102444800:YmFzZWxpbmU";
+        let payload = format!("{expires}:{nonce}");
         let mut mac = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(&KEY).unwrap();
-        mac.update(PAYLOAD);
-        let mut signed = PAYLOAD.to_vec();
+        mac.update(payload.as_bytes());
+        let mut signed = payload.into_bytes();
         signed.extend_from_slice(&mac.finalize().into_bytes());
         format!(
             "kpapers_session={}",
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signed)
         )
+    }
+
+    fn baseline_ground_truth(records: &[BaselineHttpRecord]) -> serde_json::Value {
+        use argon2::password_hash::{PasswordHasher, SaltString};
+        use base64::Engine;
+
+        let url_inputs = [
+            "http://h:80",
+            "https://h:443",
+            "socks5://h:1080",
+            "socks5://h:1081",
+            "http://proxy.example:8080",
+        ];
+        let urls: Vec<_> = url_inputs
+            .iter()
+            .map(|input| {
+                let url = url::Url::parse(input).unwrap();
+                serde_json::json!({
+                    "input": input,
+                    "port": url.port(),
+                    "as_str": url.as_str(),
+                })
+            })
+            .collect();
+
+        let proxy_inputs = [
+            "http://proxy.example:8080",
+            "http://alice:s3cr3t@proxy.example:8080",
+            "socks5://alice:s3cr3t@proxy.example:1080",
+        ];
+        let proxies: Vec<_> = proxy_inputs
+            .iter()
+            .map(|input| {
+                let proxy = proxy::ProxyUrl::parse(input).unwrap();
+                serde_json::json!({
+                    "input": input,
+                    "sanitized": proxy.sanitized(),
+                })
+            })
+            .collect();
+
+        let rejection_ids = [
+            "path_i64_invalid",
+            "query_bool_invalid",
+            "oversized_json_body",
+            "trailing_slash",
+            "wrong_method",
+            "unknown_path",
+        ];
+        let rejections: Vec<_> = rejection_ids
+            .iter()
+            .map(|id| {
+                let record = records.iter().find(|record| record.id == *id).unwrap();
+                serde_json::json!({
+                    "id": record.id,
+                    "method": record.method,
+                    "path": record.path,
+                    "status": record.status,
+                    "headers": record.headers,
+                    "body_base64": record.body_base64,
+                })
+            })
+            .collect();
+
+        let passwords = ["correct horse", "wrong password", "baseline example"];
+        let phc_hashes: Vec<_> = passwords
+            .iter()
+            .enumerate()
+            .map(|(index, password)| {
+                let salt_bytes = [u8::try_from(index + 1).unwrap(); 16];
+                let salt = SaltString::encode_b64(&salt_bytes).unwrap();
+                let hash = argon2::Argon2::default()
+                    .hash_password(password.as_bytes(), &salt)
+                    .unwrap()
+                    .to_string();
+                serde_json::json!({ "password": password, "salt": salt.as_str(), "phc": hash })
+            })
+            .collect();
+
+        let sessions: Vec<_> = [
+            ("4102444800", "YmFzZWxpbmU"),
+            ("4102444801", "c2Vjb25k"),
+            ("4102444802", "dGhpcmQ"),
+        ]
+        .iter()
+        .map(|(expires, nonce)| {
+            serde_json::json!({
+                "expires": expires,
+                "nonce": nonce,
+                "cookie": baseline_session_cookie_with(expires, nonce),
+            })
+        })
+        .collect();
+
+        serde_json::json!({
+            "url": urls,
+            "proxy_sanitized": proxies,
+            "axum_rejections": rejections,
+            "argon2_phc_hashes": phc_hashes,
+            "signed_kpapers_session_cookies": sessions,
+            "session_signing_key_base64": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([b't'; 32]),
+        })
     }
 
     async fn response_body(response: axum::response::Response) -> serde_json::Value {
@@ -939,9 +1045,7 @@ mod tests {
             ),
         ];
         for (id, method, path, cookie, body) in public_cases {
-            records.push(
-                capture_baseline_response(&app, id, method, path, cookie, body).await,
-            );
+            records.push(capture_baseline_response(&app, id, method, path, cookie, body).await);
         }
 
         // Keep this matrix aligned with `every_management_route_requires_a_valid_session` in
@@ -965,14 +1069,8 @@ mod tests {
                 "/api/management/searches/search/months/1/manual-url",
             ),
             (Method::POST, "/api/management/searches/search/discover"),
-            (
-                Method::GET,
-                "/api/management/settings/forum-discovery",
-            ),
-            (
-                Method::PUT,
-                "/api/management/settings/forum-discovery",
-            ),
+            (Method::GET, "/api/management/settings/forum-discovery"),
+            (Method::PUT, "/api/management/settings/forum-discovery"),
             (Method::GET, "/api/management/settings/proxy"),
             (Method::PUT, "/api/management/settings/proxy"),
             (Method::DELETE, "/api/management/settings/proxy"),
@@ -990,10 +1088,7 @@ mod tests {
             (Method::GET, "/api/management/feeds/feed/export"),
             (Method::GET, "/api/management/feeds/feed/years"),
             (Method::POST, "/api/management/feeds/feed/years"),
-            (
-                Method::DELETE,
-                "/api/management/feeds/feed/years/2026",
-            ),
+            (Method::DELETE, "/api/management/feeds/feed/years/2026"),
             (
                 Method::POST,
                 "/api/management/feeds/feed/years/2026/archive",
@@ -1006,52 +1101,22 @@ mod tests {
                 Method::POST,
                 "/api/management/feeds/feed/years/2026/refresh",
             ),
-            (
-                Method::GET,
-                "/api/management/feeds/feed/years/2026/export",
-            ),
-            (
-                Method::GET,
-                "/api/management/feeds/feed/years/2026/months",
-            ),
+            (Method::GET, "/api/management/feeds/feed/years/2026/export"),
+            (Method::GET, "/api/management/feeds/feed/years/2026/months"),
             (
                 Method::PUT,
                 "/api/management/feeds/feed/years/2026/months/1",
             ),
-            (
-                Method::GET,
-                "/api/management/months/month/documents",
-            ),
+            (Method::GET, "/api/management/months/month/documents"),
             (Method::GET, "/api/management/months/month/export"),
             (Method::DELETE, "/api/management/months/month"),
-            (
-                Method::POST,
-                "/api/management/months/month/archive",
-            ),
-            (
-                Method::POST,
-                "/api/management/months/month/restore",
-            ),
-            (
-                Method::POST,
-                "/api/management/months/month/discover",
-            ),
-            (
-                Method::POST,
-                "/api/management/months/month/refresh",
-            ),
-            (
-                Method::PUT,
-                "/api/management/documents/doc/promotion",
-            ),
-            (
-                Method::POST,
-                "/api/management/documents/doc/extract",
-            ),
-            (
-                Method::GET,
-                "/api/management/documents/doc/source",
-            ),
+            (Method::POST, "/api/management/months/month/archive"),
+            (Method::POST, "/api/management/months/month/restore"),
+            (Method::POST, "/api/management/months/month/discover"),
+            (Method::POST, "/api/management/months/month/refresh"),
+            (Method::PUT, "/api/management/documents/doc/promotion"),
+            (Method::POST, "/api/management/documents/doc/extract"),
+            (Method::GET, "/api/management/documents/doc/source"),
         ];
         for (index, (method, path)) in protected_cases.into_iter().enumerate() {
             for (cookie_id, cookie) in [
@@ -1090,20 +1155,8 @@ mod tests {
                 Some(cookie.as_str()),
                 None,
             ),
-            (
-                "trailing_slash",
-                Method::GET,
-                "/healthz/",
-                None,
-                None,
-            ),
-            (
-                "wrong_method",
-                Method::POST,
-                "/healthz",
-                None,
-                None,
-            ),
+            ("trailing_slash", Method::GET, "/healthz/", None, None),
+            ("wrong_method", Method::POST, "/healthz", None, None),
             (
                 "unknown_path",
                 Method::GET,
@@ -1113,9 +1166,7 @@ mod tests {
             ),
         ];
         for (id, method, path, cookie, body) in edge_cases {
-            records.push(
-                capture_baseline_response(&app, id, method, path, cookie, body).await,
-            );
+            records.push(capture_baseline_response(&app, id, method, path, cookie, body).await);
         }
         records.push(
             capture_baseline_response(
@@ -1129,8 +1180,94 @@ mod tests {
             .await,
         );
 
-        std::fs::write(output, serde_json::to_vec_pretty(&records).unwrap())
+        std::fs::write(&output, serde_json::to_vec_pretty(&records).unwrap())
             .expect("write HTTP baseline corpus");
+
+        let ground_truth_output = std::path::PathBuf::from(
+            std::env::var_os("KPAPERS_BASELINE_GROUND_TRUTH_OUTPUT")
+                .expect("scripts/capture-baseline.sh sets KPAPERS_BASELINE_GROUND_TRUTH_OUTPUT"),
+        );
+        let ground_truth = baseline_ground_truth(&records);
+        std::fs::write(
+            ground_truth_output,
+            serde_json::to_vec_pretty(&ground_truth).unwrap(),
+        )
+        .expect("write Rust ground-truth vectors");
+
+        sqlx::query(
+            "INSERT INTO feeds (id, slug, display_name, description) VALUES (?, ?, ?, ?)",
+        )
+        .bind("baseline-feed")
+        .bind("baseline-feed")
+        .bind("Baseline feed")
+        .bind("Ground-truth SQLite fixture")
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO feed_years (feed_id, year) VALUES (?, ?)")
+            .bind("baseline-feed")
+            .bind(2026_i64)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO feed_months (id, feed_id, year, month, provider, source_url) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind("baseline-month")
+        .bind("baseline-feed")
+        .bind(2026_i64)
+        .bind(1_i64)
+        .bind("yandex_disk")
+        .bind("https://disk.yandex.ru/d/baseline")
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO source_documents \
+             (id, month_id, source_path, filename, source_url, content_fingerprint, size_bytes, \
+              publication_date, extraction_status) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind("baseline-document")
+        .bind("baseline-month")
+        .bind("/baseline.pdf")
+        .bind("baseline.pdf")
+        .bind("https://fixture.invalid/baseline.pdf")
+        .bind("source-fingerprint-v1")
+        .bind(4096_i64)
+        .bind("2026-01-15")
+        .bind("success")
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cached_content \
+             (document_id, content_fingerprint, extracted_text, first_page_text, sanitized_html, page_count) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind("baseline-document")
+        .bind("cached-fingerprint-v1")
+        .bind("Baseline extracted text")
+        .bind("Baseline first page")
+        .bind("<p>Baseline extracted text</p>")
+        .bind(2_i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO application_settings (key, value) VALUES (?, ?)")
+            .bind("baseline-setting")
+            .bind("preserved")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let sqlite_output = std::path::PathBuf::from(
+            std::env::var_os("KPAPERS_BASELINE_SQLITE_OUTPUT")
+                .expect("scripts/capture-baseline.sh sets KPAPERS_BASELINE_SQLITE_OUTPUT"),
+        );
+        pool.close().await;
+        std::fs::copy(&database_path, sqlite_output).expect("write Rust-migrated SQLite fixture");
         test_support::cleanup(pool, database_path).await;
     }
 }
