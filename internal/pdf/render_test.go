@@ -161,7 +161,7 @@ func TestGeneratedTextKeepsNormalizationAndSafeHTMLInvariants(t *testing.T) {
 			t.Fatalf("unsafe generated HTML for input %d: %s", iteration, html)
 		}
 		for _, fragment := range strings.Split(html, "<")[1:] {
-			tag, found := strings.Cut(fragment, ">")
+			tag, _, found := strings.Cut(fragment, ">")
 			if !found || (tag != "p" && tag != "/p") {
 				t.Fatalf("unexpected generated HTML tag <%s> for input %d", tag, iteration)
 			}
