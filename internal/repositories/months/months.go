@@ -46,7 +46,8 @@ const monthColumns = "id, feed_id, year, month, provider, source_url, active, la
 
 func List(ctx context.Context, database *sql.DB, feedID string, year int64) ([]Month, error) {
 	return repositories.Collect(ctx, database,
-		"SELECT "+monthColumns+" FROM feed_months WHERE feed_id = ? AND year = ? ORDER BY month", []any{feedID, year}, scanMonth)
+		"SELECT "+monthColumns+" FROM feed_months WHERE feed_id = ? AND year = ? ORDER BY month", []any{feedID, year},
+		func(rows *sql.Rows) (Month, error) { return scanMonth(rows) })
 }
 
 func Get(ctx context.Context, database *sql.DB, id string) (*Month, error) {

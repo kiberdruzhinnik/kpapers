@@ -6,7 +6,7 @@ cd "$ROOT"
 
 ./scripts/check-go-freshness.sh
 
-mapfile -t go_files < <(rg --files -g '*.go' -g '!web/node_modules/**' | sort)
+mapfile -t go_files < <(find . -type f -name '*.go' -not -path './web/node_modules/*' -print | sort)
 unformatted="$(gofmt -l "${go_files[@]}")"
 if [[ -n "$unformatted" ]]; then
 	printf 'Go files need gofmt:\n%s\n' "$unformatted" >&2
