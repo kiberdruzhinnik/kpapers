@@ -135,6 +135,57 @@ jobs:
           [[ "$result" == *"native_pdf_oxide_version=0.3.82"* ]]
           [[ "$result" =~ page_count=[1-9][0-9]* ]]
 
+  sqlite-modernc-spike:
+    name: modernc SQLite Alpine temp and lock spike
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build the SQLite probe with the pinned Go toolchain
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --mount "type=bind,src=${GITHUB_WORKSPACE},dst=/workspace,readonly" \
+            --mount "type=bind,src=${RUNNER_TEMP},dst=/out" \
+            --workdir /workspace \
+            --env GOTOOLCHAIN=local \
+            golang:1.27.5-alpine3.25 \
+            sh -ceu 'go build -trimpath -o /out/modernc-sqlite-spike ./scripts/sqlite-spike'
+
+      - name: Verify SQLite pragmas, concurrency, and temp directories as UID 568
+        run: |
+          set -euo pipefail
+          image="golang:1.27.5-alpine3.25"
+          probe="${RUNNER_TEMP}/modernc-sqlite-spike"
+
+          docker run --rm \
+            --user 568:568 \
+            --tmpfs /tmp:rw,mode=1777,size=256m \
+            --mount "type=bind,src=${probe},dst=/sqlite-spike,readonly" \
+            "$image" \
+            sh -ceu '
+              mkdir -p /tmp/sqlite-primary /tmp/sqlite-fallback
+              /sqlite-spike pragma
+              /sqlite-spike busy /tmp
+              SQLITE_TMPDIR=/tmp/sqlite-primary TMPDIR=/tmp/sqlite-fallback \
+                /sqlite-spike temp SQLITE_TMPDIR /tmp/sqlite-primary /tmp/sqlite-fallback
+              SQLITE_TMPDIR= TMPDIR=/tmp/sqlite-fallback \
+                /sqlite-spike temp TMPDIR /tmp/sqlite-fallback /tmp/sqlite-primary
+            '
+
+          docker run --rm \
+            --read-only \
+            --user 568:568 \
+            --tmpfs /tmp:ro,mode=1777,size=64m \
+            --mount "type=bind,src=${probe},dst=/sqlite-spike,readonly" \
+            --env SQLITE_TMPDIR=/nonexistent-kpapers-tmp \
+            --env TMPDIR=/nonexistent-kpapers-tmp \
+            --workdir / \
+            "$image" \
+            /sqlite-spike missing-temp
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
