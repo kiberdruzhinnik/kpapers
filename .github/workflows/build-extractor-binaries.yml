@@ -54,6 +54,10 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Install Rust LLVM tools for macOS archive inspection
+        if: matrix.target == 'macos-arm64'
+        run: rustup component add llvm-tools-preview
+
       - name: Install Linux musl compiler
         if: matrix.target == 'linux-amd64'
         run: |

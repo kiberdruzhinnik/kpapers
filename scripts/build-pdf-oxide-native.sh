@@ -12,6 +12,22 @@ OUTPUT_DIR="${PDF_OXIDE_OUTPUT_DIR:-$ROOT/.tmp/pdf-oxide-native}"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+symbol_table_tool() {
+	if [[ "$(uname -s)" == Darwin ]]; then
+		local llvm_nm
+		llvm_nm="$(find "$(rustc --print sysroot)" -name llvm-nm -print -quit)"
+		if [[ -z "$llvm_nm" || ! -x "$llvm_nm" ]]; then
+			echo "Rust llvm-tools-preview is required to inspect macOS native archives" >&2
+			return 1
+		fi
+		printf '%s\n' "$llvm_nm"
+		return
+	fi
+	command -v nm
+}
+
+SYMBOL_TABLE_TOOL="$(symbol_table_tool)"
+
 if [[ -z "$VERSION" || -z "$FEATURES" || -z "$EXPECTED_SHA256" ]]; then
 	echo "native pdf_oxide metadata is incomplete" >&2
 	exit 1
@@ -107,7 +123,7 @@ expected = {
 if any(fields.get(key) != value for key, value in expected.items()):
     raise SystemExit("cached native build metadata does not match current inputs")
 PY
-	nm -g --defined-only "$CACHED_ARCHIVE" | grep 'pdf_document_extract_text_lines' >/dev/null || return 1
+	"$SYMBOL_TABLE_TOOL" -g --defined-only "$CACHED_ARCHIVE" | grep 'pdf_document_extract_text_lines' >/dev/null || return 1
 	return 0
 }
 
@@ -148,7 +164,7 @@ if [[ ! -s "$HEADER" ]]; then
 	echo "pdf_oxide.h is missing from the verified crate source" >&2
 	exit 1
 fi
-if ! nm -g --defined-only "$ARCHIVE" | grep 'pdf_document_extract_text_lines' >/dev/null; then
+if ! "$SYMBOL_TABLE_TOOL" -g --defined-only "$ARCHIVE" | grep 'pdf_document_extract_text_lines' >/dev/null; then
 	echo "libpdf_oxide.a is missing pdf_document_extract_text_lines" >&2
 	exit 1
 fi
