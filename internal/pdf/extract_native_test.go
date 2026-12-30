@@ -77,17 +77,55 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 			if strings.Contains(strings.ToLower(line.Text), "yahoo") {
 				start := max(0, lineIndex-1)
 				end := min(len(page.Lines), lineIndex+2)
+				lowY, highY := line.BBox.Y, line.BBox.Bottom()
 				for nearby := start; nearby < end; nearby++ {
-					words := make([]string, 0, len(page.Lines[nearby].Words))
-					for _, word := range page.Lines[nearby].Words {
+					current := page.Lines[nearby]
+					lowY = min(lowY, current.BBox.Y)
+					highY = max(highY, current.BBox.Bottom())
+					words := make([]string, 0, len(current.Words))
+					for _, word := range current.Words {
 						words = append(words, word.Text)
 					}
-					diagnostic = append(diagnostic, fmt.Sprintf("page %d line %q words %q", pageIndex+1, page.Lines[nearby].Text, words))
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d line %q words %q", pageIndex+1, current.Text, words))
 				}
 				if len(links) > 0 {
 					diagnostic = append(diagnostic, fmt.Sprintf("page %d PDF annotations %q", pageIndex+1, links))
 				} else {
 					diagnostic = append(diagnostic, fmt.Sprintf("page %d PDF annotations: none", pageIndex+1))
+				}
+				if rawLines, rawErr := reader.document.ExtractTextLines(pageIndex); rawErr == nil {
+					var matched []string
+					for _, rawLine := range rawLines {
+						if strings.Contains(strings.ToLower(rawLine.Text), "yahoo") || strings.Contains(rawLine.Text, "proposal-0055") {
+							matched = append(matched, fmt.Sprintf("%q @ (%g,%g,%g,%g)", rawLine.Text, rawLine.X, rawLine.Y, rawLine.Width, rawLine.Height))
+						}
+					}
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d raw lines %q", pageIndex+1, matched))
+				}
+				if rawWords, rawErr := reader.document.ExtractWords(pageIndex); rawErr == nil {
+					var matched []string
+					for _, word := range rawWords {
+						if word.Y >= lowY && word.Y <= highY && word.X >= 150 && word.X <= 470 {
+							matched = append(matched, fmt.Sprintf("%q @ (%g,%g)", word.Text, word.X, word.Y))
+						}
+					}
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d raw words %q", pageIndex+1, matched))
+				}
+				if rawChars, rawErr := reader.document.ExtractChars(pageIndex); rawErr == nil {
+					var chars strings.Builder
+					for _, character := range rawChars {
+						if character.Y >= lowY && character.Y <= highY && character.X >= 150 && character.X <= 470 {
+							chars.WriteRune(character.Char)
+						}
+					}
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d raw chars %q", pageIndex+1, chars.String()))
+				}
+				if structured, structuredErr := reader.document.ExtractStructured(pageIndex); structuredErr == nil {
+					lower := strings.ToLower(structured)
+					if index := strings.Index(lower, "yahoo"); index >= 0 {
+						start, end := max(0, index-80), min(len(structured), index+200)
+						diagnostic = append(diagnostic, fmt.Sprintf("page %d structured URL context %q", pageIndex+1, structured[start:end]))
+					}
 				}
 			}
 		}
