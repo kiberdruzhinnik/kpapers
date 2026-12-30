@@ -1,4 +1,4 @@
-FROM rust:1.93-alpine3.25 AS native-builder
+FROM rust:1.100.1-alpine3.25 AS native-builder
 WORKDIR /app
 RUN apk add --no-cache bash build-base curl python3 tar \
 	&& rustup target add x86_64-unknown-linux-musl

@@ -38,5 +38,5 @@ for target in 'internal/pdf:FuzzPDFBytes' 'internal/fuzzing:FuzzUntrustedInputs'
 	fuzz_target="${target##*:}"
 	echo "Fuzzing ${fuzz_target} for ${SECONDS_PER_TARGET}s"
 	go test -tags "$BUILD_TAGS" -run='^$' -fuzz="^${fuzz_target}$" \
-		-fuzztime="${SECONDS_PER_TARGET}s" -parallel=2 "$package"
+		-fuzztime="${SECONDS_PER_TARGET}s" -parallel=2 "./$package"
 done

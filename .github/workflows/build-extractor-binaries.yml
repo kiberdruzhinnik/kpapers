@@ -1,6 +1,8 @@
 name: Build extractor binaries
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

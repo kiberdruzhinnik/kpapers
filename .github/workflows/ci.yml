@@ -321,6 +321,10 @@ jobs:
       - name: Verify quickstart preserved deployment environment
         if: always()
         run: |
-          cmp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+          if [[ -f "$RUNNER_TEMP/kpapers-production-env-sentinel" ]]; then
+            cmp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+            rm -f .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+          else
+            echo "Quickstart setup did not run; skipped the deployment environment comparison."
+          fi
           test ! -e .env.quickstart
-          rm -f .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
