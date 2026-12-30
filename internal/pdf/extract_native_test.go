@@ -29,6 +29,44 @@ func TestPDFPipelineRevisionAndNativeFixtureProcessing(t *testing.T) {
 	}
 }
 
+func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
+	content, err := os.ReadFile("../../tests/fixtures/pdf-image-extraction/2026-11-05-russian-list.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extracted, _, err := ProcessPDF("russian-list.pdf", content, 25*1024*1024, OutputPublication)
+	if err != nil {
+		t.Fatalf("extract Russian list fixture: %v", err)
+	}
+	const expected = "finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
+	if strings.Contains(extracted.FullText, expected) {
+		return
+	}
+
+	document, err := OpenDocument(content)
+	if err != nil {
+		t.Fatalf("open Russian list fixture for diagnostics: %v", err)
+	}
+	defer document.Close()
+	var diagnostic []string
+	pageCount, err := document.PageCount()
+	if err != nil {
+		t.Fatalf("read Russian list page count: %v", err)
+	}
+	for pageIndex := 0; pageIndex < pageCount; pageIndex++ {
+		page, err := document.ExtractPage(pageIndex)
+		if err != nil {
+			t.Fatalf("extract Russian list page %d: %v", pageIndex+1, err)
+		}
+		for _, line := range page.Lines {
+			if strings.Contains(strings.ToLower(line.Text), "yahoo") {
+				diagnostic = append(diagnostic, fmt.Sprintf("page %d line %q words %#v", pageIndex+1, line.Text, line.Words))
+			}
+		}
+	}
+	t.Fatalf("Yahoo URL text changed: expected %q; matching native lines: %s", expected, strings.Join(diagnostic, " | "))
+}
+
 func TestMalformedPDFCorpusReturnsWithoutPanicking(t *testing.T) {
 	for _, fixture := range []struct {
 		name    string

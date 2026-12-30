@@ -63,6 +63,9 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 		if tryRepairWrappedURL(lines, uri, rects) {
 			continue
 		}
+		if tryRepairInlineURL(lines, uri, rects) {
+			continue
+		}
 		if !hasDifferentLinkRows(rects) {
 			continue
 		}
@@ -99,6 +102,98 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 			}
 		}
 	}
+}
+
+func tryRepairInlineURL(lines []TextLine, uri string, rects [][4]float64) bool {
+	for lineIndex := range lines {
+		line := &lines[lineIndex]
+		selected, ok := linkedWordRange(line.Words, rects)
+		if !ok {
+			continue
+		}
+		visible := joinedWords(*line, selected)
+		display := uri
+		if !strings.Contains(visible, "://") {
+			display = strings.TrimPrefix(strings.TrimPrefix(uri, "https://"), "http://")
+		}
+		if !matchesAnnotatedURL(visible, display) {
+			continue
+		}
+		leading := visible[:len(visible)-len(strings.TrimLeft(visible, "(<[\"'` "))]
+		trailing := visible[len(strings.TrimRight(visible, ")]}>.,;:!?\"'` ")):]
+		replaceWords(line, selected, leading+display+trailing)
+		return true
+	}
+	return false
+}
+
+func linkedWordRange(words []Word, rects [][4]float64) (wordRange, bool) {
+	selected := wordRange{start: len(words), end: 0}
+	for wordIndex, word := range words {
+		if wordCoveredByLink(word, rects) {
+			selected.start = min(selected.start, wordIndex)
+			selected.end = max(selected.end, wordIndex+1)
+		}
+	}
+	if selected.start == len(words) {
+		return wordRange{}, false
+	}
+	for wordIndex := selected.start; wordIndex < selected.end; wordIndex++ {
+		if !wordCoveredByLink(words[wordIndex], rects) {
+			return wordRange{}, false
+		}
+	}
+	return selected, true
+}
+
+func wordCoveredByLink(word Word, rects [][4]float64) bool {
+	for _, rect := range rects {
+		if rectContains(rect, word.BBox) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesAnnotatedURL(visible, target string) bool {
+	visibleHost := annotatedURLHost(visible)
+	targetHost := annotatedURLHost(target)
+	if visibleHost == "" || targetHost == "" || commonSuffixLength(visibleHost, targetHost) < 4 {
+		return false
+	}
+	visibleText := strings.ToLower(asciiAlphaNumeric(visible))
+	targetText := strings.ToLower(asciiAlphaNumeric(target))
+	if len(visibleText) < 8 || len(targetText) < len(visibleText) || len(targetText)-len(visibleText) > 8 {
+		return false
+	}
+	for visibleIndex, targetIndex := 0, 0; visibleIndex < len(visibleText); visibleIndex++ {
+		for targetIndex < len(targetText) && targetText[targetIndex] != visibleText[visibleIndex] {
+			targetIndex++
+		}
+		if targetIndex == len(targetText) {
+			return false
+		}
+		targetIndex++
+	}
+	return true
+}
+
+func annotatedURLHost(text string) string {
+	text = strings.TrimSpace(text)
+	if separator := strings.Index(text, "://"); separator >= 0 {
+		text = text[separator+3:]
+	}
+	host := strings.SplitN(text, "/", 2)[0]
+	host = strings.SplitAny(host, "?#")[0]
+	return strings.Trim(strings.ToLower(host), "(<[\"'` )]}>.,;:!?")
+}
+
+func commonSuffixLength(left, right string) int {
+	count := 0
+	for leftIndex, rightIndex := len(left)-1, len(right)-1; leftIndex >= 0 && rightIndex >= 0 && left[leftIndex] == right[rightIndex]; leftIndex, rightIndex = leftIndex-1, rightIndex-1 {
+		count++
+	}
+	return count
 }
 
 func cloneTextLines(lines []TextLine) []TextLine {

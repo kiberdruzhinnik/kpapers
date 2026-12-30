@@ -143,6 +143,7 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 	for _, line := range lines {
 		runs := make([]StyledRun, 0)
 		previousRight := float32(0)
+		previousClosedQuote := false
 		size := float32(1)
 		pushRun := func(text string, box Rect, fontSize float32, bold, italic, wordBoundary bool) {
 			text = strings.TrimSpace(text)
@@ -151,12 +152,15 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 			}
 			if len(runs) > 0 {
 				previous := runs[len(runs)-1]
-				if shouldInsertWordSpace(previous.Text, text, box.X-previousRight, fontSize) || (wordBoundary && wordBoundaryRequiresSpace(previous.Text, text)) {
+				previousLast, _ := lastRune(previous.Text)
+				if shouldInsertWordSpace(previous.Text, text, box.X-previousRight, fontSize) ||
+					(wordBoundary && wordBoundaryRequiresSpace(previous.Text, text)) ||
+					(previousClosedQuote && firstRuneIsAlphanumeric(text) && previousLast != '»') {
 					runs = append(runs, StyledRun{Text: " ", Bold: previous.Bold && bold, Italic: previous.Italic && italic})
 				}
 			}
 			runs = append(runs, StyledRun{Text: text, Bold: bold, Italic: italic})
-			updateQuoteStack(text, &quoteStack)
+			previousClosedQuote = updateQuoteStack(text, &quoteStack)
 			previousRight = box.Right()
 			if fontSize > size {
 				size = fontSize
@@ -243,9 +247,6 @@ func shouldInsertWordSpace(previous, next string, gap, fontSize float32) bool {
 	if firstNext == '(' || firstNext == '«' || firstNext == '„' {
 		return true
 	}
-	if crossesLatinCyrillicWordBoundary(previous, next) || crossesCyrillicDigitBoundary(previous, next) {
-		return true
-	}
 	return gap > max(fontSize, 1)*0.18
 }
 
@@ -257,24 +258,6 @@ func wordBoundaryRequiresSpace(previous, next string) bool {
 
 func suppressWordBoundarySpace(previous string, firstNext, previousLast rune, hasNext bool) bool {
 	return !hasNext || strings.ContainsRune(",.;:!?»”’)]}", firstNext) || endsWithLineHyphen(previous) || strings.ContainsRune("«“‘([{", previousLast) || isLineHyphen(firstNext)
-}
-
-func crossesLatinCyrillicWordBoundary(previous, next string) bool {
-	previousCharacter, previousOK := lastAlphanumeric(previous)
-	nextCharacter, nextOK := firstAlphanumeric(next)
-	if !previousOK || !nextOK {
-		return false
-	}
-	return (isCyrillic(previousCharacter) && isLatin(nextCharacter)) || (isLatin(previousCharacter) && isCyrillic(nextCharacter))
-}
-
-func crossesCyrillicDigitBoundary(previous, next string) bool {
-	previousCharacter, previousOK := lastAlphanumeric(previous)
-	nextCharacter, nextOK := firstAlphanumeric(next)
-	if !previousOK || !nextOK {
-		return false
-	}
-	return (isCyrillic(previousCharacter) && unicode.IsNumber(nextCharacter)) || (unicode.IsNumber(previousCharacter) && isCyrillic(nextCharacter))
 }
 
 func crossesLatinDigitBoundary(previous, next string) bool {

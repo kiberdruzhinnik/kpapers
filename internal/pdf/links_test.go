@@ -106,6 +106,20 @@ func TestRepairPageTextDoesNotJoinURLDigitsAsDecimal(t *testing.T) {
 	}
 }
 
+func TestRepairPageTextRestoresCorruptedAnnotatedURL(t *testing.T) {
+	uri := "https://finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
+	first := linkTestWord("nance.yahoo.com/news/france-approves-proposal-0055-1", 0, 10)
+	second := linkTestWord("141", first.BBox.Right()+1, 10)
+	third := linkTestWord("750.html", second.BBox.Right()+1, 10)
+	line := TextLineFromWords([]Word{first, second, third})
+	lines := []TextLine{line}
+	annotation := LinkAnnotation{URI: uri, Rect: NewRect(-1, 9, third.BBox.Right()+2, 12)}
+	repairPageText(lines, []LinkAnnotation{annotation})
+	if got, want := lines[0].Text, "finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"; got != want {
+		t.Fatalf("annotated URL = %q, want %q", got, want)
+	}
+}
+
 func TestLinkURIValidationMatchesAnnotationFilter(t *testing.T) {
 	for _, test := range []struct {
 		uri  string

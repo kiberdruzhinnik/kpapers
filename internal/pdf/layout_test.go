@@ -58,15 +58,24 @@ func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 		{"по-", "идиотски", 8, false},
 		{"два", "(слова", 0, true},
 		{"слово", "«цитата", 0, true},
-		{"PDF", "файл", 0, true},
-		{"строка", "12", 0, true},
-		{"12", "лет", 0, true},
+		{"PDF", "файл", 0, false},
+		{"строка", "12", 0, false},
+		{"12", "лет", 0, false},
 		{"слово", "следующее", 1, false},
 		{"элите", "(если", 0, true},
 		{"руководства", "(возможно)", 0, true},
 	} {
 		if got := shouldInsertWordSpace(test.previous, test.next, test.gap, 12); got != test.want {
 			t.Errorf("shouldInsertWordSpace(%q, %q, %v) = %t, want %t", test.previous, test.next, test.gap, got, test.want)
+		}
+	}
+	for _, test := range []struct{ previous, next string }{
+		{"PDF", "файл"},
+		{"строка", "12"},
+		{"12", "лет"},
+	} {
+		if !wordBoundaryRequiresSpace(test.previous, test.next) {
+			t.Errorf("native word boundary %q + %q did not require a space", test.previous, test.next)
 		}
 	}
 	line := TextLineFromWords([]Word{
@@ -76,6 +85,25 @@ func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 	})
 	if got := textLinesToStyledLines([]TextLine{line})[0].Text(); got != "два слова," {
 		t.Fatalf("word separator output = %q", got)
+	}
+}
+
+func TestTextLinesToStyledLinesKeepsMixedScriptWordTogether(t *testing.T) {
+	chars := []TextChar{
+		{Char: 'R', BBox: NewRect(10, 20, 6, 12), FontSize: 12, Sequence: 1},
+		{Char: 'а', BBox: NewRect(16, 20, 6, 12), FontSize: 12, Sequence: 2},
+		{Char: 'p', BBox: NewRect(22, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 'p', BBox: NewRect(28, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 'o', BBox: NewRect(34, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 'r', BBox: NewRect(40, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 't', BBox: NewRect(46, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 'e', BBox: NewRect(52, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 'u', BBox: NewRect(58, 20, 6, 12), FontSize: 12, Sequence: 3},
+		{Char: 'r', BBox: NewRect(64, 20, 6, 12), FontSize: 12, Sequence: 3},
+	}
+	line := TextLineFromWords([]Word{WordFromChars(chars)})
+	if got := textLinesToStyledLines([]TextLine{line})[0].Text(); got != "Rаpporteur" {
+		t.Fatalf("mixed-script name = %q, want %q", got, "Rаpporteur")
 	}
 }
 
@@ -538,6 +566,21 @@ func TestQuoteRunDoesNotInventSpaceWithoutWordBoundary(t *testing.T) {
 	styled := textLinesToStyledLines([]TextLine{line})
 	if len(styled) != 1 || styled[0].Text() != "«цитата»дальше" {
 		t.Fatalf("same-word quote spacing = %#v", styled)
+	}
+}
+
+func TestQuoteRunRestoresSpaceAfterCurlyClosingQuote(t *testing.T) {
+	var chars []TextChar
+	for index, character := range []rune("„цитата“") {
+		chars = append(chars, TextChar{Char: character, BBox: NewRect(float32(index*6), 0, 6, 12), FontSize: 12, Sequence: 1})
+	}
+	for index, character := range []rune("дальше") {
+		chars = append(chars, TextChar{Char: character, BBox: NewRect(float32((index+8)*6), 0, 6, 12), FontSize: 12, Sequence: 2, IsItalic: true})
+	}
+	line := TextLineFromWords([]Word{WordFromChars(chars)})
+	styled := textLinesToStyledLines([]TextLine{line})
+	if len(styled) != 1 || styled[0].Text() != "„цитата“ дальше" {
+		t.Fatalf("curly quote spacing = %#v", styled)
 	}
 }
 
