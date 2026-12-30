@@ -30,6 +30,9 @@ jobs:
           go mod tidy
           go list ./...
 
+      - name: Test configuration package
+        run: go test ./internal/config
+
       - name: Upload resolved module files
         uses: actions/upload-artifact@v4
         with:
