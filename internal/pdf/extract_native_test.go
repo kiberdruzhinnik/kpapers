@@ -66,10 +66,12 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 		annotations, annotationErr := reader.document.Annotations(pageIndex)
 		if annotationErr == nil {
 			for _, annotation := range annotations {
-				if strings.Contains(strings.ToLower(annotation.LinkURI), "yahoo.com") {
+				if annotation.LinkURI != "" {
 					links = append(links, fmt.Sprintf("%s @ (%g,%g,%g,%g)", annotation.LinkURI, annotation.X, annotation.Y, annotation.Width, annotation.Height))
 				}
 			}
+		} else {
+			links = append(links, "annotation read failed: "+annotationErr.Error())
 		}
 		for lineIndex, line := range page.Lines {
 			if strings.Contains(strings.ToLower(line.Text), "yahoo") {
@@ -83,7 +85,9 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 					diagnostic = append(diagnostic, fmt.Sprintf("page %d line %q words %q", pageIndex+1, page.Lines[nearby].Text, words))
 				}
 				if len(links) > 0 {
-					diagnostic = append(diagnostic, fmt.Sprintf("page %d Yahoo links %q", pageIndex+1, links))
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d PDF annotations %q", pageIndex+1, links))
+				} else {
+					diagnostic = append(diagnostic, fmt.Sprintf("page %d PDF annotations: none", pageIndex+1))
 				}
 			}
 		}

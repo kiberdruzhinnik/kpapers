@@ -133,6 +133,14 @@ func TestRepairPageTextRestoresCorruptedAnnotatedURLAcrossLines(t *testing.T) {
 		{URI: uri, Rect: NewRect(9, 9, 100, 12)},
 		{URI: uri, Rect: NewRect(-1, -1, 13, 12)},
 	}
+	rects := [][4]float64{{9, 9, 109, 21}, {-1, -1, 12, 11}}
+	upper, upperOK := linkedWordRange(lines[0].Words, rects)
+	lower, lowerOK := linkedWordRange(lines[1].Words, rects)
+	visible := ""
+	if upperOK && lowerOK {
+		visible = joinedWords(lines[0], upper) + joinedWords(lines[1], lower)
+	}
+	t.Logf("annotation ranges upper=%+v/%t lower=%+v/%t visible=%q matches=%t", upper, upperOK, lower, lowerOK, visible, matchesAnnotatedURL(visible, strings.TrimPrefix(uri, "https://")))
 
 	repairPageText(lines, annotations)
 
