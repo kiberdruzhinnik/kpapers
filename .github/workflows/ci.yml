@@ -123,7 +123,7 @@ jobs:
             --env PDF_OXIDE_NATIVE_DIR=/native \
             --env PDF_OXIDE_SPIKE_BINARY=/out/kpapers-pdf-oxide-spike \
             golang:1.27.5-alpine3.25 \
-            sh -ceu 'apk add --no-cache build-base binutils && bash /workspace/scripts/build-pdf-oxide-cgo-spike.sh'
+            sh -ceu 'apk add --no-cache bash build-base binutils && bash /workspace/scripts/build-pdf-oxide-cgo-spike.sh'
 
           fixture="${GITHUB_WORKSPACE}/tests/fixtures/pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf"
           result="$(docker run --rm \

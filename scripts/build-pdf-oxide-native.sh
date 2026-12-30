@@ -77,7 +77,7 @@ cached_native_is_valid() {
 	[[ -s "$CACHED_ARCHIVE" && -s "$CACHED_HEADER" && -s "$CACHED_LOCK" && -s "$CACHED_INFO" ]] || return 1
 	cmp -s "$NATIVE_LOCK" "$CACHED_LOCK" || return 1
 	cmp -s "$HEADER" "$CACHED_HEADER" || return 1
-	python3 - "$CACHED_INFO" "$VERSION" "$TARGET" "$FEATURES" "$ACTUAL_SHA256" "$NATIVE_LOCK_SHA256" "$CACHED_ARCHIVE" "$CACHED_HEADER" <<'PY'
+	python3 - "$CACHED_INFO" "$VERSION" "$TARGET" "$FEATURES" "$ACTUAL_SHA256" "$NATIVE_LOCK_SHA256" "$CACHED_ARCHIVE" "$CACHED_HEADER" <<'PY' || return 1
 import hashlib
 import sys
 from pathlib import Path
@@ -107,7 +107,6 @@ expected = {
 if any(fields.get(key) != value for key, value in expected.items()):
     raise SystemExit("cached native build metadata does not match current inputs")
 PY
-	[[ $? -eq 0 ]] || return 1
 	nm -g --defined-only "$CACHED_ARCHIVE" | grep 'pdf_document_extract_text_lines' >/dev/null || return 1
 	return 0
 }
@@ -122,8 +121,8 @@ fi
 
 if [[ -e "$CACHED_ARCHIVE" || -e "$CACHED_HEADER" || -e "$CACHED_LOCK" || -e "$CACHED_INFO" ]]; then
 	echo "cached pdf_oxide native output failed validation; rebuilding it" >&2
-	rm -rf -- "$OUTPUT_DIR/lib" "$OUTPUT_DIR/include"
-	rm -f -- "$CACHED_LOCK" "$CACHED_INFO"
+	rm -rf -- "${OUTPUT_DIR:?}/lib" "${OUTPUT_DIR:?}/include"
+	rm -f -- "${CACHED_LOCK:?}" "${CACHED_INFO:?}"
 fi
 
 if [[ "$TARGET" == "x86_64-unknown-linux-musl" ]] && command -v musl-gcc >/dev/null 2>&1; then
