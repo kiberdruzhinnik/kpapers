@@ -69,11 +69,10 @@ CARGO_TARGET_DIR="$WORK_DIR/target" cargo rustc \
 	--manifest-path "$SOURCE_DIR/Cargo.toml" \
 	--release \
 	--lib \
+	--crate-type staticlib \
 	--features "$FEATURES" \
 	--target "$TARGET" \
-	"${LOCKED[@]}" \
-	-- \
-	--crate-type=staticlib
+	"${LOCKED[@]}"
 
 ARCHIVE="$WORK_DIR/target/$TARGET/release/libpdf_oxide.a"
 HEADER="$SOURCE_DIR/include/pdf_oxide_c/pdf_oxide.h"
