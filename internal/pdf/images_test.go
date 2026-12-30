@@ -20,7 +20,12 @@ func TestImageBudgetEnforcesPerImageAndDocumentLimits(t *testing.T) {
 	if ImageWithinBudget(3000, 3000, budget) {
 		t.Fatal("image above the per-image pixel limit was accepted")
 	}
-	if !ImageWithinBudget(2000, 2000, budget) || budget.Pixels != maxPDFTotalImagePixels {
+	for index := 0; index < 7; index++ {
+		if !ImageWithinBudget(2000, 2000, budget) {
+			t.Fatalf("document rejected image %d before the total pixel limit: %#v", index+2, budget)
+		}
+	}
+	if budget.Pixels != maxPDFTotalImagePixels {
 		t.Fatalf("document pixel budget = %#v", budget)
 	}
 	if ImageWithinBudget(1, 1, budget) {
@@ -308,7 +313,7 @@ func TestOrangeQuoteRuleUsesNarrowVerticalCandidatesAndThreeRenderedSamples(t *t
 	media := NewRect(0, 0, 100, 100)
 	rendered := image.NewNRGBA(image.Rect(0, 0, 100, 100))
 	for _, y := range []int{65, 50, 35} {
-		rendered.SetNRGBA(12, y, color.NRGBA{R: 230, G: 115, B: 64, A: 255})
+		rendered.SetNRGBA(12, y, color.NRGBA{R: 240, G: 140, B: 100, A: 255})
 	}
 	if !renderedHasOrangeQuoteRule(rendered, media, candidate.BBox) {
 		t.Fatal("orange samples did not confirm the quote rule")
