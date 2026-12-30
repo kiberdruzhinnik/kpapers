@@ -264,6 +264,33 @@ func TestPageBoundaryContinuationRejectsUnrelatedCapitalizedParagraphs(t *testin
 	}
 }
 
+func TestPageBoundaryQuoteContinuationAllowsIndentChange(t *testing.T) {
+	previous := testStyledLine("Quoted passage begins,", 12, 60, 300, false, false)
+	next := testStyledLine("continues on the next page.", 12, 42, 280, false, false)
+	if pageBoundaryContinues(previous, next, 12, nil) {
+		t.Fatal("ordinary continuation ignored incompatible indentation")
+	}
+	if !pageBoundaryQuoteContinues(previous, next, 12, nil) {
+		t.Fatal("quoted continuation rejected a normal quote indentation change")
+	}
+}
+
+func TestPageBoundaryContinuationAcceptsEmphasisOnFirstWord(t *testing.T) {
+	previous := testStyledLine("уже отвечалось, потому что", 15, 50, 250, false, false)
+	next := StyledLine{
+		Runs: []StyledRun{
+			{Text: "любой", Italic: true},
+			{Text: " вопрос есть вопрос добра и зла."},
+		},
+		Size:  15,
+		Left:  50,
+		Right: 300,
+	}
+	if !pageBoundaryContinues(previous, next, 15, nil) {
+		t.Fatal("page continuation rejected a matching style later in the next line")
+	}
+}
+
 func TestPagesToTextKeepsContinuationAndParagraphBoundariesDistinct(t *testing.T) {
 	continuation := pagesToText([][]StyledLine{{
 		testStyledLine("Это незавершённое предложение", 12, 50, 250, false, false),
