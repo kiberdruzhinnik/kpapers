@@ -372,14 +372,69 @@ func extractVectorFigures(paths []RenderedPathRecord, media Rect, lines []Styled
 	return figures
 }
 
+func orangeQuoteRuleCandidates(paths []RenderedPathRecord) []Rect {
+	candidates := make([]Rect, 0)
+	for _, path := range paths {
+		bbox := path.BBox
+		if finiteFloat32(bbox.Width) && finiteFloat32(bbox.Height) && bbox.Width >= 1 && bbox.Width <= 5 && bbox.Height >= 12 && bbox.Height >= bbox.Width*3 {
+			candidates = append(candidates, bbox)
+		}
+	}
+	return candidates
+}
+
+func renderedHasOrangeQuoteRule(rendered image.Image, media, bbox Rect) bool {
+	if rendered == nil || !finiteFloat32(bbox.X) || !finiteFloat32(bbox.Y) || !finiteFloat32(bbox.Width) || !finiteFloat32(bbox.Height) || bbox.Width <= 0 || bbox.Height <= 0 {
+		return false
+	}
+	x := bbox.X + bbox.Width/2
+	for _, fraction := range []float32{0.25, 0.5, 0.75} {
+		y := bbox.Y + bbox.Height*fraction
+		pixelX, pixelY, ok := pagePointToPixel(rendered.Bounds(), media, x, y)
+		if !ok {
+			return false
+		}
+		red, green, blue, _ := color.NRGBAModel.Convert(rendered.At(pixelX, pixelY)).RGBA()
+		if !isOrangeRuleColor(uint8(red>>8), uint8(green>>8), uint8(blue>>8)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isOrangeRuleColor(red, green, blue uint8) bool {
+	return red >= 230 && green >= 115 && green <= 191 && blue >= 64 && blue <= 165
+}
+
+func pagePointToPixel(bounds image.Rectangle, media Rect, x, y float32) (int, int, bool) {
+	if bounds.Empty() || !finiteFloat32(media.X) || !finiteFloat32(media.Y) || !finiteFloat32(media.Width) || !finiteFloat32(media.Height) || media.Width <= 0 || media.Height <= 0 {
+		return 0, 0, false
+	}
+	if x < media.X || x > media.Right() || y < media.Y || y > media.Bottom() {
+		return 0, 0, false
+	}
+	pixelX := bounds.Min.X + int(math.Floor(float64((x-media.X)/media.Width)*float64(bounds.Dx())))
+	pixelY := bounds.Min.Y + int(math.Floor(float64((media.Bottom()-y)/media.Height)*float64(bounds.Dy())))
+	pixelX = min(max(pixelX, bounds.Min.X), bounds.Max.X-1)
+	pixelY = min(max(pixelY, bounds.Min.Y), bounds.Max.Y-1)
+	return pixelX, pixelY, true
+}
+
 // RenderBudgetAllowsPage bounds the full-page PNG allocation at the vector
 // figure render DPI before calling pdf_oxide.
 func RenderBudgetAllowsPage(media Rect) bool {
+	return renderBudgetAllowsPageAtDPI(media, 150)
+}
+
+func renderBudgetAllowsPageAtDPI(media Rect, dpi int) bool {
 	if !finiteFloat32(media.X) || !finiteFloat32(media.Y) || !finiteFloat32(media.Width) || !finiteFloat32(media.Height) || media.Width <= 0 || media.Height <= 0 {
 		return false
 	}
-	width := math.Ceil(float64(media.Width) * 150 / 72)
-	height := math.Ceil(float64(media.Height) * 150 / 72)
+	if dpi <= 0 {
+		return false
+	}
+	width := math.Ceil(float64(media.Width) * float64(dpi) / 72)
+	height := math.Ceil(float64(media.Height) * float64(dpi) / 72)
 	return width > 0 && height > 0 && width*height <= 4_000_000
 }
 

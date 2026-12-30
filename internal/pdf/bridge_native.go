@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"log/slog"
 	"math"
@@ -153,6 +154,33 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 }
 
 func (document nativeDocument) ExtractPageImages(index int, lines []StyledLine, budget *ImageBudget) ([]PositionedImage, error) {
+	page, pageErr := document.document.PageInfo(index)
+	var media Rect
+	if pageErr == nil {
+		media = NewRect(page.MediaBox.X, page.MediaBox.Y, page.MediaBox.Width, page.MediaBox.Height)
+	}
+	paths, pathsErr := document.document.ExtractPaths(index)
+	renderedPaths := make([]RenderedPathRecord, 0, len(paths))
+	if pathsErr == nil {
+		for _, path := range paths {
+			renderedPaths = append(renderedPaths, RenderedPathRecord{BBox: NewRect(path.RenderedX, path.RenderedY, path.RenderedW, path.RenderedH)})
+		}
+	}
+	if pathsErr == nil && pageErr == nil {
+		candidates := orangeQuoteRuleCandidates(renderedPaths)
+		if len(candidates) > 0 && renderBudgetAllowsPageAtDPI(media, 72) {
+			if rendered, renderErr := document.renderPagePNG(index, 72); renderErr == nil {
+				rules := make([]Rect, 0, len(candidates))
+				for _, candidate := range candidates {
+					if renderedHasOrangeQuoteRule(rendered, media, candidate) {
+						rules = append(rules, candidate)
+					}
+				}
+				markLinesWithQuoteRules(lines, rules)
+			}
+		}
+	}
+
 	images, err := document.document.Images(index)
 	if err != nil {
 		slog.Warn("PDF page image extraction failed; continuing with text", "event", "pdf_image_extract_failed", "page", index+1, "error", err.Error())
@@ -176,35 +204,14 @@ func (document nativeDocument) ExtractPageImages(index int, lines []StyledLine, 
 		}
 	}
 
-	page, err := document.document.PageInfo(index)
-	if err != nil {
+	if pageErr != nil || pathsErr != nil {
 		return nil, nil
-	}
-	media := NewRect(page.MediaBox.X, page.MediaBox.Y, page.MediaBox.Width, page.MediaBox.Height)
-	paths, err := document.document.ExtractPaths(index)
-	if err != nil {
-		return nil, nil
-	}
-	renderedPaths := make([]RenderedPathRecord, 0, len(paths))
-	for _, path := range paths {
-		renderedPaths = append(renderedPaths, RenderedPathRecord{BBox: NewRect(path.RenderedX, path.RenderedY, path.RenderedW, path.RenderedH)})
 	}
 	figures := extractVectorFigures(renderedPaths, media, lines)
 	if len(figures) == 0 || !RenderBudgetAllowsPage(media) {
 		return nil, nil
 	}
-	rendered, err := document.document.RenderPageWithOptions(index, pdfoxide.RenderOptions{
-		Dpi: 150, Format: pdfoxide.RenderFormatPng,
-	}.WithAnnotationsOff())
-	if err != nil {
-		return nil, nil
-	}
-	defer rendered.Close()
-	data, err := rendered.Bytes()
-	if err != nil {
-		return nil, nil
-	}
-	pageImage, err := png.Decode(bytes.NewReader(data))
+	pageImage, err := document.renderPagePNG(index, 150)
 	if err != nil || pageImage.Bounds().Dx() == 0 || pageImage.Bounds().Dy() == 0 {
 		return nil, nil
 	}
@@ -230,6 +237,21 @@ func (document nativeDocument) ExtractPageImages(index int, lines []StyledLine, 
 		positioned = append(positioned, PositionedImage{Y: &center, HTML: markup})
 	}
 	return positioned, nil
+}
+
+func (document nativeDocument) renderPagePNG(index int, dpi int) (image.Image, error) {
+	rendered, err := document.document.RenderPageWithOptions(index, pdfoxide.RenderOptions{
+		Dpi: dpi, Format: pdfoxide.RenderFormatPng,
+	}.WithAnnotationsOff())
+	if err != nil {
+		return nil, err
+	}
+	defer rendered.Close()
+	data, err := rendered.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return png.Decode(bytes.NewReader(data))
 }
 
 func charRotation(character pdfoxide.Char) float32 {

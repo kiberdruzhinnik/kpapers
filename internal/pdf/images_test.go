@@ -289,4 +289,32 @@ func TestRenderBudgetRejectsHugeAndNonFinitePages(t *testing.T) {
 	if RenderBudgetAllowsPage(NewRect(float32(math.NaN()), 0, 595, 842)) {
 		t.Fatal("non-finite page was accepted")
 	}
+	if !renderBudgetAllowsPageAtDPI(NewRect(0, 0, 595, 842), 72) {
+		t.Fatal("ordinary 72 DPI page was rejected")
+	}
+}
+
+func TestOrangeQuoteRuleUsesNarrowVerticalCandidatesAndThreeRenderedSamples(t *testing.T) {
+	candidate := RenderedPathRecord{BBox: NewRect(10, 20, 4, 60)}
+	if got := orangeQuoteRuleCandidates([]RenderedPathRecord{candidate}); len(got) != 1 || got[0] != candidate.BBox {
+		t.Fatalf("orange rule candidates = %#v", got)
+	}
+	for _, bbox := range []Rect{NewRect(10, 20, 0.9, 60), NewRect(10, 20, 5.1, 60), NewRect(10, 20, 4, 11), NewRect(10, 20, 5, 14)} {
+		if got := orangeQuoteRuleCandidates([]RenderedPathRecord{{BBox: bbox}}); len(got) != 0 {
+			t.Errorf("invalid rule dimensions accepted: %#v", bbox)
+		}
+	}
+
+	media := NewRect(0, 0, 100, 100)
+	rendered := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+	for _, y := range []int{65, 50, 35} {
+		rendered.SetNRGBA(12, y, color.NRGBA{R: 230, G: 115, B: 64, A: 255})
+	}
+	if !renderedHasOrangeQuoteRule(rendered, media, candidate.BBox) {
+		t.Fatal("orange samples did not confirm the quote rule")
+	}
+	rendered.SetNRGBA(12, 50, color.NRGBA{R: 229, G: 115, B: 64, A: 255})
+	if renderedHasOrangeQuoteRule(rendered, media, candidate.BBox) {
+		t.Fatal("thin non-orange rule was accepted")
+	}
 }
