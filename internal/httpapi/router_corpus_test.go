@@ -87,6 +87,8 @@ func baselineRequestBody(id string) []byte {
 	switch id {
 	case "login_valid_credentials", "management_login_valid_credentials":
 		return []byte(`{"username":"operator","password":"correct horse"}`)
+	case "login_wrong_password":
+		return []byte(`{"username":"operator","password":"incorrect password"}`)
 	case "login_invalid_json", "management_login_invalid_json":
 		return []byte("{broken")
 	case "oversized_json_body":
