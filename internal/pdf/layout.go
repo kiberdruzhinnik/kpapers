@@ -31,7 +31,7 @@ func rejoinSplitDecimals(lines []TextLine, isLinked func(Rect) bool) {
 		line := &lines[lineIndex]
 		changed := false
 		for index := 0; index+1 < len(line.Words); index++ {
-			if !decimalGap(line.Words, index) || isLinked(line.Words[index].BBox) || isLinked(line.Words[index+1].BBox) {
+			if !decimalGap(line.Words, index) || urlContextBefore(line.Words, index) || isLinked(line.Words[index].BBox) || isLinked(line.Words[index+1].BBox) {
 				continue
 			}
 			right := line.Words[index+1]
@@ -58,6 +58,51 @@ func rejoinSplitDecimals(lines []TextLine, isLinked func(Rect) bool) {
 			line.Sync()
 		}
 	}
+}
+
+func urlContextBefore(words []Word, index int) bool {
+	if index <= 0 || wideWordGap(words[index-1], words[index]) {
+		return false
+	}
+	for previous := index - 1; previous >= 0; previous-- {
+		if looksLikeURLToken(words[previous].Text) {
+			return true
+		}
+		if previous > 0 && wideWordGap(words[previous-1], words[previous]) {
+			return false
+		}
+	}
+	return false
+}
+
+func wideWordGap(left, right Word) bool {
+	gap := right.BBox.X - left.BBox.Right()
+	fontSize := max(min(left.AvgFontSize, right.AvgFontSize), 1)
+	return gap > fontSize*1.5
+}
+
+func looksLikeURLToken(text string) bool {
+	text = strings.Trim(strings.ToLower(text), "(<[\"'` ")
+	if strings.Contains(text, "://") || strings.HasPrefix(text, "www.") {
+		return true
+	}
+	host := strings.SplitN(text, "/", 2)[0]
+	host = strings.TrimRight(host, ".,;:!?)]}\"'")
+	host = strings.SplitN(host, ":", 2)[0]
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	tld := labels[len(labels)-1]
+	if len(tld) < 2 {
+		return false
+	}
+	for _, character := range tld {
+		if character < 'a' || character > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 func decimalGap(words []Word, index int) bool {
@@ -98,7 +143,6 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 	for _, line := range lines {
 		runs := make([]StyledRun, 0)
 		previousRight := float32(0)
-		previousClosedQuote := false
 		size := float32(1)
 		pushRun := func(text string, box Rect, fontSize float32, bold, italic, wordBoundary bool) {
 			text = strings.TrimSpace(text)
@@ -107,12 +151,12 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 			}
 			if len(runs) > 0 {
 				previous := runs[len(runs)-1]
-				if shouldInsertWordSpace(previous.Text, text, box.X-previousRight, fontSize) || (wordBoundary && wordBoundaryRequiresSpace(previous.Text, text)) || (previousClosedQuote && firstRuneIsAlphanumeric(text)) {
+				if shouldInsertWordSpace(previous.Text, text, box.X-previousRight, fontSize) || (wordBoundary && wordBoundaryRequiresSpace(previous.Text, text)) {
 					runs = append(runs, StyledRun{Text: " ", Bold: previous.Bold && bold, Italic: previous.Italic && italic})
 				}
 			}
 			runs = append(runs, StyledRun{Text: text, Bold: bold, Italic: italic})
-			previousClosedQuote = updateQuoteStack(text, &quoteStack)
+			updateQuoteStack(text, &quoteStack)
 			previousRight = box.Right()
 			if fontSize > size {
 				size = fontSize
@@ -199,7 +243,7 @@ func shouldInsertWordSpace(previous, next string, gap, fontSize float32) bool {
 	if firstNext == '(' || firstNext == '«' || firstNext == '„' {
 		return true
 	}
-	if crossesLatinCyrillicWordBoundary(previous, next) || crossesLetterDigitBoundary(previous, next) {
+	if crossesLatinCyrillicWordBoundary(previous, next) || crossesCyrillicDigitBoundary(previous, next) {
 		return true
 	}
 	return gap > max(fontSize, 1)*0.18
@@ -208,7 +252,7 @@ func shouldInsertWordSpace(previous, next string, gap, fontSize float32) bool {
 func wordBoundaryRequiresSpace(previous, next string) bool {
 	firstNext, hasNext := firstRune(next)
 	previousLast, _ := lastRune(previous)
-	return !suppressWordBoundarySpace(previous, firstNext, previousLast, hasNext)
+	return !suppressWordBoundarySpace(previous, firstNext, previousLast, hasNext) && !crossesLatinDigitBoundary(previous, next)
 }
 
 func suppressWordBoundarySpace(previous string, firstNext, previousLast rune, hasNext bool) bool {
@@ -224,13 +268,22 @@ func crossesLatinCyrillicWordBoundary(previous, next string) bool {
 	return (isCyrillic(previousCharacter) && isLatin(nextCharacter)) || (isLatin(previousCharacter) && isCyrillic(nextCharacter))
 }
 
-func crossesLetterDigitBoundary(previous, next string) bool {
+func crossesCyrillicDigitBoundary(previous, next string) bool {
 	previousCharacter, previousOK := lastAlphanumeric(previous)
 	nextCharacter, nextOK := firstAlphanumeric(next)
 	if !previousOK || !nextOK {
 		return false
 	}
-	return (unicode.IsLetter(previousCharacter) && unicode.IsNumber(nextCharacter)) || (unicode.IsNumber(previousCharacter) && unicode.IsLetter(nextCharacter))
+	return (isCyrillic(previousCharacter) && unicode.IsNumber(nextCharacter)) || (unicode.IsNumber(previousCharacter) && isCyrillic(nextCharacter))
+}
+
+func crossesLatinDigitBoundary(previous, next string) bool {
+	previousCharacter, previousOK := lastAlphanumeric(previous)
+	nextCharacter, nextOK := firstAlphanumeric(next)
+	if !previousOK || !nextOK {
+		return false
+	}
+	return (isLatin(previousCharacter) && unicode.IsNumber(nextCharacter)) || (unicode.IsNumber(previousCharacter) && isLatin(nextCharacter))
 }
 
 func isLatin(character rune) bool {

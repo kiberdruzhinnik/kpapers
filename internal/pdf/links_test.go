@@ -93,6 +93,19 @@ func TestRepairPageTextProtectsLinkedDecimalsAndRepairsUnlinkedDecimals(t *testi
 	}
 }
 
+func TestRepairPageTextDoesNotJoinURLDigitsAsDecimal(t *testing.T) {
+	line := TextLineFromWords([]Word{
+		{Text: "https://example.com/news/", BBox: NewRect(-220, 10, 220, 10), AvgFontSize: 10},
+		decimalTestWord("223", 0, 10, 10),
+		decimalTestWord("2", 16, 10, 10),
+	})
+	lines := []TextLine{line}
+	repairPageText(lines, nil)
+	if got, want := lines[0].Text, "https://example.com/news/ 223 2"; got != want {
+		t.Fatalf("URL numeric tail = %q, want %q", got, want)
+	}
+}
+
 func TestLinkURIValidationMatchesAnnotationFilter(t *testing.T) {
 	for _, test := range []struct {
 		uri  string

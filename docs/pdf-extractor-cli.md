@@ -25,7 +25,7 @@ String inputs that begin with a URL scheme (`scheme://`) are interpreted as prov
 
 ## Download a prebuilt binary
 
-Maintainers can build standalone binaries by manually running the **Build extractor binaries** GitHub Actions workflow (`.github/workflows/build-extractor-binaries.yml`) from the Actions tab. The workflow never runs automatically and does not create a GitHub Release. Each run attaches one artifact per platform: `kpapers-extract-linux-amd64` (linux amd64), `kpapers-extract-windows-amd64` (windows amd64, containing `kpapers-extract.exe`), and `kpapers-extract-macos-arm64` (macos arm64). Download the artifact, unzip it, and run the binary with the same arguments as the Docker image:
+Pull requests run the **Build extractor binaries** GitHub Actions workflow (`.github/workflows/build-extractor-binaries.yml`), and maintainers can also trigger it manually from the Actions tab. It uploads one artifact per platform but does not create a GitHub Release: `kpapers-extract-linux-amd64` (linux amd64), `kpapers-extract-windows-amd64` (windows amd64, containing `kpapers-extract.exe`), and `kpapers-extract-macos-arm64` (macos arm64). Download the artifact, unzip it, and run the binary with the same arguments as the Docker image:
 
 ```sh
 # macOS/Linux: make it executable, then run a local PDF

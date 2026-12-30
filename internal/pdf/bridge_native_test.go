@@ -160,7 +160,7 @@ func TestNativeOrangeQuoteRuleMarksOnlyOrangeLine(t *testing.T) {
 		testStyledLine("blue rule text", 12, 64, 150, false, false),
 		testStyledLine("outside text", 12, 100, 180, false, false),
 	}
-	lines[0].Y, lines[1].Y, lines[2].Y = 95, 95, 145
+	lines[0].Y, lines[1].Y, lines[2].Y = 95, 145, 35
 	if _, err := document.ExtractPageImages(0, lines, &ImageBudget{}); err != nil {
 		t.Fatalf("extract colored quote rules: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestNativeOrangeQuoteRuleMarksOnlyOrangeLine(t *testing.T) {
 func orangeAndBlueRulesNativePDF() []byte {
 	stream := strings.Join([]string{
 		"q 0.94 0.55 0.39 rg 20 80 3 30 re f Q",
-		"q 0 0 1 rg 60 80 3 30 re f Q",
+		"q 0 0 1 rg 60 130 3 30 re f Q",
 	}, "\n")
 	objects := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",

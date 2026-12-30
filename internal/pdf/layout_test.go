@@ -79,6 +79,29 @@ func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 	}
 }
 
+func TestWordSeparatorKeepsLatinLetterDigitIdentifiersTogether(t *testing.T) {
+	for _, test := range []struct{ previous, next string }{
+		{"G", "7"},
+		{"G", "20"},
+		{"www", "2.deloitte"},
+		{"c", "1"},
+		{"1", "heZDrV"},
+		{"heZDrV", "39"},
+		{"39", "U"},
+	} {
+		if shouldInsertWordSpace(test.previous, test.next, 0, 12) || wordBoundaryRequiresSpace(test.previous, test.next) {
+			t.Errorf("compact Latin identifier %q + %q was split", test.previous, test.next)
+		}
+	}
+	line := TextLineFromWords([]Word{
+		{Text: "G", BBox: NewRect(10, 20, 6, 12), AvgFontSize: 12},
+		{Text: "7", BBox: NewRect(16, 20, 6, 12), AvgFontSize: 12},
+	})
+	if got := textLinesToStyledLines([]TextLine{line})[0].Text(); got != "G7" {
+		t.Fatalf("compact Latin identifier = %q, want %q", got, "G7")
+	}
+}
+
 func TestTextLinesToStyledLinesPreservesNativeWordBoundariesWithTouchingBoxes(t *testing.T) {
 	line := TextLineFromWords([]Word{
 		{Text: "Традиционные", BBox: NewRect(10, 20, 50, 12), AvgFontSize: 12},
@@ -500,6 +523,21 @@ func TestQuoteStackRestoresSpaceAfterClosingQuote(t *testing.T) {
 	styled := textLinesToStyledLines([]TextLine{line})
 	if len(styled) != 1 || styled[0].Text() != "«цитата» дальше" {
 		t.Fatalf("quote boundary spacing = %#v", styled)
+	}
+}
+
+func TestQuoteRunDoesNotInventSpaceWithoutWordBoundary(t *testing.T) {
+	var chars []TextChar
+	for index, character := range []rune("«цитата»") {
+		chars = append(chars, TextChar{Char: character, BBox: NewRect(float32(index*6), 0, 6, 12), FontSize: 12, Sequence: 1})
+	}
+	for index, character := range []rune("дальше") {
+		chars = append(chars, TextChar{Char: character, BBox: NewRect(float32((index+8)*6), 0, 6, 12), FontSize: 12, Sequence: 2, IsItalic: true})
+	}
+	line := TextLineFromWords([]Word{WordFromChars(chars)})
+	styled := textLinesToStyledLines([]TextLine{line})
+	if len(styled) != 1 || styled[0].Text() != "«цитата»дальше" {
+		t.Fatalf("same-word quote spacing = %#v", styled)
 	}
 }
 
