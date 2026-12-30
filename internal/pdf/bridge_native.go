@@ -28,6 +28,9 @@ func Initialize() error {
 			return
 		}
 		silenceNativeLogs()
+		if err := InitializeHunspell(); err != nil {
+			nativeInitErr = fmt.Errorf("initialize Russian Hunspell dictionary: %w", err)
+		}
 	})
 	return nativeInitErr
 }
