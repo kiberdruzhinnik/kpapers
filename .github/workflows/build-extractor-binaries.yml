@@ -14,63 +14,128 @@ jobs:
   build:
     name: Build extractor (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: linux-amd64
             os: ubuntu-latest
-            binary_path: target/x86_64-unknown-linux-musl/release/kpapers-extract
-            build_args: --target x86_64-unknown-linux-musl
-            rustflags: ""
+            rust_target: x86_64-unknown-linux-musl
+            goos: linux
+            goarch: amd64
+            binary: kpapers-extract-linux-amd64
           - target: windows-amd64
             os: windows-latest
-            binary_path: target/release/kpapers-extract.exe
-            build_args: ""
-            # Link the CRT statically so the binary does not require the
-            # Microsoft Visual C++ Redistributable.
-            rustflags: "-C target-feature=+crt-static"
+            rust_target: x86_64-pc-windows-gnu
+            goos: windows
+            goarch: amd64
+            binary: kpapers-extract-windows-amd64.exe
           - target: macos-arm64
-            os: macos-latest
-            binary_path: target/release/kpapers-extract
-            build_args: ""
-            rustflags: ""
+            os: macos-15
+            rust_target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
+            binary: kpapers-extract-macos-arm64
+
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: 1.27.5
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: . -> target
+          targets: ${{ matrix.rust_target }}
 
-      - name: Install musl toolchain
+      - name: Install Linux musl compiler
         if: matrix.target == 'linux-amd64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get install --no-install-recommends -y musl-tools
 
-      - name: Check Cargo dependency freshness
-        run: bash ./scripts/check-cargo-freshness.sh Cargo.toml
+      - name: Install MinGW toolchain
+        if: matrix.target == 'windows-amd64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-toolchain python curl tar
 
-      - name: Build extractor binary
+      - name: Build checksum-verified pdf_oxide native library
+        if: matrix.target != 'windows-amd64'
         env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo build --release --locked --bin kpapers-extract ${{ matrix.build_args }}
+          PDF_OXIDE_TARGET: ${{ matrix.rust_target }}
+          PDF_OXIDE_OUTPUT_DIR: ${{ github.workspace }}/.native-output
+        run: ./scripts/build-pdf-oxide-native.sh
 
-      - name: Check static Linux binary
+      - name: Build checksum-verified pdf_oxide native library (MinGW)
+        if: matrix.target == 'windows-amd64'
+        shell: msys2 {0}
+        env:
+          PDF_OXIDE_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          export PDF_OXIDE_OUTPUT_DIR="$(cygpath -u "$GITHUB_WORKSPACE")/.native-output"
+          export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+          ./scripts/build-pdf-oxide-native.sh
+
+      - name: Build static Linux extractor
         if: matrix.target == 'linux-amd64'
-        run: ./scripts/check-static-binary.sh "${{ matrix.binary_path }}"
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_CFLAGS: -I${{ github.workspace }}/.native-output/include
+          CGO_LDFLAGS: -Wl,--start-group ${{ github.workspace }}/.native-output/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group
+          CGO_LDFLAGS_ALLOW: -Wl,.*
+        run: |
+          go build -trimpath -tags pdf_oxide_native,netgo,osusergo -ldflags='-linkmode external -extldflags "-static"' -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
+          ./scripts/check-static-binary.sh .native-output/${{ matrix.binary }}
+
+      - name: Build static Windows extractor
+        if: matrix.target == 'windows-amd64'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          workspace="$(cygpath -u "$GITHUB_WORKSPACE")"
+          export CGO_ENABLED=1
+          export GOOS=windows GOARCH=amd64
+          export CC=x86_64-w64-mingw32-gcc
+          export CGO_CFLAGS="-I${workspace}/.native-output/include"
+          export CGO_LDFLAGS="-Wl,--start-group ${workspace}/.native-output/lib/libpdf_oxide.a -Wl,--end-group -static-libgcc -static"
+          export CGO_LDFLAGS_ALLOW='-Wl,.*'
+          go build -trimpath -tags pdf_oxide_native,netgo,osusergo -ldflags='-linkmode external -extldflags "-static -static-libgcc"' -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
+          ./scripts/check-static-binary.sh .native-output/${{ matrix.binary }}
+
+      - name: Build macOS arm64 extractor
+        if: matrix.target == 'macos-arm64'
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_CFLAGS: -I${{ github.workspace }}/.native-output/include
+          CGO_LDFLAGS: ${{ github.workspace }}/.native-output/lib/libpdf_oxide.a -framework Security -framework CoreFoundation -framework SystemConfiguration
+        run: |
+          [[ "$(uname -m)" == arm64 ]]
+          go build -trimpath -tags pdf_oxide_native,netgo,osusergo -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
+          otool -L .native-output/${{ matrix.binary }} | tail -n +2 | while IFS= read -r dependency; do
+            dependency="${dependency%% (*}"
+            case "$dependency" in
+              /System/Library/*|/usr/lib/*) ;;
+              *) echo "unexpected non-system dependency: $dependency" >&2; exit 1 ;;
+            esac
+          done
 
       - name: Upload extractor binary
         uses: actions/upload-artifact@v4
         with:
           name: kpapers-extract-${{ matrix.target }}
-          path: ${{ matrix.binary_path }}
+          path: .native-output/${{ matrix.binary }}
           if-no-files-found: error
           retention-days: 14

@@ -30,10 +30,7 @@ jobs:
           go mod tidy
           go list ./...
 
-      - name: Test configuration and domain packages
-        run: go test ./internal/config ./internal/domain ./internal/proxy ./internal/services ./internal/logging ./internal/auth ./internal/db ./cmd/kpapers-api
-
-      - name: Run Go checks
+      - name: Run formatting, vet, tests, and dependency checks
         run: ./scripts/check-go.sh
 
       - name: Verify static checker rejects a dynamic ELF
@@ -147,13 +144,14 @@ jobs:
             --workdir /workspace \
             --env PDF_OXIDE_NATIVE_DIR=/native \
             --env PDF_OXIDE_SPIKE_BINARY=/out/kpapers-pdf-oxide-spike \
+            --env PDF_GOLDEN_REPORT_OUTPUT=/out/pdf-golden-report.md \
             golang:1.27.5-alpine3.25 \
             sh -ceu 'apk add --no-cache bash build-base binutils && \
               export CGO_ENABLED=1 && \
               export CGO_CFLAGS="-I/native/include" && \
               export CGO_LDFLAGS="-Wl,--start-group /native/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" && \
               export CGO_LDFLAGS_ALLOW="-Wl,.*" && \
-              go test -tags pdf_oxide_native,netgo,osusergo ./internal/pdf && \
+              go test -tags pdf_oxide_native,netgo,osusergo ./... && \
               bash /workspace/scripts/build-pdf-oxide-cgo-spike.sh'
 
           fixture="${GITHUB_WORKSPACE}/tests/fixtures/pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf"
@@ -165,6 +163,17 @@ jobs:
           printf '%s\n' "$result"
           [[ "$result" == *"native_pdf_oxide_version=0.3.82"* ]]
           [[ "$result" =~ page_count=[1-9][0-9]* ]]
+
+      - name: Upload categorized PDF golden comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-golden-comparison
+          path: |
+            ${{ runner.temp }}/pdf-golden-report.md
+            ${{ runner.temp }}/pdf-golden-report.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   sqlite-modernc-spike:
     name: modernc SQLite Alpine temp and lock spike
@@ -216,44 +225,6 @@ jobs:
             --workdir / \
             "$image" \
             /sqlite-spike missing-temp
-
-  rust:
-    name: Rust checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Install cargo-machete
-        run: cargo install cargo-machete --locked
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-          cache-workspace-crates: true
-
-      - name: Run Rust checks
-        run: ./scripts/check-rust.sh
-
-      - name: Capture Rust HTTP baseline
-        run: ./scripts/capture-baseline.sh
-
-      - name: Upload Rust HTTP baseline
-        uses: actions/upload-artifact@v4
-        with:
-          name: rust-http-baseline
-          path: |
-            testdata/baseline/http-response-corpus.json
-            testdata/baseline/ground-truth.json
-            testdata/baseline/rust-migrated.sqlite
-          if-no-files-found: error
 
   frontend:
     name: Frontend lint and unit checks
@@ -332,3 +303,24 @@ jobs:
         run: E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh
         env:
           CI: "true"
+
+      - name: Exercise quickstart with an existing deployment env file
+        run: |
+          set -euo pipefail
+          printf 'QUICKSTART_CI_SENTINEL=keep-this-file\n' > .env
+          cp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+          ./scripts/quickstart.sh
+          test -s .env.quickstart
+          curl --fail --retry 20 --retry-delay 2 --retry-connrefused http://127.0.0.1:18081/manage/ >/dev/null
+          test "$(docker compose -f compose.yaml --env-file .env.quickstart -p kpapers-quickstart ps --quiet | wc -l)" -gt 0
+
+      - name: Remove only quickstart resources
+        if: always()
+        run: ./scripts/quickstart-down.sh
+
+      - name: Verify quickstart preserved deployment environment
+        if: always()
+        run: |
+          cmp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+          test ! -e .env.quickstart
+          rm -f .env "$RUNNER_TEMP/kpapers-production-env-sentinel"

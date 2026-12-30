@@ -32,6 +32,10 @@ func main() {
 }
 
 func run(args []string, input io.Reader, stdout, stderr io.Writer) int {
+	return runWithServe(args, input, stdout, stderr, serve)
+}
+
+func runWithServe(args []string, input io.Reader, stdout, stderr io.Writer, serveFn func() error) int {
 	if hasFlag(args, "--hash-password") {
 		if err := hashPassword(input, stdout); err != nil {
 			_, _ = fmt.Fprintf(stderr, "kpapers-api: %s\n", err)
@@ -48,8 +52,8 @@ func run(args []string, input io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	logging.Init()
-	if err := serve(); err != nil {
+	logging.InitWithWriter(stdout)
+	if err := serveFn(); err != nil {
 		logging.InitializationFailed(err)
 		return 1
 	}

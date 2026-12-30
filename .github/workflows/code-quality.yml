@@ -12,6 +12,66 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  go:
+    name: Go checks and native PDF tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: 1.27.5
+
+      - name: Set up Rust for the pdf_oxide static library
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+
+      - name: Identify native compiler toolchain
+        id: native-toolchain
+        run: |
+          identity="$( { rustc --version --verbose; musl-gcc --version; } | sha256sum | cut -c1-20 )"
+          echo "identity=${identity}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore verified pdf_oxide native library cache
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pdf-oxide-native
+          key: pdf-oxide-native-${{ runner.os }}-x86_64-linux-musl-${{ steps.native-toolchain.outputs.identity }}-${{ hashFiles('scripts/native-pdf-oxide.lock', 'scripts/native-pdf-oxide.Cargo.lock', 'scripts/build-pdf-oxide-native.sh') }}
+
+      - name: Build or verify cached pdf_oxide static library
+        run: ./scripts/build-pdf-oxide-native.sh
+        env:
+          PDF_OXIDE_TARGET: x86_64-unknown-linux-musl
+          PDF_OXIDE_OUTPUT_DIR: ${{ runner.temp }}/pdf-oxide-native
+
+      - name: Run Go formatting, dependency, vet, and unit checks
+        run: ./scripts/check-go.sh
+
+      - name: Run native tagged Go tests with the musl library
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --mount "type=bind,src=${GITHUB_WORKSPACE},dst=/workspace" \
+            --mount "type=bind,src=${RUNNER_TEMP}/pdf-oxide-native,dst=/native,readonly" \
+            --workdir /workspace \
+            golang:1.27.5-alpine3.25 \
+            sh -ceu 'apk add --no-cache build-base binutils && \
+              export CGO_ENABLED=1 && \
+              export CGO_CFLAGS="-I/native/include" && \
+              export CGO_LDFLAGS="-Wl,--start-group /native/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" && \
+              export CGO_LDFLAGS_ALLOW="-Wl,.*" && \
+              go test -tags pdf_oxide_native,netgo,osusergo ./...'
+
   shellcheck:
     name: ShellCheck scripts
     runs-on: ubuntu-24.04
@@ -46,7 +106,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Scan maintained application source
-        run: semgrep scan --config auto --json --output semgrep-results.json src web/src scripts tests/e2e
+        run: semgrep scan --config auto --json --output semgrep-results.json cmd internal web/src scripts tests/e2e
 
       - name: Summarize findings
         if: always()

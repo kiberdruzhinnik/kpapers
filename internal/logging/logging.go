@@ -108,7 +108,12 @@ func addAttr(fields map[string]any, groups []string, attr slog.Attr) {
 
 // Init installs the process-wide JSON logger on stdout.
 func Init() {
-	slog.SetDefault(slog.New(NewJSONHandler(os.Stdout)))
+	InitWithWriter(os.Stdout)
+}
+
+// InitWithWriter installs the process-wide JSON logger on the provided stream.
+func InitWithWriter(writer io.Writer) {
+	slog.SetDefault(slog.New(NewJSONHandler(writer)))
 }
 
 func Started(address net.Addr) {

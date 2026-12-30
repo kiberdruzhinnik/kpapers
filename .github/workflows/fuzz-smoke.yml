@@ -22,41 +22,69 @@ concurrency:
 
 jobs:
   fuzz:
-    name: Parser and PDF fuzzing
+    name: Go parser and native PDF fuzzing
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up nightly Rust with fuzz components
-        uses: dtolnay/rust-toolchain@master
+      - name: Set up Rust for the pdf_oxide native library
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: nightly-2026-11-08
-          components: llvm-tools-preview
+          targets: x86_64-unknown-linux-musl
 
-      - name: Cache fuzz build artifacts
-        uses: Swatinem/rust-cache@v2
+      - name: Install musl linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+
+      - name: Identify native compiler toolchain
+        id: native-toolchain
+        run: |
+          identity="$( { rustc --version --verbose; musl-gcc --version; } | sha256sum | cut -c1-20 )"
+          echo "identity=${identity}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore verified pdf_oxide native library cache
+        id: native-cache
+        uses: actions/cache@v4
         with:
-          workspaces: fuzz -> target
-          cache-workspace-crates: true
+          path: ${{ runner.temp }}/pdf-oxide-native
+          key: pdf-oxide-native-${{ runner.os }}-x86_64-linux-musl-${{ steps.native-toolchain.outputs.identity }}-${{ hashFiles('scripts/native-pdf-oxide.lock', 'scripts/native-pdf-oxide.Cargo.lock', 'scripts/build-pdf-oxide-native.sh') }}
 
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
-
-      - name: Fuzz each target
-        run: ./scripts/fuzz-smoke.sh
+      - name: Build or verify cached pdf_oxide static library
+        id: native-build
+        run: ./scripts/build-pdf-oxide-native.sh
         env:
-          FUZZ_RUST_TOOLCHAIN: nightly-2026-11-08
-          FUZZ_SMOKE_SECONDS: ${{ github.event_name == 'pull_request' && '15' || inputs.duration_seconds || '1800' }}
-          FUZZ_OUTPUT_DIR: ${{ runner.temp }}/fuzz-data
-          FUZZ_PRESERVE_OUTPUTS: ${{ github.event_name != 'pull_request' }}
+          PDF_OXIDE_TARGET: x86_64-unknown-linux-musl
+          PDF_OXIDE_OUTPUT_DIR: ${{ runner.temp }}/pdf-oxide-native
+
+      - name: Run bounded Go fuzz targets against native pdf_oxide
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --mount "type=bind,src=${GITHUB_WORKSPACE},dst=/workspace" \
+            --mount "type=bind,src=${RUNNER_TEMP}/pdf-oxide-native,dst=/native,readonly" \
+            --mount "type=bind,src=${RUNNER_TEMP},dst=/out" \
+            --workdir /workspace \
+            --env PDF_OXIDE_NATIVE_DIR=/native \
+            --env FUZZ_OUTPUT_DIR=/out/go-fuzz-data \
+            --env FUZZ_PRESERVE_OUTPUTS=${{ github.event_name != 'pull_request' }} \
+            --env FUZZ_SMOKE_SECONDS=${{ github.event_name == 'pull_request' && '15' || inputs.duration_seconds || '1800' }} \
+            --env GO_FUZZ_TAGS=pdf_oxide_native,netgo,osusergo \
+            golang:1.27.5-alpine3.25 \
+            sh -ceu 'apk add --no-cache bash build-base binutils && \
+              export CGO_ENABLED=1 && \
+              export CGO_CFLAGS="-I/native/include" && \
+              export CGO_LDFLAGS="-Wl,--start-group /native/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" && \
+              export CGO_LDFLAGS_ALLOW="-Wl,.*" && \
+              bash ./scripts/fuzz-smoke.sh'
 
       - name: Upload fuzz corpus and crash artifacts
         if: always() && (github.event_name != 'pull_request' || failure())
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event_name == 'pull_request' && 'fuzz-crash-artifacts' || 'extended-fuzz-data' }}
-          path: ${{ runner.temp }}/fuzz-data
+          name: ${{ github.event_name == 'pull_request' && 'go-fuzz-crash-artifacts' || 'go-fuzz-data' }}
+          path: ${{ runner.temp }}/go-fuzz-data
           if-no-files-found: ${{ github.event_name == 'pull_request' && 'ignore' || 'warn' }}
           retention-days: ${{ github.event_name == 'pull_request' && 14 || 30 }}

@@ -6,7 +6,7 @@ Open `/manage/` in the web application and sign in with the configured operator 
 
 ## PDF text extraction
 
-The application extracts PDF page text with `pdf_oxide`, then applies the normal cleanup and safe HTML processing. Image embedding and OCR are disabled. Scanned-only PDFs without extractable text fail rather than publishing empty content. When extraction fails, the last successfully cached content remains available.
+The Go application extracts PDF page text through the `pdfoxide` cgo bindings for `pdf_oxide` 0.3.82, then applies the publication cleanup and safe HTML processing. OCR is disabled. Scanned-only PDFs without extractable text fail rather than publishing empty content. When extraction fails, the last successfully cached content remains available.
 
 ## Archive, restore, or permanently delete
 

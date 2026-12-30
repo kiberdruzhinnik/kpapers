@@ -2,11 +2,11 @@
 
 ## CI checks
 
-Pull requests to `main` and pushes to `main` run:
+Pull requests to `main` run:
 
-- Clippy with warnings denied for the API and fuzz workspace, Rust formatting, and Rust tests.
+- Go 1.27.5 module freshness, `gofmt`, `go vet`, unit tests, and native `pdf_oxide` tests against the checksum-verified static library.
 - ShellCheck 0.9.0 for `scripts/*.sh` and Ruff 0.15.10 for `tests/e2e/`.
-- Semgrep Community Edition 1.183.0 for maintained code in `src/`, `web/src/`, `scripts/`, and `tests/e2e/`. The scan report is attached to the workflow run.
+- Semgrep Community Edition 1.183.0 for maintained code in `cmd/`, `internal/`, `web/src/`, `scripts/`, and `tests/e2e/`. The scan report is attached to the workflow run.
 - Trivy 0.76.2 for dependency, secret, and configuration scans of the repository and for vulnerability/secret scans of the built API and web images. JSON reports are attached to the workflow run.
 
 Trivy skips generated build output, installed dependencies, fuzz corpora/artifacts, and the temporary `tmp/` directory. Semgrep is given only maintained source paths. Scanner findings are report-only at present; scanner execution errors fail the job. Image publication occurs only after the image scan step succeeds.

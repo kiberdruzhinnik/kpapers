@@ -1,7 +1,9 @@
 package pdf
 
 import (
+	"bytes"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -32,6 +34,9 @@ func ExtractPDF(content []byte, maximumBytes uint64) (ExtractedText, error) {
 		return ExtractedText{}, errors.New("PDF document load failed: " + err.Error())
 	}
 	defer document.Close()
+	if err := validatePageTreeRoot(content); err != nil {
+		return ExtractedText{}, err
+	}
 	pageCount, err := document.PageCount()
 	if err != nil {
 		return ExtractedText{}, errors.New("PDF page count failed: " + err.Error())
@@ -56,6 +61,65 @@ func ExtractPDF(content []byte, maximumBytes uint64) (ExtractedText, error) {
 		pageImages = append(pageImages, images)
 	}
 	return finalizePagesWithImages(pages, pageImages, pageCount)
+}
+
+// validatePageTreeRoot preserves the Rust pipeline's rejection of malformed
+// root /Kids arrays. The stock Go binding does not expose catalog objects, so
+// inspect the uncompressed root dictionary when it is present and validate the
+// indirect references that define the page tree. PDFs stored in object streams
+// remain governed by pdf_oxide's own parser.
+func validatePageTreeRoot(content []byte) error {
+	marker := []byte("/Type /Pages")
+	markerAt := bytes.Index(content, marker)
+	if markerAt < 0 {
+		return nil
+	}
+	objectStart := bytes.LastIndex(content[:markerAt], []byte("obj"))
+	if objectStart < 0 {
+		return nil
+	}
+	bodyStart := objectStart + len("obj")
+	endObjectOffset := bytes.Index(content[markerAt:], []byte("endobj"))
+	if endObjectOffset < 0 {
+		return errors.New("PDF page tree root object is incomplete")
+	}
+	bodyEnd := markerAt + endObjectOffset
+	body := content[bodyStart:bodyEnd]
+	kidsAt := bytes.Index(body, []byte("/Kids"))
+	if kidsAt < 0 {
+		return errors.New("PDF page tree root has no /Kids entry")
+	}
+	arrayStart := bytes.IndexByte(body[kidsAt+len("/Kids"):], '[')
+	if arrayStart < 0 {
+		return errors.New("PDF page tree root /Kids is not an array")
+	}
+	arrayStart += kidsAt + len("/Kids") + 1
+	arrayEndOffset := bytes.IndexByte(body[arrayStart:], ']')
+	if arrayEndOffset < 0 {
+		return errors.New("PDF page tree root /Kids array is incomplete")
+	}
+	kids := body[arrayStart : arrayStart+arrayEndOffset]
+	filteredKids := make([]byte, 0, len(kids))
+	for _, line := range bytes.Split(kids, []byte("\n")) {
+		if commentAt := bytes.IndexByte(line, '%'); commentAt >= 0 {
+			line = line[:commentAt]
+		}
+		filteredKids = append(filteredKids, line...)
+		filteredKids = append(filteredKids, ' ')
+	}
+	tokens := strings.Fields(string(filteredKids))
+	if len(tokens)%3 != 0 {
+		return errors.New("PDF page tree root /Kids contains an invalid indirect reference")
+	}
+	for index := 0; index < len(tokens); index += 3 {
+		if _, err := strconv.ParseUint(tokens[index], 10, 64); err != nil {
+			return errors.New("PDF page tree root /Kids contains an invalid indirect reference")
+		}
+		if _, err := strconv.ParseUint(tokens[index+1], 10, 64); err != nil || tokens[index+2] != "R" {
+			return errors.New("PDF page tree root /Kids contains an invalid indirect reference")
+		}
+	}
+	return nil
 }
 
 // ProcessPDF applies filename-specific publication policy after common PDF

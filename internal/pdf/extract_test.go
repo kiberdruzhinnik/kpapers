@@ -14,6 +14,17 @@ func TestPDFEntryPointRejectsOversizeAndNonPDFBeforeParsing(t *testing.T) {
 	}
 }
 
+func TestValidatePageTreeRootRejectsMalformedKidReferences(t *testing.T) {
+	valid := []byte("%PDF-1.4\n2 0 obj\n<< /Type /Pages /Kids [3 0 R % comment\n4 0 R] /Count 2 >>\nendobj\n")
+	if err := validatePageTreeRoot(valid); err != nil {
+		t.Fatalf("valid page tree error = %v", err)
+	}
+	malformed := []byte("%PDF-1.4\n2 0 obj\n<< /Type /Pages /Kids [3 0ICA-O0 R 4 0 R] /Count 2 >>\nendobj\n")
+	if err := validatePageTreeRoot(malformed); err == nil {
+		t.Fatal("malformed page tree kid reference was accepted")
+	}
+}
+
 func TestFinalizePagesRemovesAdsBeforePageLabelsAndPreservesOriginalCount(t *testing.T) {
 	pages := [][]StyledLine{
 		{siteTestLine("КУПЛЕНО НА", 12, 0, 100), siteTestLine("skladchik.ORG", 12, 0, 80)},

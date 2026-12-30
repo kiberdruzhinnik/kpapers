@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,6 +12,33 @@ import (
 
 	"github.com/kiberdruzhinnik/kpapers/internal/auth"
 )
+
+func TestStartupFailureEmitsOneStructuredJSONEventToStdout(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runWithServe(nil, strings.NewReader(""), &stdout, &stderr, func() error {
+		return errors.New("database unavailable")
+	})
+	if code != 1 || stderr.Len() != 0 {
+		t.Fatalf("startup failure returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("startup failure wrote %d stdout lines: %q", len(lines), stdout.String())
+	}
+	var event struct {
+		Level  string `json:"level"`
+		Fields struct {
+			Event string `json:"event"`
+			Error string `json:"error"`
+		} `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &event); err != nil {
+		t.Fatalf("startup event is not valid JSON: %v: %q", err, lines[0])
+	}
+	if event.Level != "ERROR" || event.Fields.Event != "api_initialization_failed" || event.Fields.Error != "database unavailable" {
+		t.Fatalf("startup event = %#v", event)
+	}
+}
 
 func TestHashPasswordFlagReadsOneLineAndPrintsPHC(t *testing.T) {
 	var stdout, stderr bytes.Buffer
