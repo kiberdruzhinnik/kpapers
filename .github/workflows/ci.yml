@@ -37,6 +37,16 @@ jobs:
       - name: Run Rust checks
         run: ./scripts/check-rust.sh
 
+      - name: Capture Rust HTTP baseline
+        run: ./scripts/capture-baseline.sh
+
+      - name: Upload Rust HTTP baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-http-baseline
+          path: testdata/baseline/http-response-corpus.json
+          if-no-files-found: error
+
   frontend:
     name: Frontend lint and unit checks
     runs-on: ubuntu-latest

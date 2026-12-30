@@ -303,7 +303,83 @@ mod tests {
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::collections::BTreeMap;
     use tower::ServiceExt;
+
+    #[derive(serde::Serialize)]
+    struct BaselineHttpRecord {
+        id: String,
+        method: String,
+        path: String,
+        status: u16,
+        headers: BTreeMap<String, String>,
+        body_base64: String,
+    }
+
+    async fn capture_baseline_response(
+        app: &Router,
+        id: &str,
+        method: axum::http::Method,
+        path: &str,
+        cookie: Option<&str>,
+        body: Option<Vec<u8>>,
+    ) -> BaselineHttpRecord {
+        let mut builder = Request::builder().method(method.clone()).uri(path);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        let request = builder
+            .body(body.map_or_else(|| Body::empty(), Body::from))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let headers = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "allow" | "content-type" | "location" | "set-cookie"
+                )
+            })
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value.to_str().unwrap_or("<non-utf8>").to_owned(),
+                )
+            })
+            .collect();
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        BaselineHttpRecord {
+            id: id.to_owned(),
+            method: method.as_str().to_owned(),
+            path: path.to_owned(),
+            status,
+            headers,
+            body_base64: STANDARD.encode(bytes),
+        }
+    }
+
+    fn baseline_session_cookie() -> String {
+        use hmac::Mac;
+
+        const KEY: [u8; 32] = [b't'; 32];
+        const PAYLOAD: &[u8] = b"4102444800:YmFzZWxpbmU";
+        let mut mac = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(&KEY).unwrap();
+        mac.update(PAYLOAD);
+        let mut signed = PAYLOAD.to_vec();
+        signed.extend_from_slice(&mac.finalize().into_bytes());
+        format!(
+            "kpapers_session={}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signed)
+        )
+    }
 
     async fn response_body(response: axum::response::Response) -> serde_json::Value {
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
@@ -778,5 +854,283 @@ mod tests {
         }
 
         test_support::cleanup(pool, path).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "run through scripts/capture-baseline.sh to refresh Rust HTTP ground truth"]
+    async fn capture_http_response_corpus() {
+        use axum::http::Method;
+
+        let output = std::path::PathBuf::from(
+            std::env::var_os("KPAPERS_BASELINE_HTTP_OUTPUT")
+                .expect("scripts/capture-baseline.sh sets KPAPERS_BASELINE_HTTP_OUTPUT"),
+        );
+        let (pool, database_path) = test_support::database().await;
+        let app = app(
+            pool.clone(),
+            auth::test_auth_config("operator", "correct horse"),
+        );
+        let cookie = baseline_session_cookie();
+        let mut records = Vec::new();
+
+        let public_cases = [
+            (
+                "health_query_secret",
+                Method::GET,
+                "/healthz?password=query-secret",
+                None,
+                None,
+            ),
+            (
+                "management_session_valid_cookie",
+                Method::GET,
+                "/api/management/session",
+                Some(cookie.as_str()),
+                None,
+            ),
+            (
+                "login_invalid_json",
+                Method::POST,
+                "/api/login?password=query-secret",
+                None,
+                Some(b"{broken".to_vec()),
+            ),
+            (
+                "management_login_invalid_json",
+                Method::POST,
+                "/api/management/login",
+                None,
+                Some(b"{broken".to_vec()),
+            ),
+            (
+                "login_wrong_password",
+                Method::POST,
+                "/api/login",
+                None,
+                Some(br#"{"username":"operator","password":"wrong"}"#.to_vec()),
+            ),
+            (
+                "login_valid_credentials",
+                Method::POST,
+                "/api/login",
+                None,
+                Some(br#"{"username":"operator","password":"correct horse"}"#.to_vec()),
+            ),
+            (
+                "management_login_valid_credentials",
+                Method::POST,
+                "/api/management/login",
+                None,
+                Some(br#"{"username":"operator","password":"correct horse"}"#.to_vec()),
+            ),
+            (
+                "public_feed_missing",
+                Method::GET,
+                "/feeds/missing?token=query-secret",
+                None,
+                None,
+            ),
+            (
+                "public_document_download_missing",
+                Method::GET,
+                "/documents/missing/download",
+                None,
+                None,
+            ),
+        ];
+        for (id, method, path, cookie, body) in public_cases {
+            records.push(
+                capture_baseline_response(&app, id, method, path, cookie, body).await,
+            );
+        }
+
+        // Keep this matrix aligned with `every_management_route_requires_a_valid_session` in
+        // router_contract.rs. It captures the actual axum rejection response for every
+        // protected method/path pair before the Go route layer replaces the Rust app.
+        let protected_cases = [
+            (Method::GET, "/api/management/session"),
+            (Method::DELETE, "/api/management/session"),
+            (Method::GET, "/api/management/overview"),
+            (Method::GET, "/api/management/searches"),
+            (Method::POST, "/api/management/searches"),
+            (Method::PUT, "/api/management/searches/search"),
+            (Method::DELETE, "/api/management/searches/search"),
+            (Method::GET, "/api/management/searches/search/results"),
+            (
+                Method::PUT,
+                "/api/management/searches/search/months/1/manual-url",
+            ),
+            (
+                Method::DELETE,
+                "/api/management/searches/search/months/1/manual-url",
+            ),
+            (Method::POST, "/api/management/searches/search/discover"),
+            (
+                Method::GET,
+                "/api/management/settings/forum-discovery",
+            ),
+            (
+                Method::PUT,
+                "/api/management/settings/forum-discovery",
+            ),
+            (Method::GET, "/api/management/settings/proxy"),
+            (Method::PUT, "/api/management/settings/proxy"),
+            (Method::DELETE, "/api/management/settings/proxy"),
+            (Method::GET, "/api/management/feeds/feed/proxy"),
+            (Method::PUT, "/api/management/feeds/feed/proxy"),
+            (Method::GET, "/api/management/review-queue"),
+            (Method::GET, "/api/management/feeds"),
+            (Method::POST, "/api/management/feeds"),
+            (Method::PUT, "/api/management/feeds/feed"),
+            (Method::DELETE, "/api/management/feeds/feed"),
+            (Method::POST, "/api/management/feeds/feed/archive"),
+            (Method::POST, "/api/management/feeds/feed/restore"),
+            (Method::DELETE, "/api/management/feeds/feed/permanent"),
+            (Method::POST, "/api/management/feeds/feed/refresh"),
+            (Method::GET, "/api/management/feeds/feed/export"),
+            (Method::GET, "/api/management/feeds/feed/years"),
+            (Method::POST, "/api/management/feeds/feed/years"),
+            (
+                Method::DELETE,
+                "/api/management/feeds/feed/years/2026",
+            ),
+            (
+                Method::POST,
+                "/api/management/feeds/feed/years/2026/archive",
+            ),
+            (
+                Method::POST,
+                "/api/management/feeds/feed/years/2026/restore",
+            ),
+            (
+                Method::POST,
+                "/api/management/feeds/feed/years/2026/refresh",
+            ),
+            (
+                Method::GET,
+                "/api/management/feeds/feed/years/2026/export",
+            ),
+            (
+                Method::GET,
+                "/api/management/feeds/feed/years/2026/months",
+            ),
+            (
+                Method::PUT,
+                "/api/management/feeds/feed/years/2026/months/1",
+            ),
+            (
+                Method::GET,
+                "/api/management/months/month/documents",
+            ),
+            (Method::GET, "/api/management/months/month/export"),
+            (Method::DELETE, "/api/management/months/month"),
+            (
+                Method::POST,
+                "/api/management/months/month/archive",
+            ),
+            (
+                Method::POST,
+                "/api/management/months/month/restore",
+            ),
+            (
+                Method::POST,
+                "/api/management/months/month/discover",
+            ),
+            (
+                Method::POST,
+                "/api/management/months/month/refresh",
+            ),
+            (
+                Method::PUT,
+                "/api/management/documents/doc/promotion",
+            ),
+            (
+                Method::POST,
+                "/api/management/documents/doc/extract",
+            ),
+            (
+                Method::GET,
+                "/api/management/documents/doc/source",
+            ),
+        ];
+        for (index, (method, path)) in protected_cases.into_iter().enumerate() {
+            for (cookie_id, cookie) in [
+                ("missing_cookie", None),
+                ("forged_cookie", Some("kpapers_session=forged")),
+            ] {
+                let id = format!("management_{cookie_id}_{index:02}");
+                records.push(
+                    capture_baseline_response(
+                        &app,
+                        &id,
+                        method.clone(),
+                        path,
+                        cookie,
+                        Some(b"{broken".to_vec()),
+                    )
+                    .await,
+                );
+            }
+        }
+
+        let mut oversized = b"{".to_vec();
+        oversized.resize((2 << 20) + 1, b' ');
+        let edge_cases = [
+            (
+                "path_i64_invalid",
+                Method::GET,
+                "/api/management/feeds/feed/years/not-a-number/months",
+                Some(cookie.as_str()),
+                None,
+            ),
+            (
+                "query_bool_invalid",
+                Method::POST,
+                "/api/management/documents/doc/extract?force=maybe",
+                Some(cookie.as_str()),
+                None,
+            ),
+            (
+                "trailing_slash",
+                Method::GET,
+                "/healthz/",
+                None,
+                None,
+            ),
+            (
+                "wrong_method",
+                Method::POST,
+                "/healthz",
+                None,
+                None,
+            ),
+            (
+                "unknown_path",
+                Method::GET,
+                "/not-a-route?password=query-secret",
+                None,
+                None,
+            ),
+        ];
+        for (id, method, path, cookie, body) in edge_cases {
+            records.push(
+                capture_baseline_response(&app, id, method, path, cookie, body).await,
+            );
+        }
+        records.push(
+            capture_baseline_response(
+                &app,
+                "oversized_json_body",
+                Method::POST,
+                "/api/login",
+                None,
+                Some(oversized),
+            )
+            .await,
+        );
+
+        std::fs::write(output, serde_json::to_vec_pretty(&records).unwrap())
+            .expect("write HTTP baseline corpus");
+        test_support::cleanup(pool, database_path).await;
     }
 }
