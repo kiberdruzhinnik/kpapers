@@ -19,3 +19,6 @@ response corpus, Rust URL/proxy/auth ground-truth vectors, and a SQLx-migrated
 SQLite fixture. The workflow uploads those generated fixtures as the
 `rust-http-baseline` artifact. The same script checks the PDF snapshot coverage,
 fixture contents, and the locked `pdf_oxide` 0.3.81 crate archive checksum.
+The recorded fixtures were generated and uploaded by [GitHub Actions run
+52732098860](https://github.com/kiberdruzhinnik/kpapers/actions/runs/52732098860);
+its Rust checks, capture validation, checksum check, and artifact upload passed.
