@@ -55,6 +55,7 @@ if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
 	exit 1
 fi
 tar -xzf "$TARBALL" --strip-components=1 -C "$SOURCE_DIR"
+HEADER="$SOURCE_DIR/include/pdf_oxide_c/pdf_oxide.h"
 
 if [[ -f "$NATIVE_LOCK" ]]; then
 	cp "$NATIVE_LOCK" "$SOURCE_DIR/Cargo.lock"
@@ -64,6 +65,65 @@ else
 	# Every later build consumes the committed lock with --locked.
 	cargo generate-lockfile --manifest-path "$SOURCE_DIR/Cargo.toml"
 	LOCKED=()
+fi
+
+NATIVE_LOCK_SHA256="$(sha256sum "$SOURCE_DIR/Cargo.lock" | awk '{ print $1 }')"
+CACHED_ARCHIVE="$OUTPUT_DIR/lib/libpdf_oxide.a"
+CACHED_HEADER="$OUTPUT_DIR/include/pdf_oxide_c/pdf_oxide.h"
+CACHED_LOCK="$OUTPUT_DIR/native-pdf-oxide.Cargo.lock"
+CACHED_INFO="$OUTPUT_DIR/build-info.txt"
+
+cached_native_is_valid() {
+	[[ -s "$CACHED_ARCHIVE" && -s "$CACHED_HEADER" && -s "$CACHED_LOCK" && -s "$CACHED_INFO" ]] || return 1
+	cmp -s "$NATIVE_LOCK" "$CACHED_LOCK" || return 1
+	cmp -s "$HEADER" "$CACHED_HEADER" || return 1
+	python3 - "$CACHED_INFO" "$VERSION" "$TARGET" "$FEATURES" "$ACTUAL_SHA256" "$NATIVE_LOCK_SHA256" "$CACHED_ARCHIVE" "$CACHED_HEADER" <<'PY'
+import hashlib
+import sys
+from pathlib import Path
+
+info_path, version, target, features, tarball_sha256, lock_sha256, archive_path, header_path = sys.argv[1:]
+fields = {}
+for line in Path(info_path).read_text(encoding="utf-8").splitlines():
+    if not line or line.startswith("#"):
+        continue
+    key, separator, value = line.partition("=")
+    if not separator or key in fields:
+        raise SystemExit("cached native build metadata is malformed")
+    fields[key] = value
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+expected = {
+    "version": version,
+    "target": target,
+    "features": features,
+    "tarball_sha256": tarball_sha256,
+    "native_lock_sha256": lock_sha256,
+    "native_archive_sha256": sha256(archive_path),
+    "header_sha256": sha256(header_path),
+}
+if any(fields.get(key) != value for key, value in expected.items()):
+    raise SystemExit("cached native build metadata does not match current inputs")
+PY
+	[[ $? -eq 0 ]] || return 1
+	nm -g --defined-only "$CACHED_ARCHIVE" | grep 'pdf_document_extract_text_lines' >/dev/null || return 1
+	return 0
+}
+
+if [[ -f "$NATIVE_LOCK" ]] && cached_native_is_valid; then
+	echo "reused checksum-verified cached pdf_oxide $VERSION staticlib for $TARGET from $OUTPUT_DIR"
+	if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+		printf 'result=reused\n' >> "$GITHUB_OUTPUT"
+	fi
+	exit 0
+fi
+
+if [[ -e "$CACHED_ARCHIVE" || -e "$CACHED_HEADER" || -e "$CACHED_LOCK" || -e "$CACHED_INFO" ]]; then
+	echo "cached pdf_oxide native output failed validation; rebuilding it" >&2
+	rm -rf -- "$OUTPUT_DIR/lib" "$OUTPUT_DIR/include"
+	rm -f -- "$CACHED_LOCK" "$CACHED_INFO"
 fi
 
 if [[ "$TARGET" == "x86_64-unknown-linux-musl" ]] && command -v musl-gcc >/dev/null 2>&1; then
@@ -81,7 +141,6 @@ CARGO_TARGET_DIR="$WORK_DIR/target" cargo rustc \
 	"${LOCKED[@]}"
 
 ARCHIVE="$WORK_DIR/target/$TARGET/release/libpdf_oxide.a"
-HEADER="$SOURCE_DIR/include/pdf_oxide_c/pdf_oxide.h"
 if [[ ! -s "$ARCHIVE" ]]; then
 	echo "cargo rustc did not produce $ARCHIVE" >&2
 	exit 1
@@ -99,11 +158,16 @@ mkdir -p "$OUTPUT_DIR/lib" "$OUTPUT_DIR/include/pdf_oxide_c"
 cp "$ARCHIVE" "$OUTPUT_DIR/lib/libpdf_oxide.a"
 cp "$HEADER" "$OUTPUT_DIR/include/pdf_oxide_c/pdf_oxide.h"
 cp "$SOURCE_DIR/Cargo.lock" "$OUTPUT_DIR/native-pdf-oxide.Cargo.lock"
-printf 'version=%s\ntarget=%s\nfeatures=%s\ntarball_sha256=%s\nnative_lock_sha256=%s\n' \
+printf 'version=%s\ntarget=%s\nfeatures=%s\ntarball_sha256=%s\nnative_lock_sha256=%s\nnative_archive_sha256=%s\nheader_sha256=%s\n' \
 	"$VERSION" \
 	"$TARGET" \
 	"$FEATURES" \
 	"$ACTUAL_SHA256" \
-	"$(sha256sum "$SOURCE_DIR/Cargo.lock" | awk '{ print $1 }')" \
+	"$NATIVE_LOCK_SHA256" \
+	"$(sha256sum "$CACHED_ARCHIVE" | awk '{ print $1 }')" \
+	"$(sha256sum "$CACHED_HEADER" | awk '{ print $1 }')" \
 	> "$OUTPUT_DIR/build-info.txt"
-echo "built verified pdf_oxide $VERSION staticlib for $TARGET in $OUTPUT_DIR"
+echo "built and verified pdf_oxide $VERSION staticlib for $TARGET in $OUTPUT_DIR"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+	printf 'result=built\n' >> "$GITHUB_OUTPUT"
+fi

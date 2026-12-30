@@ -28,6 +28,17 @@ The cgo PDF binding and native `pdf_oxide` engine SHALL use the matching 0.3.82 
 - **WHEN** a later `pdf_oxide` release is selected for the application
 - **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link spike, and extraction compatibility checks are refreshed as one change
 
+### Requirement: Reuse the verified native PDF library in CI
+GitHub Actions SHALL cache the built `pdf_oxide` static library using a key that identifies the build target, native compiler toolchain, crate metadata, committed native Cargo lockfile, and build script. A cache hit SHALL be validated against the current crates.io archive checksum, header, lockfile, build metadata, native archive digest, and required C symbol before use. CI SHALL continue publishing the native library artifact for downstream jobs on both cache hits and misses.
+
+#### Scenario: Rebuild after a native input changes
+- **WHEN** the target, native toolchain, crate metadata, committed native lockfile, or build script changes
+- **THEN** CI uses a new cache key and builds the native library from the checksum-verified crates.io source
+
+#### Scenario: Reuse the native library on a rerun
+- **WHEN** CI reruns with the same native inputs and a matching cache entry
+- **THEN** it validates and reuses the cached static library without recompiling it, then uploads it for downstream cgo jobs
+
 ## REMOVED Requirements
 
 ### Requirement: Compile with current compatible Cargo packages
