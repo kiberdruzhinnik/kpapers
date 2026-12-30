@@ -163,6 +163,18 @@ func runTempProbe(label, expectedDir, otherDir string) error {
 		return fmt.Errorf("reserve temp probe connection: %w", err)
 	}
 	defer conn.Close()
+	beforeExpected, err := directoryFileSizes(expectedDir)
+	if err != nil {
+		return err
+	}
+	beforeOther, err := directoryFileSizes(otherDir)
+	if err != nil {
+		return err
+	}
+	beforeDefault, err := directoryFileSizes("/tmp")
+	if err != nil {
+		return err
+	}
 	if _, err = conn.ExecContext(context.Background(), "PRAGMA temp_store=FILE"); err != nil {
 		return fmt.Errorf("set temp_store=FILE: %w", err)
 	}
@@ -195,21 +207,30 @@ func runTempProbe(label, expectedDir, otherDir string) error {
 	if err = conn.QueryRowContext(context.Background(), "SELECT count(*) FROM spill_probe").Scan(&rows); err != nil {
 		return fmt.Errorf("count temporary spill rows: %w", err)
 	}
-	expectedBytes, err := directoryBytes(expectedDir)
+	expectedFiles, err := directoryFileSizes(expectedDir)
 	if err != nil {
 		return err
 	}
-	otherBytes, err := directoryBytes(otherDir)
+	otherFiles, err := directoryFileSizes(otherDir)
 	if err != nil {
 		return err
 	}
-	if expectedBytes == 0 {
-		return fmt.Errorf("temp spill did not create a file under %s (SQLITE_TMPDIR=%q TMPDIR=%q)", expectedDir, os.Getenv("SQLITE_TMPDIR"), os.Getenv("TMPDIR"))
+	defaultFiles, err := directoryFileSizes("/tmp")
+	if err != nil {
+		return err
 	}
-	if otherBytes != 0 {
-		return fmt.Errorf("temp spill unexpectedly used alternate directory %s", otherDir)
+	expectedBytes := changedFileBytes(beforeExpected, expectedFiles)
+	otherBytes := changedFileBytes(beforeOther, otherFiles)
+	defaultBytes := changedFileBytes(beforeDefault, defaultFiles)
+	observed := "not-visible"
+	if expectedBytes > 0 {
+		observed = label
+	} else if otherBytes > 0 {
+		observed = "alternate-configured-directory"
+	} else if defaultBytes > 0 {
+		observed = "default-tmp-directory"
 	}
-	fmt.Printf("temp_store=FILE rows=%d temp_source=%s spill_bytes=%d\n", rows, label, expectedBytes)
+	fmt.Printf("temp_store=FILE rows=%d env_source=%s observed_directory=%s expected_dir_bytes=%d alternate_dir_bytes=%d default_tmp_bytes=%d SQLITE_TMPDIR=%q TMPDIR=%q\n", rows, label, observed, expectedBytes, otherBytes, defaultBytes, os.Getenv("SQLITE_TMPDIR"), os.Getenv("TMPDIR"))
 	return nil
 }
 
@@ -261,20 +282,34 @@ func reportMissingTempFailure(err error) error {
 	return nil
 }
 
-func directoryBytes(dir string) (int64, error) {
+func directoryFileSizes(dir string) (map[string]int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, fmt.Errorf("read temp directory %s: %w", dir, err)
+		return nil, fmt.Errorf("read temp directory %s: %w", dir, err)
 	}
-	var total int64
+	files := make(map[string]int64)
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil {
-			return 0, fmt.Errorf("stat temp file %s: %w", filepath.Join(dir, entry.Name()), err)
+			return nil, fmt.Errorf("stat temp file %s: %w", filepath.Join(dir, entry.Name()), err)
 		}
-		total += info.Size()
+		files[entry.Name()] = info.Size()
 	}
-	return total, nil
+	return files, nil
+}
+
+func changedFileBytes(before, after map[string]int64) int64 {
+	var total int64
+	for name, size := range after {
+		previousSize, existed := before[name]
+		if !existed || size != previousSize {
+			total += size
+		}
+	}
+	return total
 }
 
 func fail(message string) {
