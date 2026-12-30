@@ -3,6 +3,10 @@
 package pdf
 
 import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -64,4 +68,82 @@ func TestNativeFixturePDFLineTextConsistency(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVectorFigureRenderOmitsLinkAnnotationBorder(t *testing.T) {
+	content := linkedVectorNativePDF()
+	document, err := OpenDocument(content)
+	if err != nil {
+		t.Fatalf("open link-annotated vector fixture: %v", err)
+	}
+	defer document.Close()
+
+	reader, ok := document.reader.(nativeDocument)
+	if !ok {
+		t.Fatal("native PDF reader was not installed")
+	}
+	annotations, err := reader.document.Annotations(0)
+	if err != nil || len(annotations) != 1 || annotations[0].LinkURI != "https://example.test/vector" {
+		t.Fatalf("link annotation fixture = %#v, %v", annotations, err)
+	}
+
+	layout, err := document.ExtractPage(0)
+	if err != nil {
+		t.Fatalf("extract vector fixture text: %v", err)
+	}
+	budget := &ImageBudget{}
+	images, err := document.ExtractPageImages(0, textLinesToStyledLines(layout.Lines), budget)
+	if err != nil || len(images) != 1 {
+		t.Fatalf("extract vector figure = %#v, %v", images, err)
+	}
+	markup, found := strings.CutPrefix(images[0].HTML, `<img src="data:image/jpeg;base64,`)
+	if !found {
+		t.Fatalf("vector figure markup = %q", images[0].HTML)
+	}
+	encoded, _, found := strings.Cut(markup, `" alt="`)
+	if !found {
+		t.Fatalf("vector figure data URI is malformed: %q", images[0].HTML)
+	}
+	jpegBytes, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatalf("decode vector figure data URI: %v", err)
+	}
+	figure, _, err := image.Decode(bytes.NewReader(jpegBytes))
+	if err != nil {
+		t.Fatalf("decode vector figure JPEG: %v", err)
+	}
+	red, green, blue, _ := figure.At(8, figure.Bounds().Dy()/2).RGBA()
+	if red < green*2 || red < blue*2 {
+		t.Fatalf("vector figure edge contains the green link annotation border: rgba=%04x,%04x,%04x", red, green, blue)
+	}
+}
+
+func linkedVectorNativePDF() []byte {
+	stream := strings.Join([]string{
+		"q 1 0 0 rg 20 60 260 100 re f Q",
+		"BT /F1 12 Tf 20 180 Td (Text above figure) Tj ET",
+		"BT /F1 12 Tf 20 20 Td (Text below figure) Tj ET",
+	}, "\n")
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream)+1, stream),
+		"<< /Type /Annot /Subtype /Link /Rect [20 60 280 160] /Border [0 0 6] /C [0 1 0] /A << /Type /Action /S /URI /URI (https://example.test/vector) >> >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	}
+	var output strings.Builder
+	output.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 0, len(objects))
+	for index, object := range objects {
+		offsets = append(offsets, output.Len())
+		fmt.Fprintf(&output, "%d 0 obj\n%s\nendobj\n", index+1, object)
+	}
+	xref := output.Len()
+	fmt.Fprintf(&output, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&output, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&output, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return []byte(output.String())
 }
