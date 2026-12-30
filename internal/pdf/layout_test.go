@@ -310,6 +310,50 @@ func TestPageBoundaryContinuationAcceptsEmphasisOnFirstWord(t *testing.T) {
 	}
 }
 
+func TestPageContinuationTextPredicatesMatchBaselineEdgeCases(t *testing.T) {
+	for _, test := range []struct {
+		previous, next string
+		want           bool
+	}{
+		{"Также почти 70% этих ув.", "россиян приобрели по три игры", true},
+		{"Можно использовать и другие способы, т. д.", "если они продолжают ту же мысль", true},
+		{"Можно использовать другой вариант, т. п.", "если он продолжает ту же мысль", true},
+		{"Приведён пример, т. е.", "если пояснение относится к нему", true},
+		{"Составное слово содержитнеув.", "Продолжение начинается здесь", false},
+	} {
+		if got := abbreviationContinues(test.previous, test.next); got != test.want {
+			t.Errorf("abbreviationContinues(%q, %q) = %t, want %t", test.previous, test.next, got, test.want)
+		}
+	}
+	for _, test := range []struct {
+		previous, next string
+		want           bool
+	}{
+		{"Как мы знаем из фильма, Гай Юлий Цезарь", "Август Германик пришёл к власти", true},
+		{"Работы французского художника Пьер", "Огюст Ренуар выставлялись в музеях", true},
+		{"Предыдущий рассказчик упомянул Пушкин", "но началась новая тема", false},
+	} {
+		if got := properNameContinuesAcrossPage(test.previous, test.next); got != test.want {
+			t.Errorf("properNameContinuesAcrossPage(%q, %q) = %t, want %t", test.previous, test.next, got, test.want)
+		}
+	}
+	if !hasUnclosedParenthesis("текст (пояснение") || hasUnclosedParenthesis("(закрыто)") {
+		t.Fatal("parenthesis balance predicate mismatch")
+	}
+	if !hasUnclosedGuillemet("текст «цитата") || hasUnclosedGuillemet("«цитата»") {
+		t.Fatal("guillemet balance predicate mismatch")
+	}
+	if !openingQuoteContinuesUnfinishedText("предыдущее слово", " «важное продолжение") {
+		t.Fatal("lowercase opening quote continuation was rejected")
+	}
+	if !openingQuoteUppercaseContinuesUnfinishedText("автор написал", " «Цитата продолжается") {
+		t.Fatal("uppercase opening quote continuation was rejected")
+	}
+	if openingQuoteUppercaseContinuesUnfinishedText("предложение завершено.", " «Новая мысль") {
+		t.Fatal("completed sentence continued through an opening quote")
+	}
+}
+
 func TestPagesToTextKeepsContinuationAndParagraphBoundariesDistinct(t *testing.T) {
 	continuation := pagesToText([][]StyledLine{{
 		testStyledLine("Это незавершённое предложение", 12, 50, 250, false, false),
