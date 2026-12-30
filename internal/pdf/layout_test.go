@@ -100,6 +100,26 @@ func TestBodyRightEdgeUsesNinetiethPercentileOfWideBodyLines(t *testing.T) {
 	}
 }
 
+func TestBodyRightEdgeRejectsSparseAndNarrowPages(t *testing.T) {
+	if _, ok := bodyRightEdge([][]StyledLine{{}, {}}, 12); ok {
+		t.Fatal("empty pages returned a body edge")
+	}
+	narrow := make([]StyledLine, 12)
+	for index := range narrow {
+		narrow[index] = testStyledLine("123", 12, 300, 320, false, false)
+	}
+	if _, ok := bodyRightEdge([][]StyledLine{narrow}, 12); ok {
+		t.Fatal("narrow page labels defined the body edge")
+	}
+	sevenWide := make([]StyledLine, 7)
+	for index := range sevenWide {
+		sevenWide[index] = testStyledLine("Full width body line", 12, 60, 548, false, false)
+	}
+	if _, ok := bodyRightEdge([][]StyledLine{sevenWide}, 12); ok {
+		t.Fatal("seven body lines were enough to define the body edge")
+	}
+}
+
 func TestPageBoundaryContinuationUsesTextLayoutAndStyle(t *testing.T) {
 	previous := testStyledLine("... государствах, все их поглотило проклятие", 12, 85, 508, false, false)
 	next := testStyledLine("Востока — вечная варварская угроза", 12, 85, 500, false, false)
@@ -125,6 +145,42 @@ func TestPageBoundaryContinuationUsesTextLayoutAndStyle(t *testing.T) {
 	}
 }
 
+func TestPageBoundaryContinuationGoldenCases(t *testing.T) {
+	bodyRight := float32(550)
+	for _, test := range []struct {
+		name           string
+		previous, next string
+		bodyWidth      *float32
+		want           bool
+	}{
+		{"unfinished conditional clause", "Он пригрозил ударом, если", "Гавана предпримет ответные меры.", nil, true},
+		{"em dash continuation", "Копить деньги и бриться", "— вещи в равной степени необходимые", nil, true},
+		{"abbreviation", "Также почти 70% этих ув.", "россиян приобрели по три игры", nil, true},
+		{"honorific before uppercase", "В первую очередь стоит отметить ценность тезиса ув.", "Собеседника. Идея продолжает прежнюю мысль.", nil, true},
+		{"proper name sequence", "В музыке особенно известен Иоганн Себастьян", "Бах, родившийся в Германии.", nil, true},
+		{"full width uppercase", "... государствах, все их поглотило проклятие", "Востока — вечная варварская угроза", &bodyRight, true},
+		{"finished sentence", "Первый абзац полностью завершен.", "Следующий абзац начинается здесь.", nil, false},
+		{"indented next line", "... поглотило вечное проклятие", "Востока — вечная варварская угроза", &bodyRight, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			previous := testStyledLine(test.previous, 12, 85, 508, false, false)
+			next := testStyledLine(test.next, 12, 85, 508, false, false)
+			if test.name == "indented next line" {
+				next.Left += 12
+			}
+			if got := pageBoundaryContinues(previous, next, 12, test.bodyWidth); got != test.want {
+				t.Errorf("pageBoundaryContinues() = %t, want %t", got, test.want)
+			}
+		})
+	}
+
+	previous := testStyledLine("A matching sentence continues,", 12, 85, 508, false, false)
+	next := testStyledLine("and then changes style", 12, 85, 508, true, false)
+	if pageBoundaryContinues(previous, next, 12, nil) {
+		t.Fatal("style mismatch was accepted as a page continuation")
+	}
+}
+
 func TestLargeGapRequiresPunctuationStyleAndPosition(t *testing.T) {
 	previous := testStyledLine("Продолжение предложения,", 15, 50, 490, false, false)
 	next := testStyledLine("а доказательством будет результат", 15, 50, 490, false, false)
@@ -141,6 +197,23 @@ func TestLargeGapRequiresPunctuationStyleAndPosition(t *testing.T) {
 	}
 }
 
+func TestLargeGapRecognizesHonorificAndRejectsCompletedOrIncompatibleText(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"Понедельник, ув. друзья, и в кабине экспресса ув.", "Александр Романов с захватывающим вопросом."},
+		{"В первую очередь стоит отметить ценность тезиса ув.", "Собеседника. Идея продолжает прежнюю мысль."},
+	} {
+		if !largeGapContinuesSentence(testStyledLine(pair[0], 15, 50, 490, false, false), testStyledLine(pair[1], 15, 50, 490, false, false)) {
+			t.Errorf("honorific continuation rejected: %q / %q", pair[0], pair[1])
+		}
+	}
+	previous := testStyledLine("Sentence continues,", 15, 50, 490, false, false)
+	next := testStyledLine("and keeps going", 15, 50, 490, false, false)
+	next.Runs[0].Bold = true
+	if largeGapContinuesSentence(previous, next) {
+		t.Fatal("style mismatch continued across a large gap")
+	}
+}
+
 func TestPageLabelsAndOpeningTitleRules(t *testing.T) {
 	lines := []StyledLine{testStyledLine("  2  ", 10, 0, 20, false, false), testStyledLine("Article", 12, 0, 70, false, false), testStyledLine("3", 10, 0, 10, false, false)}
 	stripPageLabelLines(&lines, 2)
@@ -152,6 +225,24 @@ func TestPageLabelsAndOpeningTitleRules(t *testing.T) {
 	}
 	if isOpeningTitleCandidate(testStyledLine("Body", 12, 0, 30, false, false), 12, 0) {
 		t.Fatal("body line was treated as opening title")
+	}
+}
+
+func TestPageLabelsUseContentPositionAndPreserveBodyNumbers(t *testing.T) {
+	pages := [][]StyledLine{
+		{testStyledLine("1", 11, 0, 10, false, false), testStyledLine("Title", 22, 0, 70, false, false)},
+		{testStyledLine("First content page body", 12, 0, 180, false, false), testStyledLine("2 items", 12, 0, 50, false, false), testStyledLine("2", 11, 0, 10, false, false)},
+		{testStyledLine("3", 11, 0, 10, false, false), testStyledLine("Second content page body", 12, 0, 180, false, false)},
+	}
+	stripPageLabelsByContentPosition(pages)
+	if len(pages[0]) != 1 || pages[0][0].Text() != "Title" {
+		t.Fatalf("first page labels = %#v", pages[0])
+	}
+	if len(pages[1]) != 2 || pages[1][1].Text() != "2 items" {
+		t.Fatalf("content page numbers = %#v", pages[1])
+	}
+	if len(pages[2]) != 1 || pages[2][0].Text() != "Second content page body" {
+		t.Fatalf("third page labels = %#v", pages[2])
 	}
 }
 

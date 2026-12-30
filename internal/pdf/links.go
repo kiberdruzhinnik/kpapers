@@ -258,8 +258,8 @@ func correctedURL(uri, left, right string) (string, bool) {
 		return "", false
 	}
 	position := 0
-	for _, character := range visible {
-		for position < len(remaining) && remaining[position] != character {
+	for index := 0; index < len(visible); index++ {
+		for position < len(remaining) && remaining[position] != visible[index] {
 			position++
 		}
 		if position == len(remaining) {
