@@ -249,7 +249,7 @@ jobs:
   integration:
     name: Browser and RSS integration
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -329,3 +329,20 @@ jobs:
             echo "Quickstart setup did not run; skipped the deployment environment comparison."
           fi
           test ! -e .env.quickstart
+
+      - name: Check out Rust API rollback baseline
+        uses: actions/checkout@v4
+        with:
+          ref: e5db18fc39a275adae7086ad6836e1388df03d8f
+          path: .tmp/rust-baseline
+
+      - name: Build Rust API rollback image
+        run: docker buildx build --load --file .tmp/rust-baseline/Dockerfile.api --tag kpapers-api:rust-baseline .tmp/rust-baseline
+
+      - name: Run SQLite upgrade and rollback integration
+        run: |
+          docker pull python:3.13-alpine
+          python3 tests/e2e/migration_rollback.py
+        env:
+          MIGRATION_E2E_GO_API_IMAGE: kpapers-api:e2e
+          MIGRATION_E2E_RUST_API_IMAGE: kpapers-api:rust-baseline

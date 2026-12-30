@@ -227,7 +227,7 @@ def main() -> None:
         )
         url = f"http://127.0.0.1:{port}/feeds/{FEED_ID}"
 
-        print("Starting TrueNAS Compose API and web services with SQLite temp path /tmp")
+        print("Starting TrueNAS Compose API and web services with missing SQLite temp directory")
         run(bad_temp_compose + ["up", "--detach", "--pull", "never", "--wait", "--wait-timeout", "90"])
         api_container = run(bad_temp_compose + ["ps", "--quiet", "kpapers-api"])
         api_user = run(["docker", "inspect", "--format", "{{.Config.User}}", api_container])

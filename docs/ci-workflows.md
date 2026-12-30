@@ -18,7 +18,7 @@ The native library is built from the unmodified crates.io archive. `scripts/nati
 
 The cgo static-link job compiles and runs a fixture PDF probe inside Alpine and checks that the binary has no dynamic dependencies. Docker image builds repeat this static check in their Go builder stages. The SQLite job probes the `modernc.org/sqlite` pragmas, concurrent reads and writes, and configured temporary directories as UID `568:568`.
 
-The browser/RSS integration job builds production API, web, and extractor images, checks the API and extractor binaries, and runs `scripts/integration-e2e.sh` against those images. It covers the browser suite, provider and Miniflux behavior, and the TrueNAS RSS temp-storage case. The API and extractor runtime stages use Alpine without installing extra runtime packages; the API sets `/data` as both its SQLite and temporary spill directory.
+The browser/RSS integration job builds production API, web, and extractor images, checks the API and extractor binaries, and runs `scripts/integration-e2e.sh` against those images. It covers the browser suite, provider and Miniflux behavior, and the TrueNAS RSS temp-storage case. It then builds the Rust API at the migration baseline commit and runs `tests/e2e/migration_rollback.py` against a copy of the SQLx-migrated SQLite fixture, checking migration no-op, `pdf-text-v60` refresh reprocessing, last-success retention, and RSS service after rollback. The API and extractor runtime stages use Alpine without installing extra runtime packages; the API sets `/data` as both its SQLite and temporary spill directory.
 
 ## Fuzzing and extractor artifacts
 
