@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -37,6 +39,52 @@ func TestStartupFailureEmitsOneStructuredJSONEventToStdout(t *testing.T) {
 	}
 	if event.Level != "ERROR" || event.Fields.Event != "api_initialization_failed" || event.Fields.Error != "database unavailable" {
 		t.Fatalf("startup event = %#v", event)
+	}
+}
+
+func TestStartupFailureSubprocessHelper(t *testing.T) {
+	if os.Getenv("KPAPERS_API_TEST_HELPER") != "startup-failure" {
+		return
+	}
+	code := runWithServe(nil, strings.NewReader(""), os.Stdout, os.Stderr, func() error {
+		return errors.New("database unavailable")
+	})
+	os.Exit(code)
+}
+
+func TestStartupFailureSubprocessExitsOneWithJSONOnlyOnStdout(t *testing.T) {
+	command := exec.Command(os.Args[0], "-test.run=^TestStartupFailureSubprocessHelper$")
+	command.Env = make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "KPAPERS_API_TEST_HELPER=") {
+			command.Env = append(command.Env, entry)
+		}
+	}
+	command.Env = append(command.Env, "KPAPERS_API_TEST_HELPER=startup-failure")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	var exitError *exec.ExitError
+	if !errors.As(err, &exitError) || exitError.ExitCode() != 1 || stderr.Len() != 0 {
+		t.Fatalf("startup subprocess returned err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("startup subprocess wrote %d stdout lines: %q", len(lines), stdout.String())
+	}
+	var event struct {
+		Level  string `json:"level"`
+		Fields struct {
+			Event string `json:"event"`
+			Error string `json:"error"`
+		} `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &event); err != nil {
+		t.Fatalf("startup subprocess event is not valid JSON: %v: %q", err, lines[0])
+	}
+	if event.Level != "ERROR" || event.Fields.Event != "api_initialization_failed" || event.Fields.Error != "database unavailable" {
+		t.Fatalf("startup subprocess event = %#v", event)
 	}
 }
 
