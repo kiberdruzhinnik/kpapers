@@ -31,7 +31,7 @@ jobs:
           go list ./...
 
       - name: Test configuration and domain packages
-        run: go test ./internal/config ./internal/domain ./internal/proxy ./internal/services
+        run: go test ./internal/config ./internal/domain ./internal/proxy ./internal/services ./internal/logging
 
       - name: Upload resolved module files
         uses: actions/upload-artifact@v4
