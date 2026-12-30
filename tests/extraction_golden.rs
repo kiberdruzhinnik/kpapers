@@ -24,6 +24,10 @@ const FIXTURES: &[Fixture] = &[
         filename: "20250310 - Тёмные Просветители требуют Сделать Россию Феодальной Снова.pdf",
     },
     Fixture {
+        path: "pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf",
+        filename: "20250514 - Хрустальный дракон объясняет, почему СМИ вынуждены врать.pdf",
+    },
+    Fixture {
         path: "pdf-image-extraction/2026-11-05-russian-list.pdf",
         filename: "2026.11.05 192688 [Новостной деск] Апдейты по бумагам «Русского списка» [skladchik.org].pdf",
     },
