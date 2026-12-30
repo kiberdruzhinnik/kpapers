@@ -1,0 +1,328 @@
+package pdf
+
+import (
+	"sort"
+	"strings"
+)
+
+// LinkAnnotation is the small portion of pdf_oxide's annotation record used
+// by the page-text repair pass.
+type LinkAnnotation struct {
+	URI  string
+	Rect Rect
+}
+
+// repairPageText rejoins split decimals only when neither word is covered by
+// a link, then repairs URLs whose visible text wraps across two lines.
+func repairPageText(lines []TextLine, annotations []LinkAnnotation) {
+	targets := make(map[string][][4]float64)
+	for _, annotation := range annotations {
+		if !validLinkURI(annotation.URI) {
+			continue
+		}
+		box := annotation.Rect
+		targets[annotation.URI] = append(targets[annotation.URI], [4]float64{
+			float64(box.X), float64(box.Y),
+			float64(box.X + box.Width), float64(box.Y + box.Height),
+		})
+	}
+
+	rejoinSplitDecimals(lines, func(box Rect) bool {
+		for _, rects := range targets {
+			for _, rect := range rects {
+				if rectContains(rect, box) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	repairWrappedURLs(lines, targets)
+}
+
+func validLinkURI(uri string) bool {
+	if len(uri) == 0 || len(uri) > 2048 {
+		return false
+	}
+	for index := 0; index < len(uri); index++ {
+		if uri[index] < 0x21 || uri[index] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
+	keys := make([]string, 0, len(targets))
+	for uri := range targets {
+		keys = append(keys, uri)
+	}
+	sort.Strings(keys)
+	for _, uri := range keys {
+		rects := targets[uri]
+		if tryRepairWrappedURL(lines, uri, rects) {
+			continue
+		}
+		if !hasDifferentLinkRows(rects) {
+			continue
+		}
+
+		// Try splitting words at annotation boundaries on a deep copy. Only
+		// commit the split after the URL itself passes the repair checks.
+		candidate := cloneTextLines(lines)
+		for lineIndex := range candidate {
+			line := &candidate[lineIndex]
+			words := line.Words
+			line.Words = make([]Word, 0, len(words))
+			for _, word := range words {
+				inside := func(character TextChar) bool {
+					for _, rect := range rects {
+						if rectContains(rect, character.BBox) {
+							return true
+						}
+					}
+					return false
+				}
+				if charsText(word.Chars) == word.Text && wordHasLinkBoundary(word, inside) {
+					line.Words = append(line.Words, splitWordByLinkMembership(word, inside)...)
+				} else {
+					line.Words = append(line.Words, word)
+				}
+			}
+			line.Sync()
+		}
+		if tryRepairWrappedURL(candidate, uri, rects) {
+			for lineIndex := range lines {
+				if lines[lineIndex].Text != candidate[lineIndex].Text {
+					lines[lineIndex] = candidate[lineIndex]
+				}
+			}
+		}
+	}
+}
+
+func cloneTextLines(lines []TextLine) []TextLine {
+	cloned := make([]TextLine, len(lines))
+	for lineIndex, line := range lines {
+		cloned[lineIndex] = line
+		cloned[lineIndex].Words = make([]Word, len(line.Words))
+		for wordIndex, word := range line.Words {
+			cloned[lineIndex].Words[wordIndex] = word
+			cloned[lineIndex].Words[wordIndex].Chars = append([]TextChar(nil), word.Chars...)
+		}
+	}
+	return cloned
+}
+
+func hasDifferentLinkRows(rects [][4]float64) bool {
+	for index := 1; index < len(rects); index++ {
+		if rects[index-1][1] != rects[index][1] {
+			return true
+		}
+	}
+	return false
+}
+
+func wordHasLinkBoundary(word Word, inside func(TextChar) bool) bool {
+	for index := 1; index < len(word.Chars); index++ {
+		if inside(word.Chars[index-1]) != inside(word.Chars[index]) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitWordByLinkMembership(word Word, inside func(TextChar) bool) []Word {
+	words := make([]Word, 0, 2)
+	for start := 0; start < len(word.Chars); {
+		end := start + 1
+		member := inside(word.Chars[start])
+		for end < len(word.Chars) && inside(word.Chars[end]) == member {
+			end++
+		}
+		words = append(words, WordFromChars(word.Chars[start:end]))
+		start = end
+	}
+	return words
+}
+
+func tryRepairWrappedURL(lines []TextLine, uri string, rects [][4]float64) bool {
+	first, upper, lower, ok := wrappedWordRanges(lines, rects)
+	if !ok {
+		return false
+	}
+	left := joinedWords(lines[first], upper)
+	right := joinedWords(lines[first+1], lower)
+	target, ok := correctedURL(uri, left, right)
+	if !ok {
+		return false
+	}
+	if lower.end >= len(lines[first+1].Words) {
+		return false
+	}
+	punctuation := lines[first+1].Words[lower.end].Text
+	if !onlyTrailingURLPunctuation(punctuation) {
+		return false
+	}
+
+	replaceWords(&lines[first], upper, target+punctuation)
+	lines[first+1].Words = lines[first+1].Words[lower.end+1:]
+	syncLineText(&lines[first+1])
+	return true
+}
+
+type wordRange struct {
+	start int
+	end   int
+}
+
+func wrappedWordRanges(lines []TextLine, rects [][4]float64) (int, wordRange, wordRange, bool) {
+	hits := make(map[int]wordRange)
+	for _, rect := range rects {
+		for lineIndex, line := range lines {
+			for wordIndex, word := range line.Words {
+				if !rectContains(rect, word.BBox) {
+					continue
+				}
+				hit, found := hits[lineIndex]
+				if !found {
+					hit = wordRange{start: wordIndex, end: wordIndex}
+				}
+				hit.start = min(hit.start, wordIndex)
+				hit.end = max(hit.end, wordIndex+1)
+				hits[lineIndex] = hit
+			}
+		}
+	}
+	lineIndexes := make([]int, 0, len(hits))
+	for lineIndex := range hits {
+		lineIndexes = append(lineIndexes, lineIndex)
+	}
+	sort.Ints(lineIndexes)
+	if len(lineIndexes) != 2 {
+		return 0, wordRange{}, wordRange{}, false
+	}
+	first, second := lineIndexes[0], lineIndexes[1]
+	upper, lower := hits[first], hits[second]
+	if second != first+1 || upper.end != len(lines[first].Words) || lower.start != 0 {
+		return 0, wordRange{}, wordRange{}, false
+	}
+	return first, upper, lower, true
+}
+
+func joinedWords(line TextLine, selected wordRange) string {
+	var text strings.Builder
+	for _, word := range line.Words[selected.start:selected.end] {
+		text.WriteString(word.Text)
+	}
+	return text.String()
+}
+
+func correctedURL(uri, left, right string) (string, bool) {
+	bare := strings.TrimPrefix(uri, "https://")
+	if bare == uri {
+		bare = strings.TrimPrefix(uri, "http://")
+		if bare == uri {
+			return "", false
+		}
+	}
+	target := bare
+	if strings.Contains(left, "://") {
+		target = uri
+	}
+	host, _, found := strings.Cut(bare, "/")
+	if !found {
+		return "", false
+	}
+	dot := strings.IndexByte(host, '.')
+	if dot < 0 {
+		return "", false
+	}
+	visibleBare := strings.TrimPrefix(left, "https://")
+	if visibleBare == left {
+		visibleBare = strings.TrimPrefix(left, "http://")
+	}
+	_, visiblePath, found := strings.Cut(visibleBare, "/")
+	if !found || !strings.Contains(left, host[dot:]) || len(visiblePath) < 8 || !strings.HasSuffix(left, "-") {
+		return "", false
+	}
+	pathStart := strings.Index(target, visiblePath)
+	if pathStart < 0 {
+		return "", false
+	}
+	split := pathStart + len(visiblePath)
+	prefix, suffix := target[:split], target[split:]
+	remaining := asciiAlphaNumeric(suffix)
+	visible := asciiAlphaNumeric(right)
+	if len(remaining) < len(visible) || len(remaining)-len(visible) > 5 {
+		return "", false
+	}
+	position := 0
+	for _, character := range visible {
+		for position < len(remaining) && remaining[position] != character {
+			position++
+		}
+		if position == len(remaining) {
+			return "", false
+		}
+		position++
+	}
+	skipped := len(prefix) - len(left)
+	return uri, skipped >= 0 && skipped <= 8 && strings.HasSuffix(prefix, left) && (prefix != left || suffix != right)
+}
+
+func asciiAlphaNumeric(text string) string {
+	filtered := make([]byte, 0, len(text))
+	for index := 0; index < len(text); index++ {
+		character := text[index]
+		if (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9') {
+			filtered = append(filtered, character)
+		}
+	}
+	return string(filtered)
+}
+
+func onlyTrailingURLPunctuation(text string) bool {
+	for _, character := range text {
+		if character != ')' && character != ']' && character != ',' && character != '.' && character != ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func rectContains(rect [4]float64, box Rect) bool {
+	x := float64(box.X + box.Width/2)
+	y := float64(box.Y)
+	return rect[0] <= x && x <= rect[2] && rect[1] <= y && y <= rect[3]
+}
+
+func replaceWords(line *TextLine, selected wordRange, text string) {
+	right := line.Words[selected.end-1].BBox.Right()
+	word := &line.Words[selected.start]
+	word.BBox.Width = right - word.BBox.X
+	word.Text = text
+	runeCount := len([]rune(text))
+	if runeCount > 0 {
+		width := word.BBox.Width / float32(runeCount)
+		word.Chars = make([]TextChar, 0, runeCount)
+		for _, character := range text {
+			glyph := TextChar{
+				Char:       character,
+				BBox:       NewRect(word.BBox.X+float32(len(word.Chars))*width, word.BBox.Y, width, word.BBox.Height),
+				FontName:   word.DominantFont,
+				FontSize:   word.AvgFontSize,
+				FontWeight: boolFontWeight(word.IsBold),
+				IsItalic:   word.IsItalic,
+				Synthetic:  true,
+			}
+			word.Chars = append(word.Chars, glyph)
+		}
+	}
+	line.Words = append(line.Words[:selected.start+1], line.Words[selected.end:]...)
+	syncLineText(line)
+}
+
+func syncLineText(line *TextLine) {
+	line.Sync()
+}

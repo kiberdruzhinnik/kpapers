@@ -63,6 +63,7 @@ func (document nativeDocument) PageCount() (int, error) {
 }
 
 func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
+	annotations, annotationErr := document.document.Annotations(index)
 	lines, err := document.document.ExtractTextLines(index)
 	if err != nil {
 		return PageLayout{}, fmt.Errorf("extract PDF text lines: %w", err)
@@ -126,6 +127,16 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 	}
 
 	page := buildPageLayout(index, lineRecords, wordRecords, charRecords, styles)
+	links := make([]LinkAnnotation, 0, len(annotations))
+	if annotationErr == nil {
+		for _, annotation := range annotations {
+			links = append(links, LinkAnnotation{
+				URI:  annotation.LinkURI,
+				Rect: NewRect(annotation.X, annotation.Y, annotation.Width, annotation.Height),
+			})
+		}
+	}
+	repairPageText(page.Lines, links)
 	slog.Info("PDF line text consistency", "event", "pdf_line_text_consistency", "page", index+1,
 		"lines", page.Consistency.LineCount,
 		"expected_words", page.Consistency.ExpectedWords,

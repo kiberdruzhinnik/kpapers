@@ -1,0 +1,112 @@
+package pdf
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRepairWrappedURLKeepsCharactersAndLineTextInSync(t *testing.T) {
+	uri := "https://example.com/long-path-part-end"
+	lines := []TextLine{
+		TextLineFromWords([]Word{
+			linkTestWord("See", 0, 20),
+			linkTestWord("example.com/", 10, 20),
+			linkTestWord("long-path-", 22, 20),
+		}),
+		TextLineFromWords([]Word{
+			linkTestWord("part", 0, 0),
+			linkTestWord("end)", 4, 0),
+			linkTestWord("after", 12, 0),
+		}),
+	}
+	targets := map[string][][4]float64{
+		uri: {{9, 19, 32, 21}, {0, 0, 7, 1}},
+	}
+	repairWrappedURLs(lines, targets)
+
+	if len(lines[0].Words) != 2 || lines[0].Words[1].Text != "example.com/long-path-part-end)" {
+		t.Fatalf("repaired upper line words = %#v", lines[0].Words)
+	}
+	if lines[0].Text != "See example.com/long-path-part-end)" || lines[1].Text != "after" {
+		t.Fatalf("repaired line text = %q / %q", lines[0].Text, lines[1].Text)
+	}
+	for _, word := range allWords(lines) {
+		if got := charsText(word.Chars); got != word.Text {
+			t.Errorf("word characters = %q, want %q", got, word.Text)
+		}
+	}
+}
+
+func TestRepairPageTextProtectsLinkedDecimalsAndRepairsUnlinkedDecimals(t *testing.T) {
+	linked := []TextLine{TextLineFromWords([]Word{
+		decimalTestWord("12", 0, 10, 10),
+		decimalTestWord("34", 16, 10, 10),
+	})}
+	repairPageText(linked, []LinkAnnotation{{URI: "https://example.com/", Rect: NewRect(15, 9, 12, 12)}})
+	if linked[0].Text != "12 34" {
+		t.Fatalf("linked decimal = %q", linked[0].Text)
+	}
+
+	unlinked := []TextLine{TextLineFromWords([]Word{
+		decimalTestWord("12", 0, 10, 10),
+		decimalTestWord("34", 16, 10, 10),
+	})}
+	repairPageText(unlinked, []LinkAnnotation{{URI: "https://example.com/with space", Rect: NewRect(15, 9, 12, 12)}})
+	if unlinked[0].Text != "12.34" {
+		t.Fatalf("invalid link URI still protected decimal: %q", unlinked[0].Text)
+	}
+}
+
+func TestLinkURIValidationMatchesAnnotationFilter(t *testing.T) {
+	for _, test := range []struct {
+		uri  string
+		want bool
+	}{
+		{"https://example.com/a", true},
+		{"", false},
+		{"https://example.com/a b", false},
+		{"https://example.com/\n", false},
+		{"https://example.com/" + strings.Repeat("x", 2040), false},
+	} {
+		if got := validLinkURI(test.uri); got != test.want {
+			t.Errorf("validLinkURI(%q) = %t, want %t", test.uri, got, test.want)
+		}
+	}
+}
+
+func TestCorrectedURLRejectsNonWrappedOrMismatchedLinks(t *testing.T) {
+	for _, test := range []struct {
+		uri, left, right string
+	}{
+		{"mailto:user@example.com", "example.com/long-path-", "part"},
+		{"https://example.com/long-path-part-end", "example.com/short-", "part"},
+		{"https://example.com/long-path-part-end", "example.com/long-path-", "unrelated"},
+	} {
+		if got, ok := correctedURL(test.uri, test.left, test.right); ok {
+			t.Errorf("correctedURL unexpectedly accepted %q: %q", test.uri, got)
+		}
+	}
+}
+
+func allWords(lines []TextLine) []Word {
+	var words []Word
+	for _, line := range lines {
+		words = append(words, line.Words...)
+	}
+	return words
+}
+
+func linkTestWord(text string, x, y float32) Word {
+	chars := make([]TextChar, 0, len([]rune(text)))
+	index := 0
+	for _, character := range text {
+		chars = append(chars, TextChar{
+			Char:     character,
+			BBox:     NewRect(x+float32(index), y, 1, 10),
+			FontName: "Fixture",
+			FontSize: 10,
+		})
+		index++
+	}
+	return WordFromChars(chars)
+}
