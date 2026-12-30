@@ -83,13 +83,17 @@ func TestPreserveRussianHyphenTruthTable(t *testing.T) {
 
 func TestPushLineSeparatorRejoinsDiscretionaryHyphens(t *testing.T) {
 	runs := []StyledRun{{Text: "пристрасти-"}}
-	pushLineSeparator(&runs, []StyledRun{{Text: "лись"}})
+	next := []StyledRun{{Text: "лись"}}
+	pushLineSeparator(&runs, next)
+	appendRuns(&runs, next)
 	if got := runsText(runs); got != "пристрастились" {
 		t.Fatalf("rejoined line = %q", got)
 	}
 
 	runs = []StyledRun{{Text: "18-"}}
-	pushLineSeparator(&runs, []StyledRun{{Text: "летняя"}})
+	next = []StyledRun{{Text: "летняя"}}
+	pushLineSeparator(&runs, next)
+	appendRuns(&runs, next)
 	if got := runsText(runs); got != "18-летняя" {
 		t.Fatalf("preserved line hyphen = %q", got)
 	}
