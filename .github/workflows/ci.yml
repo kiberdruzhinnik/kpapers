@@ -39,6 +39,37 @@ jobs:
             go.sum
           if-no-files-found: error
 
+  native-pdf-oxide:
+    name: pdf_oxide musl static library
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+
+      - name: Build and verify pdf_oxide static library
+        run: ./scripts/build-pdf-oxide-native.sh
+        env:
+          PDF_OXIDE_TARGET: x86_64-unknown-linux-musl
+          PDF_OXIDE_OUTPUT_DIR: ${{ runner.temp }}/pdf-oxide-native
+
+      - name: Upload native library, header, and resolved lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-oxide-linux-musl
+          path: ${{ runner.temp }}/pdf-oxide-native
+          if-no-files-found: error
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
