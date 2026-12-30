@@ -45,12 +45,12 @@ type SearchPage struct {
 func FetchForumSearch(ctx context.Context, term string, year int64, effective proxy.EffectiveProxy) ([]ParsedThread, error) {
 	client, err := forumHTTPClient(effective)
 	if err != nil {
-		return nil, effective.RedactText(fmt.Sprintf("could not configure forum request: %v", err))
+		return nil, redactedForumError(effective, fmt.Sprintf("could not configure forum request: %v", err))
 	}
 	if path := forumFixturePath(); path != "" {
 		body, err := os.ReadFile(path)
 		if err != nil {
-			return nil, effective.RedactText(fmt.Sprintf("could not read forum search fixture: %v", err))
+			return nil, redactedForumError(effective, fmt.Sprintf("could not read forum search fixture: %v", err))
 		}
 		return fetchForumPages(ctx, client, forumOrigin, year, string(body), effective)
 	}
@@ -82,13 +82,13 @@ func fetchForumSearchAt(ctx context.Context, client *http.Client, origin string,
 	endpoint.Path = "/search/search"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(forumSearchFormBody(term, year)))
 	if err != nil {
-		return nil, effective.RedactText(fmt.Sprintf("forum search request failed: %v", err))
+		return nil, redactedForumError(effective, fmt.Sprintf("forum search request failed: %v", err))
 	}
 	request.Header.Set("User-Agent", forumUserAgent)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, effective.RedactText(fmt.Sprintf("forum search request failed: %v", err))
+		return nil, redactedForumError(effective, fmt.Sprintf("forum search request failed: %v", err))
 	}
 	firstPage, err := readForumResponse(response, "forum search", effective)
 	if err != nil {
@@ -113,12 +113,12 @@ func fetchForumPages(ctx context.Context, client *http.Client, origin string, ye
 		pages++
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, page.Next, nil)
 		if err != nil {
-			return nil, effective.RedactText(fmt.Sprintf("forum results page request failed: %v", err))
+			return nil, redactedForumError(effective, fmt.Sprintf("forum results page request failed: %v", err))
 		}
 		request.Header.Set("User-Agent", forumUserAgent)
 		response, err := client.Do(request)
 		if err != nil {
-			return nil, effective.RedactText(fmt.Sprintf("forum results page request failed: %v", err))
+			return nil, redactedForumError(effective, fmt.Sprintf("forum results page request failed: %v", err))
 		}
 		body, err := readForumResponse(response, "forum results page", effective)
 		if err != nil {
@@ -140,9 +140,13 @@ func readForumResponse(response *http.Response, label string, effective proxy.Ef
 	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return "", effective.RedactText(fmt.Sprintf("%s response read failed: %v", label, err))
+		return "", redactedForumError(effective, fmt.Sprintf("%s response read failed: %v", label, err))
 	}
 	return string(body), nil
+}
+
+func redactedForumError(effective proxy.EffectiveProxy, message string) error {
+	return errors.New(effective.RedactText(message))
 }
 
 func collectForumPage(threads *[]ParsedThread, seen map[string]struct{}, pageThreads []ParsedThread) {
