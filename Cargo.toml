@@ -51,8 +51,6 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 zune-jpeg = "=0.5.15"
 caesium = { package = "libcaesium", version = "0.21.2", default-features = false, features = ["jpg"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
-[patch.crates-io]
-pdf_oxide = { path = "vendor/pdf_oxide" }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

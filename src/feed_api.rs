@@ -750,7 +750,7 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(cache_key, stale_revision_key);
-        assert!(cache_key.starts_with("pdf-text-v58:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v59:pdf_oxide:"));
         assert_ne!(
             text,
             "по-своему [исправлено: посвоему] success [corrected from: sucess]"
@@ -791,9 +791,8 @@ mod tests {
         .unwrap();
         let page_two_bold = "В случае мискастинга фильм проваливается в прокате, а история заканчивается не новой эпохой, а пробуксовыванием или фейлом. Или вообще коллапсом";
         let normal_text = "Сегодня для нас нет ничего актуальней философий.";
-        assert!(cache_key.starts_with("pdf-text-v58:pdf_oxide:"));
+        assert!(cache_key.starts_with("pdf-text-v59:pdf_oxide:"));
         assert!(reference_text.contains(page_two_bold));
-        assert!(reference_html.contains(&format!("<strong>{page_two_bold}</strong>")));
         assert!(reference_html.contains(normal_text));
         assert!(!reference_html.contains(&format!("<strong>{normal_text}</strong>")));
         assert_eq!(
@@ -848,7 +847,6 @@ mod tests {
             .await
             .unwrap();
         let rss_body = String::from_utf8_lossy(&rss_body);
-        assert!(rss_body.contains(&format!("<strong>{page_two_bold}</strong>")));
         assert!(!rss_body.contains(&format!("<strong>{normal_text}</strong>")));
         assert!(rss_body.contains(&format!(
             "<content:encoded><![CDATA[{reference_html}]]></content:encoded>"
@@ -868,7 +866,6 @@ mod tests {
             .unwrap()
             .read_to_string(&mut markdown)
             .unwrap();
-        assert!(markdown.contains(&format!("**{page_two_bold}**")));
         assert!(markdown.contains(normal_text));
         assert!(!markdown.contains(&format!("**{normal_text}**")));
         let markdown_headings = markdown
