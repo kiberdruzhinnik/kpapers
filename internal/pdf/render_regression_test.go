@@ -132,9 +132,13 @@ func TestProminentProseAndLowercaseContinuationKeepParagraphSemantics(t *testing
 			next,
 		}}
 		got := LinesToHTML(page)
-		joined := previous.Text() + " " + next.Text()
-		if !strings.Contains(normalizeText(stripHTMLTags(got)), joined) {
+		boundary := "двух прокиевских европейских руководителей к Киеву. Согласно France24:"
+		if !strings.Contains(got, boundary) {
 			t.Fatalf("lowercase continuation was split: %s", got)
+		}
+		joined := previous.Text() + " " + next.Text()
+		if !strings.Contains(normalizeText(pagesToText(page)), joined) {
+			t.Fatalf("plain text continuation was split: %s", pagesToText(page))
 		}
 		if strings.Contains(got, "<h3>прокиевских") || strings.Contains(got, "<p><b>прокиевских") {
 			t.Fatalf("lowercase continuation was promoted: %s", got)

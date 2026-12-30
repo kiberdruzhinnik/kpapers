@@ -20,6 +20,12 @@ func filenameDisplayTitle(filename string) string {
 	return strings.TrimSuffix(stem, " [skladchik.org]")
 }
 
+// FilenameDisplayTitle returns the publication title derived from a source
+// filename, excluding provider suffixes and export-only metadata.
+func FilenameDisplayTitle(filename string) string {
+	return filenameDisplayTitle(filename)
+}
+
 func hasPublicationDate(text string) bool {
 	parts := strings.Fields(text)
 	if len(parts) != 3 {

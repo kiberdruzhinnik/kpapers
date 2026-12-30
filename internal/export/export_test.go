@@ -77,3 +77,22 @@ func TestExportPathAndDownloadNameSanitization(t *testing.T) {
 		t.Fatalf("empty path component = %q", got)
 	}
 }
+
+func TestAssembleReturnsAValidEmptyArchiveForEmptyScope(t *testing.T) {
+	database := testdb.New(t)
+	testdb.Scope(t, database, "feed", "Ada Feed", "empty-month", 2026, 3)
+	name, archiveBytes, err := Assemble(context.Background(), database, MonthScope("empty-month"), testFormatter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "Ada-Feed-2026-03.zip" {
+		t.Fatalf("empty export name = %q", name)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(archiveBytes), int64(len(archiveBytes)))
+	if err != nil {
+		t.Fatalf("empty ZIP is invalid: %v", err)
+	}
+	if len(archive.File) != 0 {
+		t.Fatalf("empty export contains %d entries", len(archive.File))
+	}
+}
