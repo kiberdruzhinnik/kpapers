@@ -12,6 +12,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  go-bootstrap:
+    name: Go module bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: 1.27.5
+
+      - name: Resolve Go module and list packages
+        run: |
+          go mod tidy
+          go list ./...
+
+      - name: Upload resolved module files
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-module-resolution
+          path: |
+            go.mod
+            go.sum
+          if-no-files-found: error
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
