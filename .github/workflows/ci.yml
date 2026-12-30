@@ -30,8 +30,8 @@ jobs:
           go mod tidy
           go list ./...
 
-      - name: Test configuration package
-        run: go test ./internal/config
+      - name: Test configuration and domain packages
+        run: go test ./internal/config ./internal/domain ./internal/proxy
 
       - name: Upload resolved module files
         uses: actions/upload-artifact@v4
