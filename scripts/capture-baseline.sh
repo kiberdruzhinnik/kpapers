@@ -133,15 +133,23 @@ packages = [package for package in lock["package"] if package["name"] == "pdf_ox
 if len(packages) != 1:
     raise SystemExit(f"expected one pdf_oxide Cargo.lock entry, found {len(packages)}")
 package = packages[0]
-if package["version"] != metadata["version"] or package["checksum"] != metadata["cargo_lock_checksum"]:
-    raise SystemExit("native-pdf-oxide.lock does not match Cargo.lock")
+if (
+    package["version"] != metadata["baseline_cargo_lock_version"]
+    or package["checksum"] != metadata["baseline_cargo_lock_checksum"]
+):
+    raise SystemExit("native-pdf-oxide.lock baseline provenance does not match Cargo.lock")
 if metadata["features"] != "jpeg2000,rendering":
     raise SystemExit("native pdf_oxide feature list changed unexpectedly")
+if metadata["registry"] != "crates.io" or metadata["registry_checksum"] != metadata["tarball_sha256"]:
+    raise SystemExit("native pdf_oxide target archive metadata does not match the crates.io checksum")
 
 url = f"https://static.crates.io/crates/pdf_oxide/pdf_oxide-{metadata['version']}.crate"
 with urllib.request.urlopen(url, timeout=60) as response:
     digest = hashlib.sha256(response.read()).hexdigest()
-if digest != metadata["tarball_sha256"] or digest != package["checksum"]:
-    raise SystemExit("downloaded pdf_oxide crate SHA-256 does not match the lock metadata")
-print(f"capture-baseline: pdf_oxide {metadata['version']} tarball SHA-256 verified")
+if digest != metadata["tarball_sha256"] or digest != metadata["registry_checksum"]:
+    raise SystemExit("downloaded pdf_oxide target archive SHA-256 does not match the crates.io checksum")
+print(
+    "capture-baseline: pdf_oxide baseline "
+    f"{package['version']} provenance and target {metadata['version']} crates.io checksum verified"
+)
 PY
