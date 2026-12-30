@@ -70,6 +70,73 @@ jobs:
           path: ${{ runner.temp }}/pdf-oxide-native
           if-no-files-found: error
 
+  pdf-oxide-cgo-static:
+    name: pdf_oxide cgo static link
+    runs-on: ubuntu-latest
+    needs: native-pdf-oxide
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: 1.27.5
+
+      - name: Install musl linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+
+      - name: Download verified pdf_oxide static library
+        uses: actions/download-artifact@v4
+        with:
+          name: pdf-oxide-linux-musl
+          path: ${{ runner.temp }}/pdf-oxide-native
+
+      - name: Link and run the cgo spike as a static Alpine binary
+        run: |
+          set -euo pipefail
+          native_dir="${RUNNER_TEMP}/pdf-oxide-native"
+          binary="${RUNNER_TEMP}/kpapers-pdf-oxide-spike"
+          go mod download github.com/yfedoseev/pdf_oxide/go
+          module_dir="$(go list -m -f '{{.Dir}}' github.com/yfedoseev/pdf_oxide/go)"
+          if [[ -f "$module_dir/cgo_flags.go" ]]; then
+            echo "unexpected generated cgo_flags.go overrides environment linker flags" >&2
+            exit 1
+          fi
+
+          export CGO_ENABLED=1
+          export CC=musl-gcc
+          export CGO_CFLAGS="-I${native_dir}/include"
+          export CGO_LDFLAGS="-Wl,--start-group ${native_dir}/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group"
+          export CGO_LDFLAGS_ALLOW='-Wl,.*'
+          go build \
+            -tags pdf_oxide_spike,netgo,osusergo \
+            -ldflags '-linkmode external -extldflags "-static"' \
+            -o "$binary" \
+            ./cmd/pdf-oxide-spike
+
+          if readelf -d "$binary" | grep -q 'NEEDED'; then
+            echo "cgo spike binary has a dynamic dependency" >&2
+            exit 1
+          fi
+          if readelf -l "$binary" | grep -q 'INTERP'; then
+            echo "cgo spike binary has a dynamic interpreter" >&2
+            exit 1
+          fi
+
+          fixture="${GITHUB_WORKSPACE}/tests/fixtures/pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf"
+          result="$(docker run --rm \
+            --mount "type=bind,src=${binary},dst=/usr/local/bin/pdf-oxide-spike,readonly" \
+            --mount "type=bind,src=${fixture},dst=/tmp/fixture.pdf,readonly" \
+            alpine:3.22 \
+            /usr/local/bin/pdf-oxide-spike /tmp/fixture.pdf)"
+          printf '%s\n' "$result"
+          [[ "$result" == *"native_pdf_oxide_version=0.3.82"* ]]
+          [[ "$result" =~ page_count=[1-9][0-9]* ]]
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
