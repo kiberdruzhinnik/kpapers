@@ -1,0 +1,150 @@
+//go:build pdf_oxide_native && cgo
+
+package pdf
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"runtime"
+	"sync"
+
+	pdfoxide "github.com/yfedoseev/pdf_oxide/go"
+)
+
+var (
+	nativeInitOnce sync.Once
+	nativeInitErr  error
+)
+
+// Initialize verifies that the linked native library matches the pinned Go
+// binding and disables pdf_oxide's process-global native logs.
+func Initialize() error {
+	nativeInitOnce.Do(func() {
+		version := linkedNativeVersion()
+		if version != expectedNativeVersion {
+			nativeInitErr = fmt.Errorf("linked pdf_oxide version is %q, want %q", version, expectedNativeVersion)
+			return
+		}
+		silenceNativeLogs()
+	})
+	return nativeInitErr
+}
+
+func OpenDocument(content []byte) (*Document, error) {
+	if err := Initialize(); err != nil {
+		return nil, err
+	}
+	native, err := pdfoxide.OpenFromBytes(content)
+	runtime.KeepAlive(content)
+	if err != nil {
+		return nil, err
+	}
+	if native == nil {
+		return nil, errors.New("pdf_oxide returned an empty document")
+	}
+	return &Document{reader: nativeDocument{document: native}, content: content}, nil
+}
+
+type nativeDocument struct {
+	document *pdfoxide.PdfDocument
+}
+
+func (document nativeDocument) Close() error {
+	return document.document.Close()
+}
+
+func (document nativeDocument) PageCount() (int, error) {
+	return document.document.PageCount()
+}
+
+func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
+	lines, err := document.document.ExtractTextLines(index)
+	if err != nil {
+		return PageLayout{}, fmt.Errorf("extract PDF text lines: %w", err)
+	}
+	words, err := document.document.ExtractWords(index)
+	if err != nil {
+		return PageLayout{}, fmt.Errorf("extract PDF words: %w", err)
+	}
+	chars, err := document.document.ExtractChars(index)
+	if err != nil {
+		return PageLayout{}, fmt.Errorf("extract PDF characters: %w", err)
+	}
+
+	styles := map[string]FontStyle{}
+	structured, structuredErr := document.document.ExtractStructured(index)
+	if structuredErr == nil {
+		styles, structuredErr = parseStructuredFontStyles(structured)
+	}
+	if structuredErr != nil {
+		slog.Warn("PDF structured font style extraction failed", "event", "pdf_font_style_extract_failed", "page", index+1, "error", structuredErr.Error())
+		styles = map[string]FontStyle{}
+	}
+
+	lineRecords := make([]nativeLineRecord, 0, len(lines))
+	for _, line := range lines {
+		lineRecords = append(lineRecords, nativeLineRecord{
+			Text:  line.Text,
+			BBox:  NewRect(line.X, line.Y, line.Width, line.Height),
+			Words: line.WordCount,
+		})
+	}
+	wordRecords := make([]nativeWordRecord, 0, len(words))
+	for _, word := range words {
+		wordRecords = append(wordRecords, nativeWordRecord{
+			Text:            word.Text,
+			BBox:            NewRect(word.X, word.Y, word.Width, word.Height),
+			FontName:        word.FontName,
+			FontSize:        word.FontSize,
+			Bold:            word.IsBold,
+			Sequence:        uint64(word.Sequence),
+			RotationDegrees: word.RotationDegrees,
+		})
+	}
+	charRecords := make([]nativeCharRecord, 0, len(chars))
+	for _, character := range chars {
+		charRecords = append(charRecords, nativeCharRecord{
+			Char:            character.Char,
+			BBox:            NewRect(character.X, character.Y, character.Width, character.Height),
+			FontName:        character.FontName,
+			FontSize:        character.FontSize,
+			Synthetic:       character.Synthetic,
+			Sequence:        character.Sequence,
+			RotationDegrees: charRotation(character),
+			Ascent:          character.Ascent,
+			Descent:         character.Descent,
+			RenderedAdvance: character.RenderedAdvance,
+			Color:           character.Color,
+			StrokeColor:     character.StrokeColor,
+			RenderMode:      character.RenderMode,
+		})
+	}
+
+	page := buildPageLayout(index, lineRecords, wordRecords, charRecords, styles)
+	slog.Info("PDF line text consistency", "event", "pdf_line_text_consistency", "page", index+1,
+		"lines", page.Consistency.LineCount,
+		"expected_words", page.Consistency.ExpectedWords,
+		"output_words", page.Consistency.OutputWords,
+		"word_count_mismatches", page.Consistency.WordCountMismatches,
+		"source_characters", page.Consistency.SourceCharacters,
+		"output_characters", page.Consistency.OutputCharacters,
+		"fallback_lines", page.Consistency.FallbackLineCount,
+		"fallback_words", page.Consistency.FallbackWordCount,
+		"missing_characters", page.Consistency.MissingCharacters)
+	return page, nil
+}
+
+func charRotation(character pdfoxide.Char) float32 {
+	if !character.HasMatrix {
+		return 0
+	}
+	degrees := float32(math.Atan2(float64(character.Matrix[1]), float64(character.Matrix[0])) * 180 / math.Pi)
+	for _, quadrant := range []float32{0, 90, 180, -90} {
+		if math.Abs(float64(degrees-quadrant)) <= 1 {
+			return quadrant
+		}
+	}
+	return degrees
+}

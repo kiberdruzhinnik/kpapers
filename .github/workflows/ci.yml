@@ -148,7 +148,13 @@ jobs:
             --env PDF_OXIDE_NATIVE_DIR=/native \
             --env PDF_OXIDE_SPIKE_BINARY=/out/kpapers-pdf-oxide-spike \
             golang:1.27.5-alpine3.25 \
-            sh -ceu 'apk add --no-cache bash build-base binutils && bash /workspace/scripts/build-pdf-oxide-cgo-spike.sh'
+            sh -ceu 'apk add --no-cache bash build-base binutils && \
+              export CGO_ENABLED=1 && \
+              export CGO_CFLAGS="-I/native/include" && \
+              export CGO_LDFLAGS="-Wl,--start-group /native/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" && \
+              export CGO_LDFLAGS_ALLOW="-Wl,.*" && \
+              go test -tags pdf_oxide_native,netgo,osusergo ./internal/pdf && \
+              bash /workspace/scripts/build-pdf-oxide-cgo-spike.sh'
 
           fixture="${GITHUB_WORKSPACE}/tests/fixtures/pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf"
           result="$(docker run --rm \
