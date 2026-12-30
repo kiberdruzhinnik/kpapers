@@ -1195,13 +1195,13 @@ mod tests {
         .expect("write Rust ground-truth vectors");
 
         sqlx::query("INSERT INTO feeds (id, slug, display_name, description) VALUES (?, ?, ?, ?)")
-        .bind("baseline-feed")
-        .bind("baseline-feed")
-        .bind("Baseline feed")
-        .bind("Ground-truth SQLite fixture")
-        .execute(&pool)
-        .await
-        .unwrap();
+            .bind("baseline-feed")
+            .bind("baseline-feed")
+            .bind("Baseline feed")
+            .bind("Ground-truth SQLite fixture")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO feed_years (feed_id, year) VALUES (?, ?)")
             .bind("baseline-feed")
             .bind(2026_i64)
