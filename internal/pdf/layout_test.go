@@ -21,6 +21,31 @@ func TestTextLinesToStyledLinesRestoresSpanStylesAndFallback(t *testing.T) {
 	}
 }
 
+func TestMergedWordRestoresStylesSizeSpacingAndFallsBackForStaleCharacters(t *testing.T) {
+	characters := []TextChar{
+		{Char: 'A', BBox: NewRect(0, 0, 5, 12), FontSize: 12, FontWeight: FontWeightBold},
+		{Char: 'b', BBox: NewRect(8, 0, 5, 10), FontSize: 10, FontWeight: FontWeightNormal},
+		{Char: 'C', BBox: NewRect(13, 0, 5, 12), FontSize: 12, FontWeight: FontWeightBold, IsItalic: true},
+	}
+	styled := WordFromChars(characters)
+	fallback := styled
+	fallback.Text = "replacement"
+	fallback.IsBold = true
+	lines := textLinesToStyledLines([]TextLine{
+		TextLineFromWords([]Word{styled}),
+		TextLineFromWords([]Word{fallback}),
+	})
+	if len(lines) != 2 || lines[0].Text() != "A bC" || lines[0].Size != 12 {
+		t.Fatalf("styled merged word = %#v", lines)
+	}
+	if len(lines[0].Runs) != 4 || !lines[0].Runs[0].Bold || lines[0].Runs[1].Text != " " || lines[0].Runs[2].Bold || !lines[0].Runs[3].Bold || !lines[0].Runs[3].Italic {
+		t.Fatalf("styled word runs = %#v", lines[0].Runs)
+	}
+	if lines[1].Text() != "replacement" || !lines[1].Runs[0].Bold {
+		t.Fatalf("stale character fallback = %#v", lines[1])
+	}
+}
+
 func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 	for _, test := range []struct {
 		previous, next string
@@ -160,6 +185,13 @@ func TestPageBoundaryContinuationGoldenCases(t *testing.T) {
 		{"abbreviation", "Также почти 70% этих ув.", "россиян приобрели по три игры", nil, true},
 		{"honorific before uppercase", "В первую очередь стоит отметить ценность тезиса ув.", "Собеседника. Идея продолжает прежнюю мысль.", nil, true},
 		{"proper name sequence", "В музыке особенно известен Иоганн Себастьян", "Бах, родившийся в Германии.", nil, true},
+		{"proper name across multiple parts", "Как мы знаем из фильма, Гай Юлий Цезарь", "Август Германик пришёл к власти.", nil, true},
+		{"abbreviation t d", "Можно использовать другие способы, т. д.", "если они продолжают ту же мысль.", nil, true},
+		{"abbreviation t p", "Другой вариант, т. п.", "если он продолжает прежнюю мысль.", nil, true},
+		{"abbreviation t e", "Приведён пример, т. е.", "если пояснение относится к нему.", nil, true},
+		{"unclosed guillemet", "В тексте осталось «незавершённое", "Продолжение цитаты здесь.", nil, true},
+		{"unclosed parenthesis", "Рассмотрим этот вариант (и ещё", "Другие варианты тоже подойдут.", nil, true},
+		{"conditional uppercase clause", "Он пригрозил ударом, если", "Гавана предпримет ответные меры.", nil, true},
 		{"full width uppercase", "... государствах, все их поглотило проклятие", "Востока — вечная варварская угроза", &bodyRight, true},
 		{"finished sentence", "Первый абзац полностью завершен.", "Следующий абзац начинается здесь.", nil, false},
 		{"indented next line", "... поглотило вечное проклятие", "Востока — вечная варварская угроза", &bodyRight, false},
@@ -229,6 +261,29 @@ func TestPagesToTextKeepsContinuationAndParagraphBoundariesDistinct(t *testing.T
 	}
 }
 
+func TestPagesToTextReconstructsDiscretionaryAndPreservedHyphens(t *testing.T) {
+	if err := InitializeHunspell(); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		previous, next, want string
+	}{
+		{"пристрасти-", "лись", "пристрастились"},
+		{"достопримечатель-", "ностями", "достопримечательностями"},
+		{"во-", "вторых", "во-вторых"},
+		{"frozen-", "thawed", "frozen-thawed"},
+	} {
+		got := pagesToText([][]StyledLine{{
+			testStyledLine(test.previous, 12, 50, 250, false, false),
+		}, {
+			testStyledLine(test.next, 12, 50, 250, false, false),
+		}})
+		if got != test.want {
+			t.Errorf("pagesToText(%q, %q) = %q, want %q", test.previous, test.next, got, test.want)
+		}
+	}
+}
+
 func TestLargeGapRequiresPunctuationStyleAndPosition(t *testing.T) {
 	previous := testStyledLine("Продолжение предложения,", 15, 50, 490, false, false)
 	next := testStyledLine("а доказательством будет результат", 15, 50, 490, false, false)
@@ -291,6 +346,17 @@ func TestPageLabelsUseContentPositionAndPreserveBodyNumbers(t *testing.T) {
 	}
 	if len(pages[2]) != 1 || pages[2][0].Text() != "Second content page body" {
 		t.Fatalf("third page labels = %#v", pages[2])
+	}
+}
+
+func TestQuoteStackRestoresSpaceAfterClosingQuote(t *testing.T) {
+	line := TextLineFromWords([]Word{
+		{Text: "«цитата»", BBox: NewRect(0, 0, 40, 12), AvgFontSize: 12},
+		{Text: "дальше", BBox: NewRect(40, 0, 35, 12), AvgFontSize: 12},
+	})
+	styled := textLinesToStyledLines([]TextLine{line})
+	if len(styled) != 1 || styled[0].Text() != "«цитата» дальше" {
+		t.Fatalf("quote boundary spacing = %#v", styled)
 	}
 }
 
