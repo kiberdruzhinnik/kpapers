@@ -7,4 +7,4 @@ registry=crates.io
 registry_checksum=56c35fbe17357d452ccec28cc495c5d240919d3607255b788589e32e1a1b127f
 tarball_sha256=56c35fbe17357d452ccec28cc495c5d240919d3607255b788589e32e1a1b127f
 features=jpeg2000,rendering
-lockfile_strategy=resolve-once-in-github-actions-then-commit-and-build-with---locked
+lockfile_strategy=resolve-in-github-actions-commit-and-build-with-locked
