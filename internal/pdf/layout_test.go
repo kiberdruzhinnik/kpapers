@@ -37,6 +37,8 @@ func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 		{"строка", "12", 0, true},
 		{"12", "лет", 0, true},
 		{"слово", "следующее", 1, false},
+		{"элите", "(если", 0, true},
+		{"руководства", "(возможно)", 0, true},
 	} {
 		if got := shouldInsertWordSpace(test.previous, test.next, test.gap, 12); got != test.want {
 			t.Errorf("shouldInsertWordSpace(%q, %q, %v) = %t, want %t", test.previous, test.next, test.gap, got, test.want)
@@ -178,6 +180,52 @@ func TestPageBoundaryContinuationGoldenCases(t *testing.T) {
 	next := testStyledLine("and then changes style", 12, 85, 508, true, false)
 	if pageBoundaryContinues(previous, next, 12, nil) {
 		t.Fatal("style mismatch was accepted as a page continuation")
+	}
+}
+
+func TestPageBoundaryContinuationRejectsUnrelatedCapitalizedParagraphs(t *testing.T) {
+	cases := []struct {
+		name           string
+		previous, next string
+		shiftNext      float32
+		want           bool
+	}{
+		{"completed period before uppercase", "Первый абзац завершён.", "Следующая мысль начинается здесь.", 0, false},
+		{"completed sentence before em dash", "Первый абзац завершён.", "— новая мысль.", 0, false},
+		{"completed sentence before quoted paragraph", "Первый абзац завершён.", "«Новая мысль» начинается здесь.", 0, false},
+		{"finished link before uppercase paragraph", "... апдейт тут -> sponsr.ru/crimsonanalytics/172225", "Традиционно напоминаю несколько моментов:", 0, false},
+		{"capitalized word with incompatible indentation", "Предыдущий рассказчик упомянул Пушкин", "Но началась новая тема.", 12, false},
+		{"parenthetical continuation", "Это не служение, а самообслуживание — и на практике", "(просто напоминаю статистику) далее растут тревоги.", 0, true},
+		{"uppercase continuation inside an open quote", "Автор имеет погоняло", "«Сверчок» по причине своей говорливости.", 0, true},
+		{"uppercase continuation inside parentheses", "Рассмотрим этот вариант (и ещё", "Другие варианты тоже подойдут.", 0, true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			previous := testStyledLine(test.previous, 12, 50, 250, false, false)
+			next := testStyledLine(test.next, 12, 50+test.shiftNext, 250, false, false)
+			if got := pageBoundaryContinues(previous, next, 12, nil); got != test.want {
+				t.Errorf("pageBoundaryContinues() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPagesToTextKeepsContinuationAndParagraphBoundariesDistinct(t *testing.T) {
+	continuation := pagesToText([][]StyledLine{{
+		testStyledLine("Это незавершённое предложение", 12, 50, 250, false, false),
+	}, {
+		testStyledLine("продолжается на следующей странице.", 12, 50, 250, false, false),
+	}})
+	if continuation != "Это незавершённое предложение\nпродолжается на следующей странице." {
+		t.Fatalf("continuation text = %q", continuation)
+	}
+	boundary := pagesToText([][]StyledLine{{
+		testStyledLine("Первый абзац завершён.", 12, 50, 250, false, false),
+	}, {
+		testStyledLine("Следующая мысль начинается здесь.", 12, 50, 250, false, false),
+	}})
+	if boundary != "Первый абзац завершён.\n\nСледующая мысль начинается здесь." {
+		t.Fatalf("paragraph boundary text = %q", boundary)
 	}
 }
 

@@ -268,7 +268,7 @@ func correctedURL(uri, left, right string) (string, bool) {
 		position++
 	}
 	skipped := len(prefix) - len(left)
-	return uri, skipped >= 0 && skipped <= 8 && strings.HasSuffix(prefix, left) && (prefix != left || suffix != right)
+	return target, skipped >= 0 && skipped <= 8 && strings.HasSuffix(prefix, left) && (prefix != left || suffix != right)
 }
 
 func asciiAlphaNumeric(text string) string {

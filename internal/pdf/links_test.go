@@ -25,7 +25,11 @@ func TestRepairWrappedURLKeepsCharactersAndLineTextInSync(t *testing.T) {
 	repairWrappedURLs(lines, targets)
 
 	if len(lines[0].Words) != 2 || lines[0].Words[1].Text != "example.com/long-path-part-end)" {
-		t.Fatalf("repaired upper line words = %#v", lines[0].Words)
+		var texts []string
+		for _, word := range lines[0].Words {
+			texts = append(texts, word.Text)
+		}
+		t.Fatalf("repaired upper line words = %q", texts)
 	}
 	if lines[0].Text != "See example.com/long-path-part-end)" || lines[1].Text != "after" {
 		t.Fatalf("repaired line text = %q / %q", lines[0].Text, lines[1].Text)
@@ -42,7 +46,7 @@ func TestRepairPageTextProtectsLinkedDecimalsAndRepairsUnlinkedDecimals(t *testi
 		decimalTestWord("12", 0, 10, 10),
 		decimalTestWord("34", 16, 10, 10),
 	})}
-	repairPageText(linked, []LinkAnnotation{{URI: "https://example.com/", Rect: NewRect(15, 9, 12, 12)}})
+	repairPageText(linked, []LinkAnnotation{{URI: "https://example.com/", Rect: NewRect(15, -1, 12, 12)}})
 	if linked[0].Text != "12 34" {
 		t.Fatalf("linked decimal = %q", linked[0].Text)
 	}
