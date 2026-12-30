@@ -39,8 +39,19 @@ GitHub Actions SHALL cache the built `pdf_oxide` static library using a key that
 - **WHEN** CI reruns with the same native inputs and a matching cache entry
 - **THEN** it validates and reuses the cached static library without recompiling it, then uploads it for downstream cgo jobs
 
+### Requirement: Restrict Cargo to native PDF builds
+Cargo SHALL NOT build, test, lint, or resolve dependencies for the Go application or extractor. Active Cargo commands in scripts, CI, and Docker builds SHALL be limited to compiling the unmodified crates.io `pdf_oxide` source into the native static library required by the Go cgo binding, using its committed native lockfile.
+
+#### Scenario: Build and verify the Go application
+- **WHEN** CI or a maintainer builds or checks the API and extractor
+- **THEN** Go commands build and verify application code without an application Cargo manifest or application Cargo commands
+
+#### Scenario: Build the native PDF library
+- **WHEN** CI or a Docker builder needs the cgo native library
+- **THEN** Cargo runs only through the dedicated native build script and its callers, using the checksum-verified crates.io source and committed native lockfile
+
 ## REMOVED Requirements
 
 ### Requirement: Compile with current compatible Cargo packages
 **Reason**: The Rust backend and Cargo manifests are replaced by a Go module; Cargo dependency resolution and `Cargo.lock` no longer govern backend compilation.
-**Migration**: Maintain `go.mod` and `go.sum` under the Go module freshness and toolchain rules above; remove `Cargo.toml`, `Cargo.lock`, and `scripts/check-cargo-freshness.sh` from CI.
+**Migration**: Maintain `go.mod` and `go.sum` under the Go module freshness and toolchain rules above; remove the application `Cargo.toml`, application `Cargo.lock`, `.cargo/`, and `scripts/check-cargo-freshness.sh` from application CI. Retain `scripts/native-pdf-oxide.Cargo.lock` and the Cargo build needed only for the native `pdf_oxide` cgo library.
