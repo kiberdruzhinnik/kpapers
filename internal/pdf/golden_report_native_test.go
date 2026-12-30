@@ -230,7 +230,7 @@ func appendGoldenImageMetrics(report *strings.Builder, title, html string) {
 		start := max(0, match[0]-80)
 		end := min(len(html), match[1]+80)
 		context := goldenImageDataURI.ReplaceAllString(html[start:end], "[image payload]")
-		fmt.Fprintf(report, "- image %d: %sx%s; context `%s`\n", index+1, html[match[2]:match[3]], html[match[4]:match[5]], context)
+		fmt.Fprintf(report, "- image %d: %sx%s; context %s\n", index+1, html[match[2]:match[3]], html[match[4]:match[5]], strconv.Quote(context))
 	}
 	report.WriteByte('\n')
 }

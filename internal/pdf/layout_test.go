@@ -79,6 +79,18 @@ func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 	}
 }
 
+func TestTextLinesToStyledLinesPreservesNativeWordBoundariesWithTouchingBoxes(t *testing.T) {
+	line := TextLineFromWords([]Word{
+		{Text: "Традиционные", BBox: NewRect(10, 20, 50, 12), AvgFontSize: 12},
+		{Text: "технические", BBox: NewRect(60, 20, 50, 12), AvgFontSize: 12},
+		{Text: ":", BBox: NewRect(110, 20, 3, 12), AvgFontSize: 12},
+	})
+	styled := textLinesToStyledLines([]TextLine{line})
+	if len(styled) != 1 || styled[0].Text() != "Традиционные технические:" {
+		t.Fatalf("styled line = %#v", styled)
+	}
+}
+
 func TestRejoinSplitDecimalsRequiresClearUnlinkedGap(t *testing.T) {
 	left := decimalTestWord("12", 0, 10, 10)
 	right := decimalTestWord("34", 16, 10, 10)

@@ -83,6 +83,8 @@ jobs:
         run: |
           set -euo pipefail
           export PDF_OXIDE_OUTPUT_DIR="$(cygpath -u "$GITHUB_WORKSPACE")/.native-output"
+          cargo_bin="$(cygpath -u "$USERPROFILE")/.cargo/bin"
+          export PATH="${cargo_bin}:${PATH}"
           export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
           ./scripts/build-pdf-oxide-native.sh

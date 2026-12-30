@@ -100,14 +100,14 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 		previousRight := float32(0)
 		previousClosedQuote := false
 		size := float32(1)
-		pushRun := func(text string, box Rect, fontSize float32, bold, italic bool) {
+		pushRun := func(text string, box Rect, fontSize float32, bold, italic, wordBoundary bool) {
 			text = strings.TrimSpace(text)
 			if text == "" {
 				return
 			}
 			if len(runs) > 0 {
 				previous := runs[len(runs)-1]
-				if shouldInsertWordSpace(previous.Text, text, box.X-previousRight, fontSize) || (previousClosedQuote && firstRuneIsAlphanumeric(text)) {
+				if shouldInsertWordSpace(previous.Text, text, box.X-previousRight, fontSize) || (wordBoundary && wordBoundaryRequiresSpace(previous.Text, text)) || (previousClosedQuote && firstRuneIsAlphanumeric(text)) {
 					runs = append(runs, StyledRun{Text: " ", Bold: previous.Bold && bold, Italic: previous.Italic && italic})
 				}
 			}
@@ -120,7 +120,7 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 		}
 		for _, word := range line.Words {
 			if len(word.Chars) == 0 || charsText(word.Chars) != word.Text {
-				pushRun(word.Text, word.BBox, word.AvgFontSize, word.IsBold, word.IsItalic)
+				pushRun(word.Text, word.BBox, word.AvgFontSize, word.IsBold, word.IsItalic, true)
 				continue
 			}
 			for start := 0; start < len(word.Chars); {
@@ -139,7 +139,7 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 					box = box.Union(character.BBox)
 					text.WriteRune(character.Char)
 				}
-				pushRun(text.String(), box, first.FontSize, first.FontWeight == FontWeightBold, first.IsItalic)
+				pushRun(text.String(), box, first.FontSize, first.FontWeight == FontWeightBold, first.IsItalic, start == 0)
 				start = end
 			}
 		}
@@ -193,7 +193,7 @@ func updateQuoteStack(text string, quoteStack *[]rune) bool {
 func shouldInsertWordSpace(previous, next string, gap, fontSize float32) bool {
 	firstNext, ok := firstRune(next)
 	previousLast, _ := lastRune(previous)
-	if !ok || strings.ContainsRune(",.;:!?»”’)]}", firstNext) || endsWithLineHyphen(previous) || strings.ContainsRune("«“‘([{", previousLast) || isLineHyphen(firstNext) {
+	if suppressWordBoundarySpace(previous, firstNext, previousLast, ok) {
 		return false
 	}
 	if firstNext == '(' || firstNext == '«' || firstNext == '„' {
@@ -203,6 +203,16 @@ func shouldInsertWordSpace(previous, next string, gap, fontSize float32) bool {
 		return true
 	}
 	return gap > max(fontSize, 1)*0.18
+}
+
+func wordBoundaryRequiresSpace(previous, next string) bool {
+	firstNext, hasNext := firstRune(next)
+	previousLast, _ := lastRune(previous)
+	return !suppressWordBoundarySpace(previous, firstNext, previousLast, hasNext)
+}
+
+func suppressWordBoundarySpace(previous string, firstNext, previousLast rune, hasNext bool) bool {
+	return !hasNext || strings.ContainsRune(",.;:!?»”’)]}", firstNext) || endsWithLineHyphen(previous) || strings.ContainsRune("«“‘([{", previousLast) || isLineHyphen(firstNext)
 }
 
 func crossesLatinCyrillicWordBoundary(previous, next string) bool {
