@@ -38,17 +38,19 @@ func TestSQLiteDSNTranslatesAndPreservesQueryOptions(t *testing.T) {
 			t.Errorf("SQLiteDSN(%q) mode = %q, want %q", tc.input, query.Get("mode"), tc.mode)
 		}
 		pragmas := query["_pragma"]
-		if !contains(pragmas, busyTimeoutPragma) || !contains(pragmas, foreignKeysPragma) {
+		if !contains(pragmas, busyTimeoutPragma) ||
+			!contains(pragmas, foreignKeysPragma) ||
+			!contains(pragmas, tempStorePragma) {
 			t.Errorf("SQLiteDSN(%q) pragmas = %#v", tc.input, pragmas)
 		}
-		if len(pragmas) != 2 {
+		if len(pragmas) != 3 {
 			t.Errorf("SQLiteDSN(%q) repeated a required pragma: %#v", tc.input, pragmas)
 		}
 	}
 }
 
 func TestSQLiteDSNReplacesConflictingPragmasAndMemoryDSNs(t *testing.T) {
-	got, err := SQLiteDSN("sqlite:///tmp/db.sqlite?_pragma=busy_timeout(100)&_pragma=journal_mode(WAL)&_busy_timeout=10")
+	got, err := SQLiteDSN("sqlite:///tmp/db.sqlite?_pragma=busy_timeout(100)&_pragma=journal_mode(WAL)&_pragma=temp_store(2)&_busy_timeout=10")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +59,11 @@ func TestSQLiteDSNReplacesConflictingPragmasAndMemoryDSNs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if query.Get("_busy_timeout") != "" || len(query["_pragma"]) != 3 || !contains(query["_pragma"], "journal_mode(WAL)") {
+	if query.Get("_busy_timeout") != "" ||
+		len(query["_pragma"]) != 4 ||
+		!contains(query["_pragma"], "journal_mode(WAL)") ||
+		!contains(query["_pragma"], tempStorePragma) ||
+		contains(query["_pragma"], "temp_store(2)") {
 		t.Fatalf("merged pragmas = %#v", query)
 	}
 	for _, input := range []string{":memory:", "sqlite::memory:"} {
@@ -95,6 +101,7 @@ func TestOpenMemoryDatabaseUsesSingleConnectionAndPragmas(t *testing.T) {
 	}
 	assertPragma(t, database, "busy_timeout", 5000)
 	assertPragma(t, database, "foreign_keys", 1)
+	assertPragma(t, database, "temp_store", 1)
 	if _, err := database.ExecContext(context.Background(), "CREATE TABLE sample (id INTEGER PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +148,7 @@ func TestConcurrentReadWriteDoesNotReturnDatabaseLocked(t *testing.T) {
 	}
 	assertPragma(t, database, "busy_timeout", 5000)
 	assertPragma(t, database, "foreign_keys", 1)
+	assertPragma(t, database, "temp_store", 1)
 }
 
 func assertPragma(t *testing.T, database *sql.DB, name string, want int) {

@@ -9,6 +9,7 @@ import (
 const (
 	busyTimeoutPragma = "busy_timeout(5000)"
 	foreignKeysPragma = "foreign_keys(1)"
+	tempStorePragma   = "temp_store(1)"
 )
 
 // SQLiteDSN translates the sqlx-style SQLite URL accepted by the Rust service
@@ -41,7 +42,8 @@ func SQLiteDSN(databaseURL string) (string, error) {
 	kept := pragmas[:0]
 	for _, pragma := range pragmas {
 		lower := strings.ToLower(pragma)
-		if strings.Contains(lower, "busy_timeout") || strings.Contains(lower, "foreign_keys") {
+		name := strings.SplitN(lower, "(", 2)[0]
+		if name == "busy_timeout" || name == "foreign_keys" || name == "temp_store" {
 			continue
 		}
 		kept = append(kept, pragma)
@@ -51,6 +53,7 @@ func SQLiteDSN(databaseURL string) (string, error) {
 	query.Del("_foreign_keys")
 	query.Add("_pragma", busyTimeoutPragma)
 	query.Add("_pragma", foreignKeysPragma)
+	query.Add("_pragma", tempStorePragma)
 	if query.Get("mode") == "" && !strings.Contains(base, ":memory:") {
 		query.Set("mode", "rwc")
 	}
