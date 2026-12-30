@@ -37,3 +37,23 @@ func TestFinalizePagesRejectsNoUsableNativeText(t *testing.T) {
 		t.Fatalf("no-text error = %v", err)
 	}
 }
+
+func TestFinalizedExtractionPreservesSourceSpellingAcrossOutputs(t *testing.T) {
+	line := siteTestLine("посвоему, мини-холлинг", 12, 0, 100)
+	line.Runs[0].Bold = true
+	extracted, err := finalizePagesWithImages([][]StyledLine{{line}}, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := "посвоему, мини-холлинг"
+	if extracted.FullText != source || extracted.FirstPage != source || extracted.HTML != "<p><strong>"+source+"</strong></p>" || extracted.Markdown != "**"+source+"**" {
+		t.Fatalf("source spelling changed across extraction formats: %#v", extracted)
+	}
+}
+
+func TestCacheFingerprintContainsNativeEngineAndCurrentPipelineRevision(t *testing.T) {
+	const source = "source-md5"
+	if got, want := CacheFingerprint(source), "pdf-text-v60:pdf_oxide:"+source; got != want {
+		t.Fatalf("CacheFingerprint() = %q, want %q", got, want)
+	}
+}

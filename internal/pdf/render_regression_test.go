@@ -29,8 +29,8 @@ func TestLinesToHTMLPreservesBoldWordMetadata(t *testing.T) {
 	}
 	words := []Word{
 		makeWord("Слово", 0, FontWeightNormal),
-		makeWord("важно", 42, FontWeightBold),
-		makeWord("здесь.", 84, FontWeightNormal),
+		makeWord("важно", 72, FontWeightBold),
+		makeWord("здесь.", 186, FontWeightNormal),
 	}
 	lines := textLinesToStyledLines([]TextLine{TextLineFromWords(words)})
 	if len(lines) != 1 || len(lines[0].Runs) != 5 || lines[0].Runs[1].Text != " " || lines[0].Runs[1].Bold || lines[0].Runs[2].Text != "важно" || !lines[0].Runs[2].Bold {
@@ -106,10 +106,12 @@ func TestWrappedBracketedTitleStopsAtDisclaimer(t *testing.T) {
 
 func TestProminentProseAndLowercaseContinuationKeepParagraphSemantics(t *testing.T) {
 	t.Run("prominent prose", func(t *testing.T) {
+		prominent := testStyledLine("Здесь уместно вспомнить нашу собственную недавнюю историю, в ходе которой под занавес 90-х как бы из ниоткуда явился В. В. Путин, воспитанник специфической профессиональной школы.", 14, 50, 250, false, false)
+		prominent.GapBefore = 36
 		page := [][]StyledLine{{
 			testStyledLine("Document title", 24, 50, 250, true, false),
 			testStyledLine("Ordinary body text establishes the common font size.", 12, 50, 250, false, false),
-			testStyledLine("Здесь уместно вспомнить нашу собственную недавнюю историю, в ходе которой под занавес 90-х как бы из ниоткуда явился В. В. Путин, воспитанник специфической профессиональной школы.", 14, 50, 250, false, false),
+			prominent,
 			testStyledLine("More ordinary body text follows the prominent paragraph.", 12, 50, 250, false, false),
 		}}
 		got := LinesToHTML(page)
@@ -131,8 +133,14 @@ func TestProminentProseAndLowercaseContinuationKeepParagraphSemantics(t *testing
 		}}
 		got := LinesToHTML(page)
 		joined := previous.Text() + " " + next.Text()
-		if !strings.Contains(stripHTMLTags(got), joined) || strings.Contains(got, "<h3>прокиевских") || strings.Contains(got, "<p><b>прокиевских") || !lowercaseProseContinuation(previous, next) {
-			t.Fatalf("lowercase continuation was promoted or split: %s", got)
+		if !strings.Contains(stripHTMLTags(got), joined) {
+			t.Fatalf("lowercase continuation was split: %s", got)
+		}
+		if strings.Contains(got, "<h3>прокиевских") || strings.Contains(got, "<p><b>прокиевских") {
+			t.Fatalf("lowercase continuation was promoted: %s", got)
+		}
+		if !lowercaseProseContinuation(previous, next) {
+			t.Fatalf("lowercase continuation predicate rejected compatible lines: %#v %#v", previous, next)
 		}
 		separate := testStyledLine("продолжение отдельной мысли.", 12, 50, 250, false, false)
 		separate.GapBefore = 30
