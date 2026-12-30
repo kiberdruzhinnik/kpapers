@@ -321,6 +321,7 @@ mod tests {
                     size: 9.0,
                     gap_before: 0.0,
                     left: 50.0,
+                    right: 250.0,
                     y: 0.0,
 
                     quote_member: false,

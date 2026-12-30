@@ -13,7 +13,7 @@ use super::site::newsdesk::strip_trailing_sponsr_navigation;
 use super::site::skladchik::remove_skladchik_ad_pages;
 use super::site::sponsr::{strip_sponsr_branding, strip_sponsr_preamble};
 
-pub(super) const EXTRACTION_PIPELINE_REVISION: u32 = 57;
+pub(super) const EXTRACTION_PIPELINE_REVISION: u32 = 58;
 
 pub fn cache_fingerprint(source_fingerprint: &str) -> String {
     format!("pdf-text-v{EXTRACTION_PIPELINE_REVISION}:pdf_oxide:{source_fingerprint}")
@@ -305,7 +305,8 @@ mod tests {
     fn cache_fingerprint_contains_pdf_oxide_and_processing_revision() {
         let source = "source-md5";
         let processed = cache_fingerprint(source);
-        assert_eq!(processed, format!("pdf-text-v57:pdf_oxide:{source}"));
+        assert_eq!(processed, format!("pdf-text-v58:pdf_oxide:{source}"));
+        assert_ne!(processed, format!("pdf-text-v57:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v56:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v53:pdf_oxide:{source}"));
         assert_ne!(processed, format!("pdf-text-v49:pdf_oxide:{source}"));

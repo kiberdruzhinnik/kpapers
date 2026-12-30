@@ -36,6 +36,10 @@ const FIXTURES: &[Fixture] = &[
         filename: "2026.11.19 195811 [Новостной деск] Последствия ударов по Крымскому мосту [skladchik.org].pdf",
     },
     Fixture {
+        path: "pdf-page-continuations/reuters-imagearium-20250513.pdf",
+        filename: "20250513 - Изображариум доктора Рёйтерса верно служит империи амнезий.pdf",
+    },
+    Fixture {
         path: "pdf-page-leaks/evangelie-three-management-errors.pdf",
         filename: "evangelie-three-management-errors.pdf",
     },
