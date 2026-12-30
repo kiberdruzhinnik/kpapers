@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
@@ -58,6 +59,56 @@ func NewHTTPClient(timeout time.Duration, effective proxy.EffectiveProxy) (*http
 		}
 	}
 	return &http.Client{Transport: transport, Timeout: timeout}, nil
+}
+
+// NewProviderHTTPClient adds the provider-specific HTTPS redirect allowlist
+// used for API requests. A redirect outside the allowlist is returned as the
+// last response, matching the Rust client's redirect-stop policy.
+func NewProviderHTTPClient(provider string, timeout time.Duration, effective proxy.EffectiveProxy) (*http.Client, error) {
+	client, err := NewHTTPClient(timeout, effective)
+	if err != nil {
+		return nil, err
+	}
+	client.CheckRedirect = func(request *http.Request, previous []*http.Request) error {
+		if len(previous) > 5 || !providerRedirectAllowed(provider, request.URL) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	return client, nil
+}
+
+func providerRedirectAllowed(provider string, target *url.URL) bool {
+	if target == nil || !strings.EqualFold(target.Scheme, "https") {
+		return false
+	}
+	if port := target.Port(); port != "" && port != "443" {
+		return false
+	}
+	host := strings.ToLower(target.Hostname())
+	var exact []string
+	var suffixes []string
+	switch provider {
+	case "yandex":
+		exact = []string{"cloud-api.yandex.net", "disk.yandex.ru", "storage.yandex.net"}
+		suffixes = []string{"disk.yandex.ru", "storage.yandex.net"}
+	case "mail":
+		exact = []string{"cloud.mail.ru", "datacloudmail.ru"}
+		suffixes = []string{"cloud.mail.ru", "datacloudmail.ru"}
+	default:
+		return false
+	}
+	for _, domain := range exact {
+		if host == domain {
+			return true
+		}
+	}
+	for _, domain := range suffixes {
+		if strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
 }
 
 // ProxyURL returns a parsed URL for provider code that needs the configured

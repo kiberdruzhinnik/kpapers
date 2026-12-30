@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +231,47 @@ func TestSOCKS5ProxyUsesUsernameAndPasswordAuthentication(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("SOCKS5 proxy did not receive authentication and CONNECT")
+	}
+}
+
+func TestProviderRedirectAllowlistAndLimit(t *testing.T) {
+	for _, test := range []struct {
+		provider string
+		target   string
+		allowed  bool
+	}{
+		{"yandex", "https://cloud-api.yandex.net/v1/disk", true},
+		{"yandex", "https://sub.cloud-api.yandex.net/v1/disk", false},
+		{"yandex", "https://disk.yandex.ru/path", true},
+		{"yandex", "https://cdn.storage.yandex.net/file", true},
+		{"yandex", "https://notdisk.yandex.ru/path", false},
+		{"yandex", "http://disk.yandex.ru/path", false},
+		{"yandex", "https://disk.yandex.ru:444/path", false},
+		{"mail", "https://api.cloud.mail.ru/v2", true},
+		{"mail", "https://cdn.datacloudmail.ru/file", true},
+		{"mail", "https://evil.example/file", false},
+		{"unknown", "https://cloud.mail.ru/file", false},
+	} {
+		parsed, err := url.Parse(test.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := providerRedirectAllowed(test.provider, parsed); got != test.allowed {
+			t.Errorf("providerRedirectAllowed(%q, %q) = %t", test.provider, test.target, got)
+		}
+	}
+	client, err := NewProviderHTTPClient("yandex", time.Second, proxy.Direct())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodGet, "https://disk.yandex.ru/next", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CheckRedirect(request, make([]*http.Request, 5)); err != nil {
+		t.Fatalf("fifth redirect was stopped: %v", err)
+	}
+	if err := client.CheckRedirect(request, make([]*http.Request, 6)); err != http.ErrUseLastResponse {
+		t.Fatalf("sixth redirect result = %v", err)
 	}
 }
