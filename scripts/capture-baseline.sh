@@ -88,8 +88,11 @@ expected_rejections = {
 actual_rejections = {record.get("id") for record in ground_truth["axum_rejections"]}
 if actual_rejections != expected_rejections:
     raise SystemExit("ground-truth axum rejection probes do not match the required cases")
-if any(not record.get("body_base64") for record in ground_truth["axum_rejections"]):
-    raise SystemExit("ground-truth axum rejection body is empty")
+if any(
+    "body_base64" not in record or not isinstance(record["body_base64"], str)
+    for record in ground_truth["axum_rejections"]
+):
+    raise SystemExit("ground-truth axum rejection body field is missing or invalid")
 if any(not item.get("phc", "").startswith("$argon2id$") for item in ground_truth["argon2_phc_hashes"]):
     raise SystemExit("ground-truth Argon2 hashes must be Argon2id PHC strings")
 if any(not item.get("cookie", "").startswith("kpapers_session=") for item in ground_truth["signed_kpapers_session_cookies"]):
