@@ -74,6 +74,47 @@ func TestSponsrAndCrimsonPreambleCleanup(t *testing.T) {
 	}
 }
 
+func TestSponsrPreambleKeepsAmbiguousContentAndStripsBrandingOnly(t *testing.T) {
+	ambiguous := []StyledLine{siteTestLine("sponsr", 24, 0, 100), siteTestLine("Short text", 12, 0, 80)}
+	stripSponsrPreamble(&ambiguous)
+	if len(ambiguous) != 2 {
+		t.Fatalf("ambiguous Sponsr title removed content: %#v", ambiguous)
+	}
+	pages := [][]StyledLine{{
+		siteTestLine("Article before branding.", 12, 0, 100),
+		siteTestLine("Кримсон Аналитика — CrimsonAnalytics", 9, 0, 80),
+		siteTestLine("Article after branding.", 12, 0, 60),
+		siteTestLine("The article mentions Кримсон Аналитика — CrimsonAnalytics in context.", 12, 0, 40),
+	}}
+	stripSponsrBranding(pages)
+	text := []string{pages[0][0].Text(), pages[0][1].Text(), pages[0][2].Text()}
+	joined := strings.Join(text, "\n")
+	if strings.Count(joined, "Кримсон Аналитика — CrimsonAnalytics") != 1 || !strings.Contains(joined, "Article before branding.") || !strings.Contains(joined, "Article after branding.") || !strings.Contains(joined, "mentions Кримсон Аналитика") {
+		t.Fatalf("branding cleanup changed the wrong lines: %#v", pages[0])
+	}
+}
+
+func TestSponsrTitleRepairDropsLeadingPublicationMetadataOnly(t *testing.T) {
+	title := "[Publication] A long title"
+	article := "Сразу к делу, коллеги."
+	laterMetadataMention := "На 11 июля 2024 года анализ занял 54 минуты."
+	extracted := ExtractedText{
+		FullText:  title + "\n\n11 июля 2024\n\n54 минуты\n\n" + article + "\n\n" + laterMetadataMention,
+		FirstPage: title + "\n11 июля 2024\n54 минуты\n" + article,
+		HTML:      "<h2><strong>" + title + "</strong></h2>\n<p>11 июля 2024</p>\n<blockquote><p>54 минуты</p></blockquote>\n<p>" + article + "</p>\n<p>" + laterMetadataMention + "</p>",
+	}
+	repairSponsrTitleFromFilename(title+" [sklad.pdf", &extracted)
+	if !strings.HasPrefix(extracted.HTML, "<h2><strong>"+title+"</strong></h2>") || strings.Contains(extracted.HTML, "<p>11 июля 2024</p>") || strings.Contains(extracted.HTML, "<blockquote><p>54 минуты</p>") {
+		t.Fatalf("leading Sponsr metadata remained: %s", extracted.HTML)
+	}
+	if !strings.Contains(extracted.HTML, article) || !strings.Contains(extracted.HTML, laterMetadataMention) {
+		t.Fatalf("article or later date mention was removed: %s", extracted.HTML)
+	}
+	if strings.Contains(extracted.FullText, "\n11 июля 2024\n") || strings.Contains(extracted.FirstPage, "\n54 минуты\n") || !strings.Contains(extracted.Markdown, laterMetadataMention) {
+		t.Fatalf("text/Markdown metadata cleanup mismatch: %#v", extracted)
+	}
+}
+
 func TestSNMITimestampRemovalOnlyTouchesLeadingPublicationMetadata(t *testing.T) {
 	extracted := ExtractedText{
 		FullText:  "04.12.2026 12:12\n\nArticle title\n\nBody dated 03.12.2026 09:15",
@@ -107,7 +148,7 @@ func TestSponsrFilenameRestoresAnExpandedArticleTitle(t *testing.T) {
 	if !strings.HasPrefix(extracted.HTML, "<h2>[A clear title] with a longer headline</h2>") || strings.Count(extracted.HTML, "[A clear title] with a longer headline") != 1 {
 		t.Fatalf("expanded Sponsr title was not retained once: %s", extracted.HTML)
 	}
-	if !strings.HasPrefix(extracted.Markdown, "## [A clear title] with a longer headline") || !strings.HasPrefix(extracted.FullText, "[A clear title] with a longer headline") || strings.Count(extracted.FullText, "[A clear title]") != 1 {
+	if !strings.HasPrefix(extracted.Markdown, "## \\[A clear title\\] with a longer headline") || !strings.HasPrefix(extracted.FullText, "[A clear title] with a longer headline") || strings.Count(extracted.FullText, "[A clear title]") != 1 {
 		t.Fatalf("Sponsr output was not rebased: %#v", extracted)
 	}
 }
@@ -131,6 +172,33 @@ func TestTrailingSponsrNavigationAndImageTrimming(t *testing.T) {
 	stripImagesAboveFirstContentLine(pages, pageImages)
 	if len(pageImages[0]) != 2 || pageImages[0][0].HTML != "below" || pageImages[0][1].HTML != "unplaced" {
 		t.Fatalf("images above first content line were not removed: %#v", pageImages[0])
+	}
+}
+
+func TestNewsdeskNavigationCutoffKeepsEarlierImagesAndProse(t *testing.T) {
+	article := siteTestLine("Article ending remains.", 12, 0, 130)
+	marker := siteTestLine("Пропуск на новостной деск", 20, 0, 100)
+	teasers := siteTestLine("[Кофе с банкиром] Article one [Новостной деск] Article two", 14, 0, 80)
+	date := siteTestLine("21 февр 12:00", 10, 0, 70)
+	pages := [][]StyledLine{{article}, {marker, teasers, date}, {siteTestLine("02 мар 00:47", 10, 0, 50)}}
+	images := [][]PositionedImage{
+		{{Y: floatPointer(150), HTML: "article image"}},
+		{{Y: floatPointer(110), HTML: "before marker"}, {Y: floatPointer(90), HTML: "after marker"}},
+		{{Y: floatPointer(80), HTML: "trailing image"}},
+	}
+	stripTrailingSponsrNavigation(&pages, &images)
+	if len(pages) != 2 || len(pages[1]) != 0 || len(images) != 2 || len(images[1]) != 1 || images[1][0].HTML != "before marker" {
+		t.Fatalf("Newsdesk cutoff did not retain only article-side content: pages=%#v images=%#v", pages, images)
+	}
+	if !strings.Contains(pages[0][0].Text(), "Article ending remains.") {
+		t.Fatalf("article prose was removed: %#v", pages)
+	}
+
+	pages = [][]StyledLine{{article}, {marker, teasers, siteTestLine("Article prose continues here.", 12, 0, 75), date}}
+	images = [][]PositionedImage{{}, {}}
+	stripTrailingSponsrNavigation(&pages, &images)
+	if len(pages) != 2 || len(pages[1]) != 4 || !strings.Contains(pages[1][2].Text(), "Article prose continues") {
+		t.Fatalf("Newsdesk marker was cut despite continuing prose: %#v", pages)
 	}
 }
 

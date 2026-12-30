@@ -413,8 +413,8 @@ func pagePointToPixel(bounds image.Rectangle, media Rect, x, y float32) (int, in
 	if x < media.X || x > media.Right() || y < media.Y || y > media.Bottom() {
 		return 0, 0, false
 	}
-	pixelX := bounds.Min.X + int(math.Floor(float64((x-media.X)/media.Width)*float64(bounds.Dx())))
-	pixelY := bounds.Min.Y + int(math.Floor(float64((media.Bottom()-y)/media.Height)*float64(bounds.Dy())))
+	pixelX := bounds.Min.X + int(math.Round(float64((x-media.X)/media.Width)*float64(bounds.Dx())))
+	pixelY := bounds.Min.Y + int(math.Round(float64((media.Bottom()-y)/media.Height)*float64(bounds.Dy())))
 	pixelX = min(max(pixelX, bounds.Min.X), bounds.Max.X-1)
 	pixelY = min(max(pixelY, bounds.Min.Y), bounds.Max.Y-1)
 	return pixelX, pixelY, true

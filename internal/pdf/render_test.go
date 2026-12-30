@@ -1,8 +1,10 @@
 package pdf
 
 import (
+	"math/rand"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func renderTestLine(text string, size, left, y float32) StyledLine {
@@ -105,9 +107,79 @@ func TestLinesAndImagesToHTMLKeepsArticleOrderAndQuoteImagesTogether(t *testing.
 	}
 }
 
+func TestLinesToHTMLMergesWrappedTitleAndDetectsHeadingDepth(t *testing.T) {
+	page := []StyledLine{
+		testStyledLine("A wrapped article", 22, 40, 260, true, false),
+		testStyledLine("headline stays together", 22, 40, 260, true, false),
+		testStyledLine("Section title", 18, 40, 240, true, false),
+		testStyledLine("Subsection title", 15, 40, 220, true, false),
+		testStyledLine("The article body starts here.", 12, 40, 220, false, false),
+	}
+	html := LinesToHTML([][]StyledLine{page})
+	if !strings.HasPrefix(html, "<h2><strong>A wrapped article headline stays together</strong></h2>") {
+		t.Fatalf("wrapped title was not rendered as one title: %s", html)
+	}
+	if !strings.Contains(html, "<h3><strong>Section title</strong></h3>") || !strings.Contains(html, "<p><b>Subsection title</b></p>") || !strings.Contains(html, "<p>The article body starts here.</p>") {
+		t.Fatalf("heading hierarchy/body structure = %s", html)
+	}
+}
+
+func TestLinesToHTMLKeepsLiteralDisclaimerBoldAsOwnBlock(t *testing.T) {
+	page := []StyledLine{
+		testStyledLine("Article body before.", 12, 20, 220, false, false),
+		testStyledLine(literalMarkdownDisclaimer, 12, 20, 200, false, false),
+		testStyledLine("Article body after.", 12, 20, 180, false, false),
+	}
+	html := LinesToHTML([][]StyledLine{page})
+	want := "<p>Article body before.</p>\n<p><strong>**это не инвестиционные рекомендации**</strong></p>\n<p>Article body after.</p>"
+	if html != want {
+		t.Fatalf("literal disclaimer rendering = %q, want %q", html, want)
+	}
+}
+
 func TestFirstRuneAndSizeHandlesInvalidUTF8(t *testing.T) {
 	character, size := firstRuneAndSize("\xffx")
 	if character != '\uFFFD' || size != 1 {
 		t.Fatalf("firstRuneAndSize() = (%U, %d), want (U+FFFD, 1)", character, size)
+	}
+}
+
+func TestGeneratedTextKeepsNormalizationAndSafeHTMLInvariants(t *testing.T) {
+	random := rand.New(rand.NewSource(0x004b504150455253))
+	for iteration := 0; iteration < 512; iteration++ {
+		data := make([]byte, random.Intn(512))
+		if _, err := random.Read(data); err != nil {
+			t.Fatal(err)
+		}
+		raw := strings.ToValidUTF8(string(data), "\uFFFD")
+		normalized := normalizeText(raw)
+		if normalizeText(normalized) != normalized || strings.ContainsRune(normalized, '\x00') || strings.ContainsRune(normalized, '\uFFFD') || !utf8.ValidString(normalized) {
+			t.Fatalf("normalization invariant failed for generated input %d", iteration)
+		}
+		html := TextToSafeHTML(normalized)
+		if strings.Contains(html, "<script") || strings.Contains(html, "<img") {
+			t.Fatalf("unsafe generated HTML for input %d: %s", iteration, html)
+		}
+		for _, fragment := range strings.Split(html, "<")[1:] {
+			tag, found := strings.Cut(fragment, ">")
+			if !found || (tag != "p" && tag != "/p") {
+				t.Fatalf("unexpected generated HTML tag <%s> for input %d", tag, iteration)
+			}
+		}
+		if classification := classifyPromotion(raw, normalized); classification != "publish" && classification != "promotional" {
+			t.Fatalf("unexpected promotion classification %q", classification)
+		}
+	}
+}
+
+func TestXML10CharacterPredicate(t *testing.T) {
+	allowed := func(character rune) bool {
+		return character == '\u0009' || character == '\u000A' || character == '\u000D' ||
+			(character >= '\u0020' && character <= '\uD7FF') ||
+			(character >= '\uE000' && character <= '\uFFFD') ||
+			(character >= '\U00010000' && character <= '\U0010FFFF')
+	}
+	if allowed('\u0002') || !allowed('\t') || !allowed('ё') || !allowed('\U00010000') {
+		t.Fatal("XML 1.0 character range predicate mismatch")
 	}
 }
