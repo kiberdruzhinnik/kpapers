@@ -58,7 +58,8 @@ func TestFeedYearAndMonthQueriesPreserveScopeAndActivity(t *testing.T) {
 	if err != nil || len(listedYears) != 2 || listedYears[0].Year != 2026 {
 		t.Fatalf("year order = %#v, err=%v", listedYears, err)
 	}
-	if !mustBool(t, years.ExistsActive(ctx, database, "feed-a", 2026)) {
+	activeYear, err := years.ExistsActive(ctx, database, "feed-a", 2026)
+	if err != nil || !activeYear {
 		t.Fatal("active year was not found")
 	}
 	if _, err := years.ActiveExportInfo(ctx, database, "feed-a", 2026); err != nil {
@@ -338,14 +339,6 @@ func TestDeleteFeedCascadesThroughRepositories(t *testing.T) {
 			t.Errorf("%s retained %d rows after feed deletion", table, count)
 		}
 	}
-}
-
-func mustBool(t *testing.T, value bool, err error) bool {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
 }
 
 func ptr[T any](value T) *T { return &value }

@@ -22,9 +22,24 @@ if ! go mod tidy -diff; then
 	exit 1
 fi
 
-updates="$(go list -m -u -mod=readonly -f '{{if and .Update (ne .Path "github.com/yfedoseev/pdf_oxide/go")}}{{.Path}} {{.Version}} -> {{.Update.Version}}{{end}}' all | sed '/^[[:space:]]*$/d')"
-if [[ -n "$updates" ]]; then
-	printf 'Compatible Go module updates are available:\n%s\n' "$updates" >&2
-	printf 'Update compatible modules with go get -u ./... and review go.mod/go.sum. Keep pdf_oxide paired with its native crate release.\n' >&2
+freshness_dir="$(mktemp -d)"
+trap 'rm -rf "$freshness_dir"' EXIT
+freshness_mod="$freshness_dir/freshness.mod"
+cp go.mod "$freshness_mod"
+cp go.sum "${freshness_mod%.mod}.sum"
+
+# Ask Go's package-aware updater which versions are actually compatible with
+# this application's imported packages, including test dependencies. A plain
+# `go list -m -u all` also reports upgrades for unused or moved internal
+# packages that `go get -u -t ./...` correctly cannot select.
+if ! go get -u -t -modfile="$freshness_mod" ./...; then
+	printf 'Could not resolve compatible Go module updates.\n' >&2
+	exit 1
+fi
+if ! cmp -s go.mod "$freshness_mod" || ! cmp -s go.sum "${freshness_mod%.mod}.sum"; then
+	printf 'Compatible Go module updates are available; review the package-aware update diff:\n' >&2
+	diff -u go.mod "$freshness_mod" >&2 || true
+	diff -u go.sum "${freshness_mod%.mod}.sum" >&2 || true
+	printf 'Update compatible modules with go get -u -t ./... and review go.mod/go.sum. Keep pdf_oxide paired with its native crate release.\n' >&2
 	exit 1
 fi
