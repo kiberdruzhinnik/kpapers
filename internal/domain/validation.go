@@ -3,7 +3,6 @@ package domain
 import (
 	"net/url"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -33,14 +32,21 @@ func ValidPromotionOverride(value *string) bool {
 
 func ValidManualThreadURL(value string) bool {
 	u, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || strings.ToLower(u.Scheme) != "https" {
 		return false
 	}
-	host := u.Hostname()
+	if u.User != nil {
+		if u.User.Username() != "" {
+			return false
+		}
+		if _, present := u.User.Password(); present {
+			return false
+		}
+	}
+	host := strings.ToLower(u.Hostname())
 	if host != "skladchik.org" && !strings.HasSuffix(host, ".skladchik.org") {
 		return false
 	}
 	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
-	return len(segments) >= 2 && segments[0] == "threads" && segments[1] != "" &&
-		!strings.ContainsAny(segments[1], "\\") && !strings.ContainsFunc(segments[1], unicode.IsControl)
+	return len(segments) >= 2 && segments[0] == "threads" && segments[1] != ""
 }
