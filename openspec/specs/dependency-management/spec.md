@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Keeps Cargo dependency versions current and recorded so project compilations use reproducible, up-to-date package resolutions.
+Keeps Go and native PDF engine dependencies pinned, checksum-verified, and reproducible so project compilations use consistent package resolutions without local native compilation.
 
 ## Requirements
 

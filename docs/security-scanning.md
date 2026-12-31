@@ -4,10 +4,10 @@
 
 Pull requests to `main` run:
 
-- Go 1.27.5 module freshness, `gofmt`, `go vet`, unit tests, and native `pdf_oxide` tests against the checksum-verified static library.
+- Go 1.27.5 module freshness, `gofmt`, `go vet`, unit tests, and native `pdf_oxide` tests against the prebuilt GitHub Release archive pinned by committed SHA-256 values. Linux native tests run on glibc; Docker builder stages fetch the same verified archive without Cargo or a Rust toolchain.
 - ShellCheck 0.9.0 for `scripts/*.sh` and Ruff 0.15.10 for `tests/e2e/`.
 - Semgrep Community Edition 1.183.0 for maintained code in `cmd/`, `internal/`, `web/src/`, `scripts/`, and `tests/e2e/`. The scan report is attached to the workflow run.
-- Trivy 0.76.2 for dependency, secret, and configuration scans of the repository and for vulnerability/secret scans of the built API and web images. JSON reports are attached to the workflow run.
+- Trivy 0.76.2 for dependency, secret, and configuration scans of the repository and for vulnerability/secret scans of the built API, web, and extractor images. JSON reports are attached to the workflow run.
 - Gitleaks 8.30.1 (checksum-verified release binary) for git history secret scanning with full checkout history. Findings are redacted in the JSON report, which is attached to the workflow run. Confirmed false-positive fingerprints are listed in `.gitleaksignore` (`--gitleaks-ignore-path .`).
 
 Trivy skips generated build output, installed dependencies, fuzz corpora/artifacts, and the temporary `tmp/` directory. Semgrep is given only maintained source paths. Scanner findings are report-only at present; scanner execution errors fail the job. Image publication occurs only after the image scan step succeeds.
@@ -20,7 +20,7 @@ Baseline recorded on 2026-11-08 using Semgrep CE 1.183.0 and Trivy 0.76.2:
 - Trivy filesystem scan: one medium vulnerability, `CVE-2026-118764`, for `minimatch` 10.2.6 in `web/package-lock.json`; Trivy reports 11.0.1 as the fixed version.
 - Trivy configuration scan: `DS-0002` (high, no explicit non-root `USER`) in `web/Dockerfile` and `web/Dockerfile.e2e`; `DS-0026` (low, no `HEALTHCHECK`) in `web/Dockerfile.e2e`.
 - No secrets were reported by the filesystem scan.
-- Production image scans: API image reported 217 OS vulnerabilities (87 low, 95 medium, 34 high, and 1 critical); web image reported one medium vulnerability, `CVE-2026-4738`, in Alpine `zlib` 1.3.2-r1 (fixed in 1.4-r0). Neither image scan reported secrets. These image counts are a point-in-time baseline and include OS packages from the base image.
+- Production image scans: API image reported 217 OS vulnerabilities (87 low, 95 medium, 34 high, and 1 critical); web image reported one medium vulnerability, `CVE-2026-4738`, in Alpine `zlib` 1.3.2-r1 (fixed in 1.4-r0). Neither image scan reported secrets. These image counts are a point-in-time baseline and include OS packages from the base image. The API and extractor now use `scratch` runtimes, so their image scans cover the application binaries and included license files without a runtime OS package set.
 - No findings have been suppressed or added to an ignore list.
 
 This is a dated observation, not a permanent allowlist. Re-run the scanners to obtain current findings.

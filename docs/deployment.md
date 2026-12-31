@@ -1,6 +1,6 @@
 # Deployment with Docker Compose
 
-The deployment runs one Go API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. Gin serves the API from a statically linked Go binary. The Alpine runtime image installs no extra packages; TLS roots are embedded in the binary. PDF text extraction and vector-region rendering run in-process through the `pdfoxide` Go cgo bindings for the unmodified `pdf_oxide` 0.3.82 engine.
+The deployment runs one Go API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. Gin serves the API from a statically linked Go binary. The API and extractor use `scratch` runtime images; TLS roots are embedded in the binary. PDF text extraction and vector-region rendering run in-process through the `pdfoxide` Go cgo bindings for upstream's prebuilt `pdf_oxide` 0.3.82 static library.
 
 ## Configure and start
 
@@ -58,7 +58,7 @@ The script generates and prints a random operator password, binds the web servic
 
 ## Runtime image
 
-The API image uses the Alpine base and contains the static `kpapers-api` binary plus the `/data` mount point. The process runs as UID:GID `568:568`; Alpine provides its base shell and package tools, but the image does not install additional runtime packages. `/data` is used for SQLite files and temporary spill storage. Mount the directory and preserve its ownership for UID:GID `568:568`. For diagnostics, use the `--healthcheck` subcommand, the API's plain-text operational logs, Gin's plain-text HTTP access logs on stdout, and `docker cp` or `docker debug`. TLS roots are embedded, so HTTPS provider access does not depend on a CA package in the image.
+The API and extractor runtime images use `scratch` and contain only their static binaries, the upstream PDF library license texts, and pre-created data directories. Linux binaries are statically linked against glibc; the images contain no shell, package manager, shared libraries, or CA certificate package. Processes run as UID:GID `568:568`. Mount `/data` for the API and `/output` for the extractor, and preserve ownership for UID:GID `568:568`. The API uses `/data` for SQLite files and temporary spill storage. TLS roots are embedded, so HTTPS provider access works without a CA package in the image. For diagnostics, use the API healthcheck command (`docker exec <api-container> /usr/local/bin/kpapers-api --healthcheck`) and the API's structured operational logs and Gin access logs on stdout; the application containers have no shell.
 
 ## Optional fetch proxy
 
