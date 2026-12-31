@@ -1,0 +1,136 @@
+{
+  "argon2_phc_hashes": [
+    {
+      "password": "correct horse",
+      "phc": "$argon2id$v=19$m=19456,t=2,p=1$AQEBAQEBAQEBAQEBAQEBAQ$gU6q4SSknyIca4APZ1i3UtP0/uH+4cvfdSY+F5MDR/Q",
+      "salt": "AQEBAQEBAQEBAQEBAQEBAQ"
+    },
+    {
+      "password": "wrong password",
+      "phc": "$argon2id$v=19$m=19456,t=2,p=1$AgICAgICAgICAgICAgICAg$ZWihvPUrqs33oztFsx9wrOljiNCCjdb836DehUmOZ/c",
+      "salt": "AgICAgICAgICAgICAgICAg"
+    },
+    {
+      "password": "baseline example",
+      "phc": "$argon2id$v=19$m=19456,t=2,p=1$AwMDAwMDAwMDAwMDAwMDAw$s5P4aIow82JplcrZWlgrI/L4brOU4P3NsGKhBXcJB9M",
+      "salt": "AwMDAwMDAwMDAwMDAwMDAw"
+    }
+  ],
+  "axum_rejections": [
+    {
+      "body_base64": "SW52YWxpZCBVUkw6IENhbm5vdCBwYXJzZSB2YWx1ZSBhdCBpbmRleCAxIHdpdGggdmFsdWUgYG5vdC1hLW51bWJlcmAgdG8gYSBgaTY0YA==",
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "id": "path_i64_invalid",
+      "method": "GET",
+      "path": "/api/management/feeds/feed/years/not-a-number/months",
+      "status": 400
+    },
+    {
+      "body_base64": "RmFpbGVkIHRvIGRlc2VyaWFsaXplIHF1ZXJ5IHN0cmluZzogZm9yY2U6IHByb3ZpZGVkIHN0cmluZyB3YXMgbm90IGB0cnVlYCBvciBgZmFsc2Vg",
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "id": "query_bool_invalid",
+      "method": "POST",
+      "path": "/api/management/documents/doc/extract?force=maybe",
+      "status": 400
+    },
+    {
+      "body_base64": "RmFpbGVkIHRvIGJ1ZmZlciB0aGUgcmVxdWVzdCBib2R5OiBsZW5ndGggbGltaXQgZXhjZWVkZWQ=",
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "id": "oversized_json_body",
+      "method": "POST",
+      "path": "/api/login",
+      "status": 413
+    },
+    {
+      "body_base64": "",
+      "headers": {},
+      "id": "trailing_slash",
+      "method": "GET",
+      "path": "/healthz/",
+      "status": 404
+    },
+    {
+      "body_base64": "",
+      "headers": {
+        "allow": "GET,HEAD"
+      },
+      "id": "wrong_method",
+      "method": "POST",
+      "path": "/healthz",
+      "status": 405
+    },
+    {
+      "body_base64": "",
+      "headers": {},
+      "id": "unknown_path",
+      "method": "GET",
+      "path": "/not-a-route?password=query-secret",
+      "status": 404
+    }
+  ],
+  "proxy_sanitized": [
+    {
+      "input": "http://proxy.example:8080",
+      "sanitized": "http://proxy.example:8080/"
+    },
+    {
+      "input": "http://alice:s3cr3t@proxy.example:8080",
+      "sanitized": "http://redacted:redacted@proxy.example:8080/"
+    },
+    {
+      "input": "socks5://alice:s3cr3t@proxy.example:1080",
+      "sanitized": "socks5://redacted:redacted@proxy.example:1080"
+    }
+  ],
+  "session_signing_key_base64": "dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHQ",
+  "signed_kpapers_session_cookies": [
+    {
+      "cookie": "kpapers_session=NDEwMjQ0NDgwMDpZbUZ6Wld4cGJtVcsrAoqs63xlk9QFl1A1_NyNYNOgKBxhwVImq6iIi1YR",
+      "expires": "4102444800",
+      "nonce": "YmFzZWxpbmU"
+    },
+    {
+      "cookie": "kpapers_session=NDEwMjQ0NDgwMTpjMlZqYjI1azSWUYUceA_NUF14tF3OEyrPqNFsEaV1F_qEZI9TcAkk",
+      "expires": "4102444801",
+      "nonce": "c2Vjb25k"
+    },
+    {
+      "cookie": "kpapers_session=NDEwMjQ0NDgwMjpkR2hwY21Rt0XZw8LqIEiWupcvmbtltMP5k8ZKG8fmaXxmk5o27q4",
+      "expires": "4102444802",
+      "nonce": "dGhpcmQ"
+    }
+  ],
+  "url": [
+    {
+      "as_str": "http://h/",
+      "input": "http://h:80",
+      "port": null
+    },
+    {
+      "as_str": "https://h/",
+      "input": "https://h:443",
+      "port": null
+    },
+    {
+      "as_str": "socks5://h:1080",
+      "input": "socks5://h:1080",
+      "port": 1080
+    },
+    {
+      "as_str": "socks5://h:1081",
+      "input": "socks5://h:1081",
+      "port": 1081
+    },
+    {
+      "as_str": "http://proxy.example:8080/",
+      "input": "http://proxy.example:8080",
+      "port": 8080
+    }
+  ]
+}

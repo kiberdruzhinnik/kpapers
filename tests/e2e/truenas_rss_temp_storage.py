@@ -216,7 +216,12 @@ def main() -> None:
         )
         bad_temp_override = deployment / "missing-temp-dir.yaml"
         bad_temp_override.write_text(
-            "services:\n  kpapers-api:\n    environment:\n      SQLITE_TMPDIR: /tmp\n"
+            "services:\n  kpapers-api:\n"
+            "    read_only: true\n"
+            "    tmpfs:\n      - /tmp:ro,mode=1777,size=64m\n"
+            "    environment:\n"
+            "      SQLITE_TMPDIR: /nonexistent-kpapers-tmp\n"
+            "      TMPDIR: /nonexistent-kpapers-tmp\n"
         )
 
         base_compose = compose_command(project, env_file, compose_file, port_override)
@@ -225,7 +230,7 @@ def main() -> None:
         )
         url = f"http://127.0.0.1:{port}/feeds/{FEED_ID}"
 
-        print("Starting TrueNAS Compose API and web services with SQLite temp path /tmp")
+        print("Starting TrueNAS Compose services with missing SQLite temp directories and read-only /tmp")
         run(bad_temp_compose + ["up", "--detach", "--pull", "never", "--wait", "--wait-timeout", "90"])
         api_container = run(bad_temp_compose + ["ps", "--quiet", "kpapers-api"])
         api_user = run(["docker", "inspect", "--format", "{{.Config.User}}", api_container])
@@ -241,7 +246,7 @@ def main() -> None:
                 f"large RSS fixture did not reproduce the missing-temp-directory failure: HTTP {status}"
             )
 
-        print("Recreating the TrueNAS API service with its image default SQLITE_TMPDIR=/data")
+        print("Recreating the TrueNAS API service with its image default SQLite temp dirs=/data")
         run(
             base_compose
             + ["up", "--detach", "--force-recreate", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "90", "kpapers-api"]
@@ -249,7 +254,11 @@ def main() -> None:
         api_container = run(base_compose + ["ps", "--quiet", "kpapers-api"])
         api_user = run(["docker", "inspect", "--format", "{{.Config.User}}", api_container])
         api_env = run(["docker", "inspect", "--format", "{{json .Config.Env}}", api_container])
-        if api_user != "568:568" or "SQLITE_TMPDIR=/data" not in api_env:
+        if (
+            api_user != "568:568"
+            or "SQLITE_TMPDIR=/data" not in api_env
+            or "TMPDIR=/data" not in api_env
+        ):
             raise AssertionError(
                 f"TrueNAS API runtime configuration mismatch: user={api_user!r}, env={api_env}"
             )

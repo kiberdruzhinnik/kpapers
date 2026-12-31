@@ -10,11 +10,12 @@ Provider discovery and article PDF downloads use the proxy selected for the feed
 
 ## PDF extraction cache identity
 
-Cached extracted text is keyed by the source fingerprint, the `pdf_oxide` engine identity, and the processing revision. Consequently:
+Cached extracted text is keyed by the source fingerprint, the `pdf_oxide` engine identity, and the processing revision. Go uses `pdfoxide` v0.3.82 over the matching `pdf_oxide` 0.3.82 engine and processing revision 60 (`pdf-text-v60`). Consequently:
 
 - unchanged PDFs with an unchanged processing revision reuse their cache;
-- content extracted by older engines is reprocessed with `pdf_oxide` on refresh;
-- a processing-revision change invalidates cached text after deployment;
+- content extracted with an older engine or pipeline revision is reprocessed on refresh;
+- deployment of revision 60 invalidates the Rust revision 59 cache so content is reprocessed on its next refresh;
+- revision 60 includes Go-side recovery for missing native glyph mappings using the pinned pure-Go `github.com/giraffesyo/pdf` v0.10.0 decoder; changes to PDF recovery or output behavior must advance the processing revision;
 - **Force refetch** bypasses the unchanged-source check;
 - a failed extraction leaves the last successful cached text and HTML in place.
 

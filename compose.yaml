@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        PDF_OXIDE_NATIVE_STAGE: ${PDF_OXIDE_NATIVE_STAGE:-source-native}
     environment:
       DATABASE_URL: sqlite:///data/kpapers.sqlite?mode=rwc
       OPERATOR_USERNAME: ${OPERATOR_USERNAME:-operator}

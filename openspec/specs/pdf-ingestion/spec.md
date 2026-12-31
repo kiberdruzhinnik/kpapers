@@ -280,6 +280,11 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 #### Scenario: An em dash begins a separate paragraph across a page boundary
 - **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an em dash, with layout indicating a paragraph break
 - **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML
+
+#### Scenario: An uppercase subject continues a Russian conditional clause across pages
+- **WHEN** a PDF page ends mid-sentence with the standalone conjunction `если` and the next page begins with its uppercase subject, as in `Гавана предпримет ответные меры.`, with compatible body-text styling and alignment
+- **THEN** extracted text, published HTML, and exported Markdown preserve one paragraph across the boundary with whitespace between the words
+
 ### Requirement: Join parenthetical continuations across page boundaries
 The system SHALL keep a prose paragraph continuous across a PDF page boundary when the text continues an open parenthetical and the text and layout indicate that it continues the preceding paragraph, even when the continuation begins with an uppercase word.
 
@@ -521,11 +526,11 @@ The system SHALL include the effective extraction engine and processing revision
 - **THEN** the cached entry remains available in RSS and the document's recovery state reflects the successful reuse
 
 ### Requirement: Extract eligible PDFs with pdf_oxide default text extraction
-The system SHALL use the Rust `pdf_oxide` default plain-text extraction path for every eligible PDF, without OCR or image embedding, and SHALL NOT switch to another extraction engine when conversion fails.
+The system SHALL use the `pdf_oxide` default text-line extraction path through the `pdfoxide` Go bindings for every eligible PDF, without OCR, and SHALL NOT switch to another extraction engine when conversion fails.
 
 #### Scenario: Convert an eligible multi-page PDF
 - **WHEN** an eligible PDF is refreshed
-- **THEN** `pdf_oxide` extracts each page with `PdfDocument::extract_text_lines`, preserving available text, run styling, and page reading order for the existing publication pipeline
+- **THEN** `pdfoxide` extracts each page with the `pdf_oxide` text-line extraction API and the page's available word and character layout data, preserving available text, run styling, and page reading order for the existing publication pipeline
 
 #### Scenario: Conversion fails
 - **WHEN** `pdf_oxide` cannot open or extract text from a PDF
@@ -534,6 +539,13 @@ The system SHALL use the Rust `pdf_oxide` default plain-text extraction path for
 #### Scenario: Scanned-only PDF has no extractable text
 - **WHEN** a PDF contains only scanned pages and OCR is not enabled
 - **THEN** the system reports extraction failure rather than publishing empty or incomplete output
+
+#### Scenario: Recover text when the native glyph mapping is corrupted
+- **WHEN** `pdf_oxide` returns U+FFFD, omits glyph text, or merges positioned words across a source-proven word space in an otherwise extractable PDF
+- **THEN** the Go adapter SHALL consult a pinned pure-Go glyph decoder on the same PDF bytes, match recovered glyph text to the affected positioned words using page position and surrounding text, and repair only high-confidence mismatches before the existing Go publication pipeline
+- **AND** the adapter SHALL preserve `pdf_oxide` as the primary source for page order, layout, image extraction, and rendering, and SHALL NOT use OCR or replace a missing URL solely from a link destination
+- **AND** when the pure-Go decoder cannot decode a missing URL glyph and `pdf_oxide`'s Markdown extraction emits a URL destination that independently matches the page's positioned text fragments, the adapter SHALL use that destination as a last-resort recovery candidate; PDF link annotations are not required
+- **AND** source-proven whitespace repair SHALL preserve the native text and punctuation sequence, skip ambiguous matches, and retain native word positions and style metadata
 
 ### Requirement: Apply publication processing to extracted text
 The system SHALL apply PDF cleanup, promotional classification, publication HTML generation, and safe HTML requirements to text produced by `pdf_oxide`. For PDFs whose filename matches `YYYY-MM-DD [skladchik.org].pdf`, publication processing SHALL omit a standalone `DD.MM.YYYY HH:MM` timestamp when it is leading publication metadata before the article title, including when the timestamp is rendered as the first heading. The filename and RSS item title SHALL continue to use the filename date. Filename-derived fallback titles SHALL NOT be added to article content for these PDFs.

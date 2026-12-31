@@ -25,7 +25,7 @@ String inputs that begin with a URL scheme (`scheme://`) are interpreted as prov
 
 ## Download a prebuilt binary
 
-Maintainers can build standalone binaries by manually running the **Build extractor binaries** GitHub Actions workflow (`.github/workflows/build-extractor-binaries.yml`) from the Actions tab. The workflow never runs automatically and does not create a GitHub Release. Each run attaches one artifact per platform: `kpapers-extract-linux-amd64` (linux amd64), `kpapers-extract-windows-amd64` (windows amd64, containing `kpapers-extract.exe`), and `kpapers-extract-macos-arm64` (macos arm64). Download the artifact, unzip it, and run the binary with the same arguments as the Docker image:
+Maintainers can run the **Build extractor binaries** GitHub Actions workflow (`.github/workflows/build-extractor-binaries.yml`) manually from the Actions tab, selecting a branch or tag. Pushes, tags, pull requests, and schedules do not trigger it. It uploads one artifact per platform but does not create a GitHub Release: `kpapers-extract-linux-amd64` (linux amd64), `kpapers-extract-windows-amd64` (windows amd64, containing `kpapers-extract.exe`), and `kpapers-extract-macos-arm64` (macos arm64). Download the artifact, unzip it, and run the binary with the same arguments as the Docker image:
 
 ```sh
 # macOS/Linux: make it executable, then run a local PDF
@@ -42,27 +42,44 @@ The Windows binary links the C runtime statically, so it runs without the Micros
 
 Vector-graphic regions are rendered in-process by the bundled `pdf_oxide` renderer, so no external PDF renderer (`poppler`/`pdftoppm`) is required.
 
-## Run from a Rust checkout
+## Build and run from a Go checkout
 
-From the repository root, pass a source followed by the output path:
+Use Go 1.27.5. The ordinary package build is:
+
+```sh
+go build -o kpapers-extract ./cmd/kpapers-extract
+```
+
+PDF extraction uses the native `pdf_oxide` bridge. For a working local binary, first build or download the verified Linux native library from the `pdf_oxide musl static library` GitHub Actions artifact, then set the bridge include and link flags:
+
+```sh
+PDF_OXIDE_NATIVE_DIR="$PWD/.tmp/pdf-oxide-native"
+CGO_ENABLED=1 \
+CGO_CFLAGS="-I$PDF_OXIDE_NATIVE_DIR/include" \
+CGO_LDFLAGS="-Wl,--start-group $PDF_OXIDE_NATIVE_DIR/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" \
+CGO_LDFLAGS_ALLOW='-Wl,.*' \
+go build -tags pdf_oxide_native,netgo,osusergo -o kpapers-extract ./cmd/kpapers-extract
+```
+
+Then pass a source followed by the output path:
 
 ```sh
 # Mail Cloud or Yandex Disk folder URL -> output directory
-cargo run --release --bin kpapers-extract -- \
+./kpapers-extract \
   'https://disk.yandex.ru/d/<public-token>' ./extracted
 
 # Provider PDF file link -> exact Markdown file
-cargo run --release --bin kpapers-extract -- \
+./kpapers-extract \
   'https://cloud.mail.ru/public/<owner>/<token>/<filename.pdf>' \
   ./extracted/article.md
 
 # Yandex Disk PDF file in a shared folder -> exact Markdown file
-cargo run --release --bin kpapers-extract -- \
+./kpapers-extract \
   'https://disk.yandex.ru/d/<public-token>?path=/<folder>/<filename.pdf>' \
   ./extracted/article.md
 
 # Local PDF file -> exact Markdown file
-cargo run --release --bin kpapers-extract -- \
+./kpapers-extract \
   ./downloads/article.pdf ./extracted/article.md
 ```
 

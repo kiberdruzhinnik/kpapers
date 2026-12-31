@@ -1,6 +1,6 @@
 # Deployment with Docker Compose
 
-The deployment runs one Rust API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. The API runtime image is `scratch`: it contains only a statically linked (`musl`, static-pie) `kpapers-api` binary, with no shell, package manager, C library, or PDF utilities. PDF text extraction and vector-region rendering run in-process in the Rust API with `pdf_oxide`.
+The deployment runs one Go API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. Gin serves the API from a statically linked Go binary. The Alpine runtime image installs no extra packages; TLS roots are embedded in the binary. PDF text extraction and vector-region rendering run in-process through the `pdfoxide` Go cgo bindings for the unmodified `pdf_oxide` 0.3.82 engine.
 
 ## Configure and start
 
@@ -56,9 +56,9 @@ The script generates and prints a random operator password, binds the web servic
 ./scripts/quickstart-down.sh
 ```
 
-## Self-contained runtime image
+## Runtime image
 
-The API image contains only the static `kpapers-api` binary and the `/data` mount point. There is no shell, package manager, `/etc/passwd`, `/tmp`, or system timezone data, and TLS roots are embedded in the binary. SQLite stores everything under `/data`; do not mount only a single file path over `/data` unless you preserve directory ownership for UID:GID `568:568`. For diagnostics, use the `--healthcheck` subcommand, structured container logs, and `docker cp`/`kubectl debug` to inspect the container; interactive shell access is intentionally unavailable. Name resolution reads `/etc/resolv.conf` injected by the container runtime and does not load host NSS plugins.
+The API image uses the Alpine base and contains the static `kpapers-api` binary plus the `/data` mount point. The process runs as UID:GID `568:568`; Alpine provides its base shell and package tools, but the image does not install additional runtime packages. `/data` is used for SQLite files and temporary spill storage. Mount the directory and preserve its ownership for UID:GID `568:568`. For diagnostics, use the `--healthcheck` subcommand, structured container logs, and `docker cp` or `docker debug`. TLS roots are embedded, so HTTPS provider access does not depend on a CA package in the image.
 
 ## Optional fetch proxy
 
@@ -68,7 +68,7 @@ Per-feed custom proxy settings take precedence, followed by the global GUI setti
 
 ## PDF text extraction
 
-The API extracts each PDF page with the default plain-text API in `pdf_oxide`. Vector-graphic regions without an embedded image XObject are rasterized in-process by the bundled `pdf_oxide` renderer, so no `poppler`/`pdftoppm` binary or runtime package is installed. Extraction runs in-process, without OCR or an auxiliary worker. Scanned-only PDFs without an extractable text layer are reported as failures; the last successful cached content remains available.
+The API extracts each PDF page with `pdfoxide` bindings backed by `pdf_oxide` 0.3.82. Vector regions are rendered in-process by the bundled engine, with Go cropping and image post-processing; no `poppler` or `pdftoppm` runtime is used. Extraction runs without OCR or an auxiliary worker. Scanned-only PDFs without an extractable text layer are reported as failures; the last successful cached content remains available. See [PDF extraction behavior](pdf-behavior.md) for image and cache details.
 
 ## Backup
 
@@ -99,7 +99,7 @@ docker run --rm \
   -v "${COMPOSE_PROJECT_NAME:-kpapers}_kpapers_data:/data" \
   -v "$PWD/backups:/backup:ro" \
   alpine:3.20 \
-  sh -c 'tar -xzf /backup/CHOOSE-BACKUP.tar.gz -C /data && chown -R 10001:10001 /data'
+  sh -c 'tar -xzf /backup/CHOOSE-BACKUP.tar.gz -C /data && chown -R 568:568 /data'
 docker compose up -d
 docker compose ps
 ```

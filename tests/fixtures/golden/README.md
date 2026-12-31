@@ -1,8 +1,6 @@
-# Golden snapshots
+# Canonical golden snapshots
 
-Committed expected outputs for the regression harness. Tests compare current output byte-for-byte with these files through `tests/support/mod.rs`.
+These canonical expected outputs represent Go `pdf-text-v60` extraction and output behavior. The original Rust `pdf-text-v59` extraction snapshots remain under `testdata/baseline/pdf/` for the migration comparison report. Compare and inspect report diffs before accepting changes; use `UPDATE_GOLDEN=1` only for intentional, reviewed output changes.
 
-- `extraction/<fixture>/`: extracted text, first page, sanitized HTML, Markdown, promotion classification, and page count for each fixture PDF. Inline `data:image/...` payloads are stored as a SHA-256 digest and length so large images stay reviewable; any byte change still fails.
-- `output/`: RSS XML and export ZIP bytes produced from a fixed database, clock, and ZIP timestamp.
-
-Run `UPDATE_GOLDEN=1 cargo test` only for an intentional output change, and review every golden diff in the pull request. Refactoring changes must leave these files untouched.
+- `extraction/<fixture>/`: extracted text, first page, sanitized HTML, Markdown, promotion classification, and page count for each fixture PDF. Inline `data:image/...` payloads are stored as their full base64 data URI, so every image byte remains covered by the golden comparison.
+- `output/`: RSS XML and ZIP member order, names, and uncompressed contents produced from a fixed database and clock. ZIP goldens compare member content after decompression because Rust and Go can emit different DEFLATE bytes; Go export determinism is checked separately.

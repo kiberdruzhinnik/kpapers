@@ -15,147 +15,39 @@ import pathlib
 import re
 import sys
 
-root = pathlib.Path("src")
-skip_files = set()
+root = pathlib.Path(".")
+import_spec = re.compile(r'(?:(?:[A-Za-z_]\w*|\.)\s*)?["`]([^"`]+)["`]')
 
-
-def mask_code(text: str) -> str:
-    """Blank comments, strings, and char literals while preserving layout."""
-    out = list(text)
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            if j == -1:
-                j = n
-            for k in range(i, j):
-                out[k] = " "
-            i = j
-            continue
-        if text.startswith("/*", i):
-            depth = 1
-            out[i] = " "
-            out[i + 1] = " "
-            i += 2
-            while i < n and depth:
-                if text.startswith("/*", i):
-                    depth += 1
-                    out[i] = " "
-                    out[i + 1] = " "
-                    i += 2
-                elif text.startswith("*/", i):
-                    depth -= 1
-                    out[i] = " "
-                    out[i + 1] = " "
-                    i += 2
-                else:
-                    if text[i] != "\n":
-                        out[i] = " "
-                    i += 1
-            continue
-        raw = re.match(r'(?:b|c)?r(#*)"', text[i:])
-        if raw:
-            hashes = raw.group(1)
-            start = i
-            i += raw.end()
-            end = text.find('"' + hashes, i)
-            i = n if end == -1 else end + len(hashes) + 1
-            for k in range(start, min(i, n)):
-                if text[k] != "\n":
-                    out[k] = " "
-            continue
-        if c == '"' or (c in "bc" and i + 1 < n and text[i + 1] == '"'):
-            start = i
-            if c in "bc":
-                i += 1
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            for k in range(start, min(i, n)):
-                if text[k] != "\n":
-                    out[k] = " "
-            continue
-        if c == "'":
-            char = re.match(
-                r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'",
-                text[i:],
-            )
-            if char:
-                end = i + char.end()
-                for k in range(i, end):
-                    if text[k] != "\n":
-                        out[k] = " "
-                i = end
-                continue
-        i += 1
-    return "".join(out)
-
-
-test_mod = re.compile(
-    r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*"
-    r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])"
-)
-subprocess_api = re.compile(r"\bCommand\s*::\s*new\b|\bprocess\s*::\s*Command\b")
-
-files = sorted(root.rglob("*.rs"))
-masked_by_file = {}
-spans_by_file = {}
-
-for path in files:
-    text = path.read_text(encoding="utf-8")
-    masked = mask_code(text)
-    masked_by_file[path] = masked
-    spans = []
-    for match in test_mod.finditer(masked):
-        name = match.group(1)
-        if match.group(2) == ";":
-            if path.stem in {"lib", "main"}:
-                base = path.parent
-            else:
-                base = path.parent / path.stem
-            for candidate in (base / f"{name}.rs", base / name / "mod.rs"):
-                if candidate.exists():
-                    skip_files.add(candidate)
-            continue
-        depth = 0
-        end = len(masked)
-        for pos in range(match.end() - 1, len(masked)):
-            if masked[pos] == "{":
-                depth += 1
-            elif masked[pos] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = pos + 1
-                    break
-        spans.append((match.start(), end))
-    spans_by_file[path] = spans
-
-for path in files:
-    if path in skip_files:
+for path in sorted(root.rglob("*.go")):
+    if path.name.endswith("_test.go") or any(
+        part in {".git", ".tmp", "node_modules", "target", "vendor"}
+        for part in path.parts
+    ):
         continue
     text = path.read_text(encoding="utf-8")
-    masked = masked_by_file[path]
-    spans = spans_by_file[path]
-    for match in subprocess_api.finditer(masked):
-        if any(start <= match.start() < end for start, end in spans):
-            continue
-        line = text.count("\n", 0, match.start()) + 1
-        print(
-            f"{path}:{line}: subprocess spawn outside a #[cfg(test)] module",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("import (") or stripped == "import(":
+            i += 1
+            while i < len(lines) and lines[i].strip() != ")":
+                match = import_spec.search(lines[i])
+                if match and match.group(1) == "os/exec":
+                    print(f"{path}:{i + 1}: os/exec is forbidden in production Go source", file=sys.stderr)
+                    sys.exit(1)
+                i += 1
+        elif stripped.startswith("import "):
+            match = import_spec.search(stripped[len("import "):])
+            if match and match.group(1) == "os/exec":
+                print(f"{path}:{i + 1}: os/exec is forbidden in production Go source", file=sys.stderr)
+                sys.exit(1)
+        i += 1
 PY
     then
-        fail "src/ contains a subprocess spawn outside test modules"
+        fail "production Go source imports os/exec"
     fi
 }
 
@@ -193,6 +85,9 @@ check_pe() {
     while IFS= read -r dll; do
         [[ -n "$dll" ]] || continue
         case "$dll" in
+            # Windows system CRT; the separate MinGW runtime DLLs below remain rejected.
+            msvcrt.dll)
+                ;;
             vcruntime* | msvcp* | msvcr* | ucrtbase.dll | api-ms-win-crt-* | \
                 libgcc* | libstdc++* | libwinpthread*)
                 fail "$binary depends on non-system runtime $dll"

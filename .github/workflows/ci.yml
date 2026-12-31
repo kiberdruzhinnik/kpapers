@@ -12,10 +12,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: Rust checks
+  go-module-and-application-checks:
+    name: Go module and application checks
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: 1.27.5
+
+      - name: Lint container publishing workflow
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/publish-containers.yml
+
+      - name: Verify container publishing event matrix
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          expected = {
+              "push": ["kpapers-api", "kpapers-web"],
+              "workflow_dispatch": ["kpapers-extractor"],
+          }
+          for event, expected_images in expected.items():
+              output = subprocess.check_output(
+                  ["bash", "scripts/container-publish-matrix.sh", event], text=True
+              )
+              actual_images = [entry["image"] for entry in json.loads(output)["include"]]
+              if actual_images != expected_images:
+                  raise SystemExit(
+                      f"{event} selected {actual_images}, expected {expected_images}"
+                  )
+          PY
+
+      - name: Resolve Go module and list packages
+        run: |
+          go mod tidy
+          go list ./...
+
+      - name: Run formatting, vet, tests, and dependency checks
+        run: ./scripts/check-go.sh
+
+      - name: Verify static checker rejects a dynamic ELF
+        run: |
+          set -euo pipefail
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          cat > "$temp_dir/main.go" <<'GO'
+          package main
+          /*
+          #include <stdio.h>
+          */
+          import "C"
+          func main() { C.puts(C.CString("dynamic-check")) }
+          GO
+          CGO_ENABLED=1 go build -o "$temp_dir/dynamic-elf" "$temp_dir/main.go"
+          if ./scripts/check-static-binary.sh "$temp_dir/dynamic-elf"; then
+            echo "static binary checker accepted a dynamic ELF" >&2
+            exit 1
+          fi
+
+      - name: Upload resolved module files
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-module-resolution
+          path: |
+            go.mod
+            go.sum
+          if-no-files-found: error
+
+  native-pdf-oxide:
+    name: pdf_oxide musl static library
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -23,19 +96,50 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
 
-      - name: Install cargo-machete
-        run: cargo install cargo-machete --locked
+      - name: Install musl linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Identify native compiler toolchain
+        id: native-toolchain
+        run: |
+          identity="$( { rustc --version --verbose; musl-gcc --version; } | sha256sum | cut -c1-20 )"
+          echo "identity=${identity}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore verified pdf_oxide native library cache
+        id: native-cache
+        uses: actions/cache@v4
         with:
-          workspaces: . -> target
-          cache-workspace-crates: true
+          path: ${{ runner.temp }}/pdf-oxide-native
+          key: pdf-oxide-native-${{ runner.os }}-x86_64-linux-musl-${{ steps.native-toolchain.outputs.identity }}-${{ hashFiles('scripts/native-pdf-oxide.lock', 'scripts/native-pdf-oxide.Cargo.lock', 'scripts/build-pdf-oxide-native.sh') }}
 
-      - name: Run Rust checks
-        run: ./scripts/check-rust.sh
+      - name: Build or verify cached pdf_oxide static library
+        id: native-build
+        run: ./scripts/build-pdf-oxide-native.sh
+        env:
+          PDF_OXIDE_TARGET: x86_64-unknown-linux-musl
+          PDF_OXIDE_OUTPUT_DIR: ${{ runner.temp }}/pdf-oxide-native
+
+      - name: Report native library cache status
+        env:
+          CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
+          BUILD_RESULT: ${{ steps.native-build.outputs.result }}
+        run: |
+          echo "pdf_oxide native library cache hit: ${CACHE_HIT:-false}; build result: ${BUILD_RESULT}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${CACHE_HIT:-false}" == "true" && "${BUILD_RESULT}" != "reused" ]]; then
+            echo "GitHub Actions restored the native cache but the build script did not reuse it" >&2
+            exit 1
+          fi
+
+      - name: Upload native library, header, and resolved lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-oxide-linux-musl
+          path: ${{ runner.temp }}/pdf-oxide-native
+          if-no-files-found: error
 
   frontend:
     name: Frontend lint and unit checks
@@ -59,10 +163,60 @@ jobs:
   integration:
     name: Browser and RSS integration
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    needs: native-pdf-oxide
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Download verified pdf_oxide native library
+        uses: actions/download-artifact@v4
+        with:
+          name: pdf-oxide-linux-musl
+          path: ${{ runner.temp }}/pdf-oxide-native
+
+      - name: Run Go suite with native pdf_oxide and prepare PDF golden review
+        run: |
+          set -euo pipefail
+          native_dir="${RUNNER_TEMP}/pdf-oxide-native"
+          docker run --rm \
+            --mount "type=bind,src=${GITHUB_WORKSPACE},dst=/workspace" \
+            --mount "type=bind,src=${native_dir},dst=/native,readonly" \
+            --mount "type=bind,src=${RUNNER_TEMP},dst=/out" \
+            --workdir /workspace \
+            --env PDF_GOLDEN_REPORT_OUTPUT=/out/pdf-golden-report.md \
+            --env PDF_GOLDEN_OUTPUT_DIR=/out/pdf-golden-output/extraction \
+            golang:1.27.5-alpine3.25 \
+            sh -ceu 'apk add --no-cache bash build-base binutils python3 && \
+              export CGO_ENABLED=1 && \
+              export CGO_CFLAGS="-I/native/include" && \
+              export CGO_LDFLAGS="-Wl,--start-group /native/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" && \
+              export CGO_LDFLAGS_ALLOW="-Wl,.*" && \
+              go test -tags pdf_oxide_native,netgo,osusergo ./...'
+
+      - name: Upload PDF golden comparison and reviewed Go candidates
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-golden-comparison
+          path: |
+            ${{ runner.temp }}/pdf-golden-report.md
+            ${{ runner.temp }}/pdf-golden-report.json
+            ${{ runner.temp }}/pdf-golden-report-diff-details.md
+            ${{ runner.temp }}/pdf-golden-output/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Prepare prebuilt native Docker context
+        run: |
+          set -euo pipefail
+          mkdir -p .pdf-oxide-native-prebuilt
+          cp -a "${RUNNER_TEMP}/pdf-oxide-native/." .pdf-oxide-native-prebuilt/
+          test -s .pdf-oxide-native-prebuilt/lib/libpdf_oxide.a
+          test -s .pdf-oxide-native-prebuilt/include/pdf_oxide_c/pdf_oxide.h
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -75,8 +229,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: kpapers-api:e2e
+          build-args: PDF_OXIDE_NATIVE_STAGE=prebuilt-native
           cache-from: type=gha,scope=api
-          cache-to: type=gha,mode=max,scope=api,ignore-error=true
+          cache-to: type=gha,mode=max,scope=api
 
       - name: Build production web image
         uses: docker/build-push-action@v6
@@ -87,7 +242,7 @@ jobs:
           load: true
           tags: kpapers-web:e2e
           cache-from: type=gha,scope=web
-          cache-to: type=gha,mode=max,scope=web,ignore-error=true
+          cache-to: type=gha,mode=max,scope=web
 
       - name: Build production extractor image
         uses: docker/build-push-action@v6
@@ -97,8 +252,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: kpapers-extractor:e2e
+          build-args: PDF_OXIDE_NATIVE_STAGE=prebuilt-native
           cache-from: type=gha,scope=extractor
-          cache-to: type=gha,mode=max,scope=extractor,ignore-error=true
+          cache-to: type=gha,mode=max,scope=extractor
 
       - name: Check static binaries
         run: |
@@ -110,7 +266,81 @@ jobs:
           ./scripts/check-static-binary.sh ./kpapers-api ./kpapers-extract
           rm -f ./kpapers-api ./kpapers-extract
 
+      - name: Verify API container trusts HTTPS with embedded roots
+        run: docker run --rm --entrypoint /usr/local/bin/kpapers-api --env HEALTHCHECK_URL=https://example.com kpapers-api:e2e --healthcheck
+
+      - name: Convert a mounted PDF with the extractor container
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Config.User}}' kpapers-extractor:e2e)" = "568:568"
+          output_dir="$(mktemp -d)"
+          trap 'rm -rf "$output_dir"' EXIT
+          chmod 0777 "$output_dir"
+          docker run --rm \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/tests/fixtures/pdf-image-extraction,dst=/input,readonly" \
+            --mount "type=bind,src=${output_dir},dst=/output" \
+            kpapers-extractor:e2e \
+            /input/2026-11-05-russian-list.pdf /output/article.md
+          test -s "$output_dir/article.md"
+          test "$(stat -c '%u:%g' "$output_dir/article.md")" = "568:568"
+
       - name: Run browser and RSS integration checks
         run: E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh
         env:
           CI: "true"
+          E2E_KEEP_IMAGES: "true"
+
+      - name: Exercise quickstart with an existing deployment env file
+        run: |
+          set -euo pipefail
+          printf 'QUICKSTART_CI_SENTINEL=keep-this-file\n' > .env
+          cp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+          ./scripts/quickstart.sh
+          test -s .env.quickstart
+          ready=false
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 5 http://127.0.0.1:18081/manage/ >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != true ]]; then
+            docker compose -f compose.yaml --env-file .env.quickstart -p kpapers-quickstart logs web >&2
+            echo "Quickstart web endpoint did not become ready" >&2
+            exit 1
+          fi
+          test "$(docker compose -f compose.yaml --env-file .env.quickstart -p kpapers-quickstart ps --quiet | wc -l)" -gt 0
+        env:
+          PDF_OXIDE_NATIVE_STAGE: prebuilt-native
+
+      - name: Remove only quickstart resources
+        if: always()
+        run: ./scripts/quickstart-down.sh
+
+      - name: Verify quickstart preserved deployment environment
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/kpapers-production-env-sentinel" ]]; then
+            cmp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+            rm -f .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
+          else
+            echo "Quickstart setup did not run; skipped the deployment environment comparison."
+          fi
+          test ! -e .env.quickstart
+
+      - name: Log in to GHCR for the Rust rollback image
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run SQLite upgrade and rollback integration
+        run: |
+          docker pull ghcr.io/kiberdruzhinnik/kpapers-api:sha-e5db18f
+          docker pull python:3.13-alpine
+          python3 tests/e2e/migration_rollback.py
+        env:
+          MIGRATION_E2E_GO_API_IMAGE: kpapers-api:e2e
+          MIGRATION_E2E_RUST_API_IMAGE: ghcr.io/kiberdruzhinnik/kpapers-api:sha-e5db18f

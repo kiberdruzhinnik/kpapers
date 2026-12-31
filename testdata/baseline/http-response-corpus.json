@@ -1,0 +1,896 @@
+[
+  {
+    "id": "health_query_secret",
+    "method": "GET",
+    "path": "/healthz?password=query-secret",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_base64": "eyJzdGF0dXMiOiJvayJ9"
+  },
+  {
+    "id": "management_session_valid_cookie",
+    "method": "GET",
+    "path": "/api/management/session",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_base64": "eyJzdGF0dXMiOiJhdXRoZW50aWNhdGVkIn0="
+  },
+  {
+    "id": "login_invalid_json",
+    "method": "POST",
+    "path": "/api/login?password=query-secret",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body_base64": "RmFpbGVkIHRvIHBhcnNlIHRoZSByZXF1ZXN0IGJvZHkgYXMgSlNPTjoga2V5IG11c3QgYmUgYSBzdHJpbmcgYXQgbGluZSAxIGNvbHVtbiAy"
+  },
+  {
+    "id": "management_login_invalid_json",
+    "method": "POST",
+    "path": "/api/management/login",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body_base64": "RmFpbGVkIHRvIHBhcnNlIHRoZSByZXF1ZXN0IGJvZHkgYXMgSlNPTjoga2V5IG11c3QgYmUgYSBzdHJpbmcgYXQgbGluZSAxIGNvbHVtbiAy"
+  },
+  {
+    "id": "login_wrong_password",
+    "method": "POST",
+    "path": "/api/login",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "login_valid_credentials",
+    "method": "POST",
+    "path": "/api/login",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "set-cookie": "kpapers_session=MTc5ODY3MDU5Mzp0WWZ2clRNVFBmZGxpVFZOWXBWUUl3Yb2ckhLzO0kI-1-w0ogeKw8ZD4UHnGJ5enLAYLdf2ps; Path=/api/management; HttpOnly; SameSite=Strict; Max-Age=43200"
+    },
+    "body_base64": "eyJhdXRoZW50aWNhdGVkIjp0cnVlfQ=="
+  },
+  {
+    "id": "management_login_valid_credentials",
+    "method": "POST",
+    "path": "/api/management/login",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "set-cookie": "kpapers_session=MTc5ODY3MDU5MzpsUHRXWjUxVmYyaFBfZkk3VDhuOUt3HyljYig-kYTKsSPsjCRBiOp3XAHoGk8TXV_lzFubvts; Path=/api/management; HttpOnly; SameSite=Strict; Max-Age=43200"
+    },
+    "body_base64": "eyJhdXRoZW50aWNhdGVkIjp0cnVlfQ=="
+  },
+  {
+    "id": "public_feed_missing",
+    "method": "GET",
+    "path": "/feeds/missing?token=query-secret",
+    "status": 404,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "public_document_download_missing",
+    "method": "GET",
+    "path": "/documents/missing/download",
+    "status": 404,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_00",
+    "method": "GET",
+    "path": "/api/management/session",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_00",
+    "method": "GET",
+    "path": "/api/management/session",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_01",
+    "method": "DELETE",
+    "path": "/api/management/session",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_01",
+    "method": "DELETE",
+    "path": "/api/management/session",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_02",
+    "method": "GET",
+    "path": "/api/management/overview",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_02",
+    "method": "GET",
+    "path": "/api/management/overview",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_03",
+    "method": "GET",
+    "path": "/api/management/searches",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_03",
+    "method": "GET",
+    "path": "/api/management/searches",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_04",
+    "method": "POST",
+    "path": "/api/management/searches",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_04",
+    "method": "POST",
+    "path": "/api/management/searches",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_05",
+    "method": "PUT",
+    "path": "/api/management/searches/search",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_05",
+    "method": "PUT",
+    "path": "/api/management/searches/search",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_06",
+    "method": "DELETE",
+    "path": "/api/management/searches/search",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_06",
+    "method": "DELETE",
+    "path": "/api/management/searches/search",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_07",
+    "method": "GET",
+    "path": "/api/management/searches/search/results",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_07",
+    "method": "GET",
+    "path": "/api/management/searches/search/results",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_08",
+    "method": "PUT",
+    "path": "/api/management/searches/search/months/1/manual-url",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_08",
+    "method": "PUT",
+    "path": "/api/management/searches/search/months/1/manual-url",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_09",
+    "method": "DELETE",
+    "path": "/api/management/searches/search/months/1/manual-url",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_09",
+    "method": "DELETE",
+    "path": "/api/management/searches/search/months/1/manual-url",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_10",
+    "method": "POST",
+    "path": "/api/management/searches/search/discover",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_10",
+    "method": "POST",
+    "path": "/api/management/searches/search/discover",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_11",
+    "method": "GET",
+    "path": "/api/management/settings/forum-discovery",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_11",
+    "method": "GET",
+    "path": "/api/management/settings/forum-discovery",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_12",
+    "method": "PUT",
+    "path": "/api/management/settings/forum-discovery",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_12",
+    "method": "PUT",
+    "path": "/api/management/settings/forum-discovery",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_13",
+    "method": "GET",
+    "path": "/api/management/settings/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_13",
+    "method": "GET",
+    "path": "/api/management/settings/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_14",
+    "method": "PUT",
+    "path": "/api/management/settings/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_14",
+    "method": "PUT",
+    "path": "/api/management/settings/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_15",
+    "method": "DELETE",
+    "path": "/api/management/settings/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_15",
+    "method": "DELETE",
+    "path": "/api/management/settings/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_16",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_16",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_17",
+    "method": "PUT",
+    "path": "/api/management/feeds/feed/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_17",
+    "method": "PUT",
+    "path": "/api/management/feeds/feed/proxy",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_18",
+    "method": "GET",
+    "path": "/api/management/review-queue",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_18",
+    "method": "GET",
+    "path": "/api/management/review-queue",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_19",
+    "method": "GET",
+    "path": "/api/management/feeds",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_19",
+    "method": "GET",
+    "path": "/api/management/feeds",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_20",
+    "method": "POST",
+    "path": "/api/management/feeds",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_20",
+    "method": "POST",
+    "path": "/api/management/feeds",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_21",
+    "method": "PUT",
+    "path": "/api/management/feeds/feed",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_21",
+    "method": "PUT",
+    "path": "/api/management/feeds/feed",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_22",
+    "method": "DELETE",
+    "path": "/api/management/feeds/feed",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_22",
+    "method": "DELETE",
+    "path": "/api/management/feeds/feed",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_23",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/archive",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_23",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/archive",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_24",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/restore",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_24",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/restore",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_25",
+    "method": "DELETE",
+    "path": "/api/management/feeds/feed/permanent",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_25",
+    "method": "DELETE",
+    "path": "/api/management/feeds/feed/permanent",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_26",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/refresh",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_26",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/refresh",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_27",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/export",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_27",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/export",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_28",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_28",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_29",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_29",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_30",
+    "method": "DELETE",
+    "path": "/api/management/feeds/feed/years/2026",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_30",
+    "method": "DELETE",
+    "path": "/api/management/feeds/feed/years/2026",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_31",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years/2026/archive",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_31",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years/2026/archive",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_32",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years/2026/restore",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_32",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years/2026/restore",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_33",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years/2026/refresh",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_33",
+    "method": "POST",
+    "path": "/api/management/feeds/feed/years/2026/refresh",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_34",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years/2026/export",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_34",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years/2026/export",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_35",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years/2026/months",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_35",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years/2026/months",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_36",
+    "method": "PUT",
+    "path": "/api/management/feeds/feed/years/2026/months/1",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_36",
+    "method": "PUT",
+    "path": "/api/management/feeds/feed/years/2026/months/1",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_37",
+    "method": "GET",
+    "path": "/api/management/months/month/documents",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_37",
+    "method": "GET",
+    "path": "/api/management/months/month/documents",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_38",
+    "method": "GET",
+    "path": "/api/management/months/month/export",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_38",
+    "method": "GET",
+    "path": "/api/management/months/month/export",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_39",
+    "method": "DELETE",
+    "path": "/api/management/months/month",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_39",
+    "method": "DELETE",
+    "path": "/api/management/months/month",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_40",
+    "method": "POST",
+    "path": "/api/management/months/month/archive",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_40",
+    "method": "POST",
+    "path": "/api/management/months/month/archive",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_41",
+    "method": "POST",
+    "path": "/api/management/months/month/restore",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_41",
+    "method": "POST",
+    "path": "/api/management/months/month/restore",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_42",
+    "method": "POST",
+    "path": "/api/management/months/month/discover",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_42",
+    "method": "POST",
+    "path": "/api/management/months/month/discover",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_43",
+    "method": "POST",
+    "path": "/api/management/months/month/refresh",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_43",
+    "method": "POST",
+    "path": "/api/management/months/month/refresh",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_44",
+    "method": "PUT",
+    "path": "/api/management/documents/doc/promotion",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_44",
+    "method": "PUT",
+    "path": "/api/management/documents/doc/promotion",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_45",
+    "method": "POST",
+    "path": "/api/management/documents/doc/extract",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_45",
+    "method": "POST",
+    "path": "/api/management/documents/doc/extract",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_missing_cookie_46",
+    "method": "GET",
+    "path": "/api/management/documents/doc/source",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "management_forged_cookie_46",
+    "method": "GET",
+    "path": "/api/management/documents/doc/source",
+    "status": 401,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "path_i64_invalid",
+    "method": "GET",
+    "path": "/api/management/feeds/feed/years/not-a-number/months",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body_base64": "SW52YWxpZCBVUkw6IENhbm5vdCBwYXJzZSB2YWx1ZSBhdCBpbmRleCAxIHdpdGggdmFsdWUgYG5vdC1hLW51bWJlcmAgdG8gYSBgaTY0YA=="
+  },
+  {
+    "id": "query_bool_invalid",
+    "method": "POST",
+    "path": "/api/management/documents/doc/extract?force=maybe",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body_base64": "RmFpbGVkIHRvIGRlc2VyaWFsaXplIHF1ZXJ5IHN0cmluZzogZm9yY2U6IHByb3ZpZGVkIHN0cmluZyB3YXMgbm90IGB0cnVlYCBvciBgZmFsc2Vg"
+  },
+  {
+    "id": "trailing_slash",
+    "method": "GET",
+    "path": "/healthz/",
+    "status": 404,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "wrong_method",
+    "method": "POST",
+    "path": "/healthz",
+    "status": 405,
+    "headers": {
+      "allow": "GET,HEAD"
+    },
+    "body_base64": ""
+  },
+  {
+    "id": "unknown_path",
+    "method": "GET",
+    "path": "/not-a-route?password=query-secret",
+    "status": 404,
+    "headers": {},
+    "body_base64": ""
+  },
+  {
+    "id": "oversized_json_body",
+    "method": "POST",
+    "path": "/api/login",
+    "status": 413,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body_base64": "RmFpbGVkIHRvIGJ1ZmZlciB0aGUgcmVxdWVzdCBib2R5OiBsZW5ndGggbGltaXQgZXhjZWVkZWQ="
+  }
+]

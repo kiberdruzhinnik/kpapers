@@ -22,15 +22,22 @@ The web container SHALL require a valid `API_URL` environment variable identifyi
 - **THEN** startup reports a clear configuration error and Nginx does not start
 
 ### Requirement: Publish application container images
-The project SHALL publish publicly pullable API, web, and standalone PDF extractor container images to GitHub Container Registry from the repository's GitHub Actions workflow. All published images SHALL support `linux/amd64` only. The publishing workflow SHALL run for pushes to the default branch and version tags, and SHALL NOT run for pull requests. Pull request integration checks SHALL continue to build the API and web images through the CI workflow.
+The project SHALL publish publicly pullable API, web, and standalone PDF extractor images to GHCR. All published images SHALL support `linux/amd64`. Pushes to the default branch and version tags SHALL automatically build, scan, and publish the API and web images only. The extractor image SHALL publish only after a manual `workflow_dispatch` of `publish-containers.yml`. The publishing workflow SHALL NOT run for pull requests; pull request integration checks SHALL continue to build the API and web images through CI.
 
 #### Scenario: Build from the default branch
 - **WHEN** a commit is pushed to the default branch
-- **THEN** the workflow builds and publishes the API, web, and extractor images with a stable default-branch tag and a commit-specific tag
+- **THEN** the workflow builds, scans, and publishes the API and web images for `linux/amd64`
+- **AND** it does not build or publish the extractor image
 
 #### Scenario: Build from a version tag
 - **WHEN** a version tag is pushed
-- **THEN** the workflow publishes the API, web, and extractor images with that version tag
+- **THEN** the workflow publishes the API and web images with that version tag
+- **AND** it does not build or publish the extractor image
+
+#### Scenario: Publish the extractor image manually
+- **WHEN** a maintainer manually dispatches `publish-containers.yml`
+- **THEN** the workflow builds, scans, and publishes only the extractor image for `linux/amd64` using tags generated from the selected ref
+- **AND** the API and web image jobs do not run
 
 #### Scenario: Pull published images without authentication
 - **WHEN** a deployment host pulls a published API, web, or extractor image from GHCR
@@ -110,11 +117,11 @@ The API and standalone extractor binaries SHALL be statically linked, so that in
 - **THEN** the verification check fails and identifies the binary and the added dependency
 
 ### Requirement: Run application images without system packages
-The API and extractor images SHALL contain only the application binary and the data it needs at runtime, and SHALL NOT install a package manager, `poppler-utils`, or a CA certificate package.
+The API and extractor images SHALL use an Alpine base image containing its bundled musl runtime, SHALL NOT install additional packages with a package manager, and SHALL NOT add `poppler-utils` or a CA certificate package.
 
 #### Scenario: Start the API image
 - **WHEN** an operator starts the API image with a writable `/data` volume
-- **THEN** the process starts, serves requests, and passes its health check without any system package installed
+- **THEN** the process starts, serves requests, and passes its health check without any packages installed by a package manager beyond the Alpine base image contents
 
 #### Scenario: Fetch an HTTPS provider resource
 - **WHEN** the API image fetches an HTTPS resource from a supported provider

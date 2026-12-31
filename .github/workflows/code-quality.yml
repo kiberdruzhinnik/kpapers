@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Scan maintained application source
-        run: semgrep scan --config auto --json --output semgrep-results.json src web/src scripts tests/e2e
+        run: semgrep scan --config auto --json --output semgrep-results.json cmd internal web/src scripts tests/e2e
 
       - name: Summarize findings
         if: always()

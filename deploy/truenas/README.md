@@ -35,7 +35,7 @@ This stack pulls the API and web images from GitHub Container Registry. Keep `co
 
 ## PDF text extraction
 
-The API extracts available text from each PDF page with the Rust `pdf_oxide` library. Extraction runs inside the API container and needs no separate worker or native PDF runtime. OCR is disabled; scanned-only PDFs without a text layer are reported as extraction failures, and the last successful cached content remains available.
+The API extracts each PDF page through the Go `pdfoxide` bindings backed by unmodified `pdf_oxide` 0.3.82 from crates.io. The engine is linked as a static library inside the API binary, so extraction runs in the API container without a separate worker or runtime PDF package. OCR is disabled; scanned-only PDFs without a text layer are reported as extraction failures, and the last successful cached content remains available.
 
 ## Start and update
 
@@ -70,7 +70,7 @@ Omit `-f` to print collected logs and exit, or add `--tail 200` to limit the ini
 
 ## Database upgrades and recovery
 
-The API applies embedded, ordered SQLx migrations during startup before it binds the HTTP port. Every schema change must add a migration under `migrations/` and preserve existing data. If a migration fails, the API exits instead of serving against a schema it cannot use.
+The Go API applies embedded, ordered migrations during startup before it binds the HTTP port. Its migration runner preserves the existing `_sqlx_migrations` history and checksums. Every schema change must add a migration under `migrations/` and preserve existing data. If a migration fails, the API exits instead of serving against a schema it cannot use.
 
 Back up the SQLite database before each application update. Stop the API to ensure the file is consistent, copy the database, then start the stack again:
 
