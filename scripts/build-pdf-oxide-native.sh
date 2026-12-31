@@ -91,8 +91,20 @@ CACHED_INFO="$OUTPUT_DIR/build-info.txt"
 
 cached_native_is_valid() {
 	[[ -s "$CACHED_ARCHIVE" && -s "$CACHED_HEADER" && -s "$CACHED_LOCK" && -s "$CACHED_INFO" ]] || return 1
-	cmp -s "$NATIVE_LOCK" "$CACHED_LOCK" || return 1
-	cmp -s "$HEADER" "$CACHED_HEADER" || return 1
+	python3 - "$NATIVE_LOCK" "$CACHED_LOCK" <<'PY' || return 1
+import sys
+from pathlib import Path
+
+if Path(sys.argv[1]).read_bytes() != Path(sys.argv[2]).read_bytes():
+    raise SystemExit(1)
+PY
+	python3 - "$HEADER" "$CACHED_HEADER" <<'PY' || return 1
+import sys
+from pathlib import Path
+
+if Path(sys.argv[1]).read_bytes() != Path(sys.argv[2]).read_bytes():
+    raise SystemExit(1)
+PY
 	python3 - "$CACHED_INFO" "$VERSION" "$TARGET" "$FEATURES" "$ACTUAL_SHA256" "$NATIVE_LOCK_SHA256" "$CACHED_ARCHIVE" "$CACHED_HEADER" <<'PY' || return 1
 import hashlib
 import sys
