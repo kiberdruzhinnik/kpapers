@@ -335,6 +335,7 @@ def main() -> None:
             "docker",
             "run",
             "--rm",
+            "--interactive",
             "--network",
             "none",
             "--entrypoint",
