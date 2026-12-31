@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -15,7 +14,7 @@ import (
 	"github.com/kiberdruzhinnik/kpapers/internal/auth"
 )
 
-func TestStartupFailureEmitsOneStructuredJSONEventToStdout(t *testing.T) {
+func TestStartupFailureEmitsOnePlainTextErrorLineToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runWithServe(nil, strings.NewReader(""), &stdout, &stderr, func() error {
 		return errors.New("database unavailable")
@@ -23,23 +22,7 @@ func TestStartupFailureEmitsOneStructuredJSONEventToStdout(t *testing.T) {
 	if code != 1 || stderr.Len() != 0 {
 		t.Fatalf("startup failure returned code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
-	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("startup failure wrote %d stdout lines: %q", len(lines), stdout.String())
-	}
-	var event struct {
-		Level  string `json:"level"`
-		Fields struct {
-			Event string `json:"event"`
-			Error string `json:"error"`
-		} `json:"fields"`
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &event); err != nil {
-		t.Fatalf("startup event is not valid JSON: %v: %q", err, lines[0])
-	}
-	if event.Level != "ERROR" || event.Fields.Event != "api_initialization_failed" || event.Fields.Error != "database unavailable" {
-		t.Fatalf("startup event = %#v", event)
-	}
+	assertPlainTextStartupFailure(t, stdout.String())
 }
 
 func TestStartupFailureSubprocessHelper(t *testing.T) {
@@ -52,7 +35,7 @@ func TestStartupFailureSubprocessHelper(t *testing.T) {
 	os.Exit(code)
 }
 
-func TestStartupFailureSubprocessExitsOneWithJSONOnlyOnStdout(t *testing.T) {
+func TestStartupFailureSubprocessExitsOneWithPlainTextOnlyOnStdout(t *testing.T) {
 	command := exec.Command(os.Args[0], "-test.run=^TestStartupFailureSubprocessHelper$")
 	command.Env = make([]string, 0, len(os.Environ())+1)
 	for _, entry := range os.Environ() {
@@ -69,22 +52,23 @@ func TestStartupFailureSubprocessExitsOneWithJSONOnlyOnStdout(t *testing.T) {
 	if !errors.As(err, &exitError) || exitError.ExitCode() != 1 || stderr.Len() != 0 {
 		t.Fatalf("startup subprocess returned err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 	}
-	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	assertPlainTextStartupFailure(t, stdout.String())
+}
+
+func assertPlainTextStartupFailure(t *testing.T, output string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(output), "\n")
 	if len(lines) != 1 {
-		t.Fatalf("startup subprocess wrote %d stdout lines: %q", len(lines), stdout.String())
+		t.Fatalf("startup failure wrote %d stdout lines: %q", len(lines), output)
 	}
-	var event struct {
-		Level  string `json:"level"`
-		Fields struct {
-			Event string `json:"event"`
-			Error string `json:"error"`
-		} `json:"fields"`
+	line := lines[0]
+	if strings.HasPrefix(line, "{") {
+		t.Fatalf("startup failure log is JSON, want plain text: %q", line)
 	}
-	if err := json.Unmarshal([]byte(lines[0]), &event); err != nil {
-		t.Fatalf("startup subprocess event is not valid JSON: %v: %q", err, lines[0])
-	}
-	if event.Level != "ERROR" || event.Fields.Event != "api_initialization_failed" || event.Fields.Error != "database unavailable" {
-		t.Fatalf("startup subprocess event = %#v", event)
+	for _, want := range []string{"level=ERROR", `msg="API initialization failed"`, "event=api_initialization_failed", `error="database unavailable"`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("startup failure line %q does not contain %q", line, want)
+		}
 	}
 }
 

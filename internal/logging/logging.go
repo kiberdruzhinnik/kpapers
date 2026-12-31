@@ -1,118 +1,22 @@
-// Package logging writes structured application events to stdout.
+// Package logging configures plain-text application event logging.
 package logging
 
 import (
-	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
 	"os"
 	"strings"
-	"sync"
-	"time"
 )
 
-// JSONHandler writes the tracing-compatible JSON envelope used by the API:
-// timestamp, uppercase level, and nested structured fields.
-type JSONHandler struct {
-	writer io.Writer
-	mu     *sync.Mutex
-	attrs  []slog.Attr
-	groups []string
-}
-
-func NewJSONHandler(writer io.Writer) *JSONHandler {
-	return &JSONHandler{writer: writer, mu: &sync.Mutex{}}
-}
-
-func (h *JSONHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *JSONHandler) Handle(_ context.Context, record slog.Record) error {
-	fields := map[string]any{"message": record.Message}
-	for _, attr := range h.attrs {
-		addAttr(fields, h.groups, attr)
-	}
-	record.Attrs(func(attr slog.Attr) bool {
-		addAttr(fields, h.groups, attr)
-		return true
-	})
-	timestamp := record.Time
-	if timestamp.IsZero() {
-		timestamp = time.Now()
-	}
-	line := map[string]any{
-		"timestamp": timestamp.UTC().Format(time.RFC3339Nano),
-		"level":     strings.ToUpper(record.Level.String()),
-		"fields":    fields,
-	}
-	encoded, err := json.Marshal(line)
-	if err != nil {
-		return err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, err = h.writer.Write(append(encoded, '\n'))
-	return err
-}
-
-func (h *JSONHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	clone := h.clone()
-	clone.attrs = append(clone.attrs, attrs...)
-	return clone
-}
-
-func (h *JSONHandler) WithGroup(name string) slog.Handler {
-	if name == "" {
-		return h
-	}
-	clone := h.clone()
-	clone.groups = append(clone.groups, name)
-	return clone
-}
-
-func (h *JSONHandler) clone() *JSONHandler {
-	return &JSONHandler{
-		writer: h.writer,
-		mu:     h.mu,
-		attrs:  append([]slog.Attr(nil), h.attrs...),
-		groups: append([]string(nil), h.groups...),
-	}
-}
-
-func addAttr(fields map[string]any, groups []string, attr slog.Attr) {
-	attr.Value = attr.Value.Resolve()
-	if attr.Key == "" {
-		return
-	}
-	parent := fields
-	for _, group := range groups {
-		child, ok := parent[group].(map[string]any)
-		if !ok {
-			child = make(map[string]any)
-			parent[group] = child
-		}
-		parent = child
-	}
-	if attr.Value.Kind() == slog.KindGroup {
-		group := make(map[string]any)
-		for _, child := range attr.Value.Group() {
-			addAttr(group, nil, child)
-		}
-		parent[attr.Key] = group
-		return
-	}
-	parent[attr.Key] = attr.Value.Any()
-}
-
-// Init installs the process-wide JSON logger on stdout.
+// Init installs the process-wide plain-text logger on stdout.
 func Init() {
 	InitWithWriter(os.Stdout)
 }
 
-// InitWithWriter installs the process-wide JSON logger on the provided stream.
+// InitWithWriter installs the process-wide plain-text logger on the provided stream.
 func InitWithWriter(writer io.Writer) {
-	slog.SetDefault(slog.New(NewJSONHandler(writer)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(writer, nil)))
 }
 
 func Started(address net.Addr) {
