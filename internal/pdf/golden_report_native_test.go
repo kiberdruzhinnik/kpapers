@@ -18,7 +18,7 @@ import (
 const goldenReportMaximumPDFBytes = 25 * 1024 * 1024
 
 var goldenImageDataURI = regexp.MustCompile(`data:image/[^;]+;base64,[A-Za-z0-9+/=]+`)
-var goldenImageMarkup = regexp.MustCompile(`<img src="data:image/[^;]+;base64,[A-Za-z0-9+/=]+" alt="" width="([0-9]+)" height="([0-9]+)" style="[^"]*">`)
+var goldenImageMarkup = regexp.MustCompile(`<img src="data:image/[^"]+" alt="" width="([0-9]+)" height="([0-9]+)" style="[^"]*">`)
 
 type goldenReportFixture struct {
 	Path     string `json:"path"`
