@@ -133,8 +133,10 @@ func repairWrappedURLsFromMarkdownTargets(lines []TextLine, markdown string) {
 					leading := combined[:len(combined)-len(strings.TrimLeft(combined, "(<[\"'` "))]
 					trailing := combined[len(strings.TrimRight(combined, ")]}>.,;:!?\"'` ")):]
 					replaceWords(&lines[lineIndex], wordRange{start: start, end: len(upper.Words)}, leading+display+trailing)
+					lowerBBox := lines[lineIndex+1].BBox
 					lines[lineIndex+1].Words = lines[lineIndex+1].Words[end:]
 					syncLineText(&lines[lineIndex+1])
+					lines[lineIndex+1].BBox = lowerBBox
 					return
 				}
 			}

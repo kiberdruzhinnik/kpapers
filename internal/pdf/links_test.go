@@ -171,6 +171,7 @@ func TestRepairWrappedURLFromMarkdownTarget(t *testing.T) {
 			linkTestWord("after", 35, 0),
 		}),
 	}
+	lowerBBox := lines[1].BBox
 
 	repairWrappedURLsFromMarkdownTargets(lines, "[broken link]("+uri+")")
 
@@ -179,6 +180,9 @@ func TestRepairWrappedURLFromMarkdownTarget(t *testing.T) {
 	}
 	if got, want := lines[1].Text, "after"; got != want {
 		t.Fatalf("lower repaired line = %q, want %q", got, want)
+	}
+	if lines[1].BBox != lowerBBox {
+		t.Fatalf("lower line box changed from %+v to %+v", lowerBBox, lines[1].BBox)
 	}
 	for _, word := range allWords(lines) {
 		if got := charsText(word.Chars); got != word.Text {
