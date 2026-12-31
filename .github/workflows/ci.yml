@@ -372,7 +372,7 @@ jobs:
           load: true
           tags: kpapers-api:e2e
           cache-from: type=gha,scope=api
-          cache-to: type=gha,mode=max,scope=api,ignore-error=true
+          cache-to: type=gha,mode=max,scope=api
 
       - name: Build production web image
         uses: docker/build-push-action@v6
@@ -383,7 +383,7 @@ jobs:
           load: true
           tags: kpapers-web:e2e
           cache-from: type=gha,scope=web
-          cache-to: type=gha,mode=max,scope=web,ignore-error=true
+          cache-to: type=gha,mode=max,scope=web
 
       - name: Build production extractor image
         uses: docker/build-push-action@v6
@@ -394,7 +394,7 @@ jobs:
           load: true
           tags: kpapers-extractor:e2e
           cache-from: type=gha,scope=extractor
-          cache-to: type=gha,mode=max,scope=extractor,ignore-error=true
+          cache-to: type=gha,mode=max,scope=extractor
 
       - name: Check static binaries
         run: |

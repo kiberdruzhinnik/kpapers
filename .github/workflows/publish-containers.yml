@@ -20,12 +20,15 @@ jobs:
       matrix:
         include:
           - image: kpapers-api
+            cache_scope: api
             context: .
             file: Dockerfile.api
           - image: kpapers-web
+            cache_scope: web
             context: ./web
             file: ./web/Dockerfile
           - image: kpapers-extractor
+            cache_scope: extractor
             context: .
             file: Dockerfile.extractor
     steps:
@@ -56,8 +59,8 @@ jobs:
             ${{ matrix.image }}:ci
             ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
       - name: Scan production image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
@@ -128,5 +131,5 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}

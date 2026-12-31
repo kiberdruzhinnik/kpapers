@@ -59,6 +59,22 @@ jobs:
           PDF_OXIDE_TARGET: x86_64-unknown-linux-musl
           PDF_OXIDE_OUTPUT_DIR: ${{ runner.temp }}/pdf-oxide-native
 
+      - name: Verify native library cache result
+        env:
+          CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
+          BUILD_RESULT: ${{ steps.native-build.outputs.result }}
+        run: |
+          set -euo pipefail
+          echo "pdf_oxide x86_64-unknown-linux-musl cache hit: ${CACHE_HIT:-false}; build result: ${BUILD_RESULT}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$BUILD_RESULT" != "built" && "$BUILD_RESULT" != "reused" ]]; then
+            echo "native build script did not report a build or reuse result" >&2
+            exit 1
+          fi
+          if [[ "${CACHE_HIT:-false}" == "true" && "$BUILD_RESULT" != "reused" ]]; then
+            echo "GitHub Actions restored the native cache but the build script did not reuse it" >&2
+            exit 1
+          fi
+
       - name: Run bounded Go fuzz targets against native pdf_oxide
         run: |
           set -euo pipefail
