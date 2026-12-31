@@ -120,6 +120,13 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 					}
 					diagnostic = append(diagnostic, fmt.Sprintf("page %d raw chars %q", pageIndex+1, chars.String()))
 				}
+				if plainText, textErr := reader.document.ExtractText(pageIndex); textErr == nil {
+					lower := strings.ToLower(plainText)
+					if index := strings.Index(lower, "yahoo"); index >= 0 {
+						start, end := max(0, index-80), min(len(plainText), index+200)
+						diagnostic = append(diagnostic, fmt.Sprintf("page %d plain text URL context %q", pageIndex+1, plainText[start:end]))
+					}
+				}
 				if structured, structuredErr := reader.document.ExtractStructured(pageIndex); structuredErr == nil {
 					lower := strings.ToLower(structured)
 					if index := strings.Index(lower, "yahoo"); index >= 0 {
