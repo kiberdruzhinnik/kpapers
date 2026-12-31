@@ -450,6 +450,22 @@ The system SHALL represent bold text with `<strong>` and italic text with `<em>`
 - **WHEN** a PDF paragraph contains a word set in bold between normally styled words
 - **THEN** the word is emitted inside `<strong>` while surrounding text remains unwrapped and in the original reading order
 
+
+### Requirement: Preserve fill-and-stroke PDF emphasis on non-bold font faces
+When a PDF paints text using a fill-and-stroke text rendering mode (Tr 2 or 6) on a font face whose metadata is not bold, the system SHALL treat that stroked run as bold emphasis even though font metadata alone leaves it regular. Stroked runs SHALL be emitted inside `<strong>` (and corresponding bold Markdown), merged with adjacent runs of the same bold state and leaving surrounding regular text unwrapped. Invisible text rendering modes (Tr 3 and 7) SHALL remain excluded.
+
+#### Scenario: Inline fill-and-stroke bold phrase within regular prose
+- **WHEN** a PDF paragraph mixes non-stroked regular runs with fill-and-stroke runs on the same non-bold font face, as `А как я могу сравнивать` followed by stroked `свой нынешний труд с собственным трудом 30-`
+- **THEN** published HTML wraps only the stroked phrase in `<strong>` and leaves `А как я могу сравнивать` unwrapped
+
+#### Scenario: Fill-and-stroke bold phrase in a numbered paragraph
+- **WHEN** a PDF numbered paragraph begins with `1) ` in non-stroked mode followed by a fill-and-stroke span `что такое материя-то — мы уж точно познали` on the same light font face and then non-stroked regular prose
+- **THEN** published HTML and Markdown preserve `что такое материя-то — мы уж точно познали` inside `<strong>` / `**...**` and keep the `1) ` label and remainder of the paragraph regular
+
+#### Scenario: Font-metadata bold continues to be preserved without duplication
+- **WHEN** a text run already carries bold font metadata and is also painted with a fill-and-stroke rendering mode
+- **THEN** the run is rendered with a single `<strong>` element and adjacent runs with identical style are merged without duplicate nested tags
+
 ### Requirement: Render visually indented notice regions as blockquotes
 The system SHALL identify a notice heading such as “Традиционные технические предуведомления:” and its visually indented continuation region from PDF text position and layout relative to the ordinary body text on the same page. It SHALL wrap that region in a `<blockquote>`, preserve the heading and paragraph boundaries inside it, and end the blockquote when the text returns to the ordinary body margin. It SHALL preserve ordinary body text outside the indented region. Unrelated content on another page SHALL NOT change the body margin used to classify blockquotes.
 
@@ -690,7 +706,7 @@ The system SHALL omit recognizable CrimsonAnalytics branding and publication dat
 - **THEN** extracted text and published HTML omit the branding and metadata and begin with the article headline
 
 ### Requirement: Preserve lexical hyphens across visual line wraps
-The system SHALL retain lexical hyphens when a hyphenated Russian word or compound is split across visual lines or adjacent PDF pages, without adding whitespace around the hyphen. It SHALL remove a line-ending hyphen only when Russian lexical data identifies the joined fragments as a word and rejects the hyphenated form. When lexical classification is inconclusive or either fragment is not a Russian word, the system SHALL preserve the hyphen and join the continuation without whitespace.
+The system SHALL retain lexical hyphens when a hyphenated word or compound wraps across lines or pages without whitespace. A line-ending hyphen is a word hyphenation break only if the last non-space character before it is a letter or digit; a standalone hyphen after punctuation or space follows normal line and paragraph separation rules. Remove the hyphen only when Russian lexical data confirms the joined word and rejects the hyphenated form; otherwise preserve it and join without whitespace.
 
 #### Scenario: Russian lexical compound wraps between its components
 - **WHEN** a PDF line ends with `проповедники-` and the next line begins with `фундаменталисты`
@@ -739,6 +755,18 @@ The system SHALL retain lexical hyphens when a hyphenated Russian word or compou
 #### Scenario: Line hyphen is not removed when next fragment is not a lexical continuation
 - **WHEN** a line ends with a non-Russian or numeric stem and hyphen and the next line begins with an uppercase or non-letter character that does not establish a hyphenated line continuation
 - **THEN** the hyphen is preserved and normal line or paragraph separation rules apply without stripping the hyphen
+
+#### Scenario: Standalone trailing hyphen after punctuation does not merge a following paragraph
+- **WHEN** an italic line ends with `— Мир может быть непознаваем, но быть при этом вполне материален? -` separated from a following non-italic line beginning `но, если будем` by a large vertical paragraph gap
+- **THEN** extracted text and published HTML keep the italic line and the following non-italic line in separate paragraphs with no glued `?-но` or `?но` junction
+
+#### Scenario: Standalone trailing hyphen is not treated as word hyphenation on a normal line gap
+- **WHEN** a line ends with a punctuation mark or closing quote followed by a hyphen token such as `? -` and the next line begins with lowercase text on a normal line gap
+- **THEN** the hyphen is not classified as a word hyphenation break and the lines are joined according to ordinary continuation and paragraph rules rather than stripping or gluing the hyphen
+
+#### Scenario: Standalone trailing hyphen keeps a separator from following lowercase text
+- **WHEN** a line ends with a standalone hyphen token after punctuation such as `? -` and the following line begins with lowercase text
+- **THEN** reconstructed text and published HTML separate the hyphen and the following text with a paragraph break or a space and never produce a glued `?-но` or `?но` junction
 
 ### Requirement: Preserve supported public folder input hosts
 The system SHALL continue accepting configured public folder input URLs only on `cloud.mail.ru` and `disk.yandex.ru`, subject to their existing URL shape and validation rules. Download destination host policy SHALL NOT broaden input URL validation.
