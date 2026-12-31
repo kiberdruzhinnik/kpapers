@@ -16,6 +16,9 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Select image matrix
         id: select
         env:
