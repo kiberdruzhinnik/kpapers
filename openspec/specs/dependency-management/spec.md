@@ -21,51 +21,48 @@ Before compiling the Go backend, committed `go.mod` and `go.sum` SHALL resolve G
 - **WHEN** a maintainer builds the API or extractor binaries in CI or with the published Dockerfiles
 - **THEN** the build runs with the Go baseline version declared for the project rather than an unpinned or older Go toolchain
 
-### Requirement: Pin the native PDF engine from crates.io
-The cgo PDF binding and native `pdf_oxide` engine SHALL use the matching 0.3.82 release for this migration. Native source SHALL be downloaded from the versioned crates.io crate archive, checked against a committed SHA-256 value, and built with a committed native Cargo lockfile using `--locked` after that lockfile is resolved.
+### Requirement: Pin the prebuilt native PDF engine
+The cgo PDF binding and native `pdf_oxide` engine SHALL use matching 0.3.82 releases. Native static libraries SHALL be downloaded from upstream's versioned GitHub Release FFI archives and verified against committed per-platform SHA-256 hashes before use.
 
-#### Scenario: Build the native PDF engine
-- **WHEN** CI or a Docker builder produces the native library for the Go binding
-- **THEN** it builds unmodified `pdf_oxide` 0.3.82 from its crates.io archive, verifies the archive checksum before extraction, and uses the committed native dependency lockfile
+#### Scenario: Download and verify the prebuilt native PDF engine
+- **WHEN** CI, a Docker builder, or a maintainer prepares the native library for a target platform
+- **THEN** it downloads the matching upstream `pdf_oxide` GitHub Release static FFI archive and verifies the committed SHA-256 value before extracting the archive
+
+#### Scenario: Reject a native archive checksum mismatch
+- **WHEN** a downloaded or cached prebuilt native archive does not match its committed SHA-256 value
+- **THEN** verification fails and the archive is not used to link the application or extractor
 
 #### Scenario: Upgrade the PDF engine and binding together
 - **WHEN** a later `pdf_oxide` release is selected for the application
-- **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link check, and extraction compatibility checks are refreshed as one change
+- **THEN** the Go binding module and upstream native release version are upgraded to the matching release together, and the committed archive SHA-256 pins, static-link checks, and extraction compatibility checks are refreshed as one change
 
 ### Requirement: Reuse the verified native PDF library in CI
-CI SHALL cache the complete verified native output using keys for runner OS, target, toolchain, crate metadata, lockfile, and build script. Compatible jobs SHALL share keys and paths, while distinct targets SHALL use separate keys. Cache hits SHALL validate metadata, archive, header, digest, lockfile, and C symbol and report reuse. Native build jobs SHALL upload the output on hits and misses. Go fuzz and browser/RSS jobs SHALL download and use it without rebuilding.
+CI SHALL obtain or restore the prebuilt native `pdf_oxide` static library per target and verify it against the committed SHA-256 before linking. Compatible jobs MAY share cache entries for the same target and pin version, while distinct targets use separate cache entries. Downstream Go native-test and fuzz jobs SHALL link a verified static library without invoking Cargo.
 
 #### Scenario: Rebuild after a native input changes
-- **WHEN** the target, native toolchain, crate metadata, committed native lockfile, or build script changes
-- **THEN** CI uses a new cache key and builds the native library from the checksum-verified crates.io source
+- **WHEN** the prebuilt `pdf_oxide` version or a committed archive SHA-256 changes
+- **THEN** CI downloads the matching upstream GitHub Release static library archive and verifies its checksum before linking
 
 #### Scenario: Reuse the native library on a rerun
-- **WHEN** any direct-build workflow reruns with the same native inputs and a matching cache entry
-- **THEN** it validates and reuses the cached static library without recompiling it, then uploads it for downstream cgo jobs
+- **WHEN** a CI cache entry already contains the prebuilt archive matching the committed pin and target on a workflow rerun
+- **THEN** CI verifies the cached archive checksum and reuses it without invoking Cargo
 
 #### Scenario: Share a compatible cache across workflows
-- **WHEN** the CI, fuzz, or Linux extractor workflow builds the same Linux target with the same native toolchain and inputs
-- **THEN** each workflow addresses the same complete verified cache entry and reports reuse on a cache hit
+- **WHEN** the CI, fuzz, or Linux extractor workflow fetches the same Linux prebuilt static library pin and target
+- **THEN** each workflow may address a cache entry keyed by the shared native pin and platform asset name and verifies the checksum before linking
 
 #### Scenario: Cache every native extractor target
-- **WHEN** the extractor matrix builds Linux, Windows, or macOS native libraries
-- **THEN** each target uses its own compiler-and-target-specific cache, saves a valid output after a miss, and reuses it on a later run
+- **WHEN** the extractor matrix fetches prebuilt native libraries for Linux, Windows, or macOS
+- **THEN** each target uses its own cache entry keyed by target and native pin, verifies its archive checksum on hit or download, and never links another target's archive
 
 #### Scenario: Use the prebuilt library in downstream CI jobs
 - **WHEN** the Go parser/native PDF fuzz job or browser/RSS integration job needs the Linux static library
-- **THEN** it downloads the artifact produced by the verified native build job and links/builds against that artifact without invoking Cargo again
-- **AND** Docker integration builds select the prebuilt native stage from the downloaded artifact
+- **THEN** it downloads or restores and checksum-verifies the prebuilt Linux static library and links/builds against it without invoking Cargo
+- **AND** Docker integration builds obtain and verify the prebuilt static library inside their Dockerfile builder stage without requiring a host-staged native artifact
 
 #### Scenario: Exercise quickstart in the integration job
-- **WHEN** CI runs the quickstart smoke after downloading the native artifact
-- **THEN** the Compose API build selects the prebuilt native stage and uses the downloaded artifact without rebuilding `pdf_oxide`
-
-### Requirement: Reuse native Docker builder layers
-CI and publish workflows SHALL use identical persistent BuildKit GitHub Actions cache scopes for API and extractor native-builder layers.
-
-#### Scenario: Reuse native Docker builder layers
-- **WHEN** CI or the publish workflow builds API or extractor images with BuildKit
-- **THEN** both workflows use the same persistent GitHub Actions cache scope for that image so the native static-library builder layer can be reused
+- **WHEN** CI runs the quickstart smoke after preparing the native static library
+- **THEN** the Compose API build produces a statically linked API binary with `pdf_oxide` without selecting a Cargo-based native builder stage or invoking Cargo
 
 ### Requirement: Avoid duplicate application checks in pull-request workflows
 The primary CI workflow SHALL own Go module, formatting, vet, unit, and native-tagged test suites. The code-quality workflow SHALL retain checks with distinct coverage without repeating these suites.
@@ -83,13 +80,13 @@ SQLite compatibility SHALL be covered by the regular Go package and application 
 - **AND** browser/RSS integration checks the configured temp-storage failure case as UID `568:568`
 - **AND** CI has no standalone modernc SQLite Alpine temp-and-lock probe job
 
-### Requirement: Restrict Cargo to native PDF builds
-Cargo SHALL NOT build, test, lint, or resolve dependencies for the Go application or extractor. Active Cargo commands in scripts, CI, and Docker builds SHALL be limited to compiling the unmodified crates.io `pdf_oxide` source into the native static library required by the Go cgo binding, using its committed native lockfile.
+### Requirement: Build without Cargo or a Rust toolchain
+Scripts, CI workflows, and Dockerfiles SHALL NOT invoke Cargo to build the API, the standalone extractor, or the native PDF static library. Building the application SHALL require only Go and, for cgo linking, the platform C/C++ linker plus the verified prebuilt static library and header.
 
-#### Scenario: Build and verify the Go application
-- **WHEN** CI or a maintainer builds or checks the API and extractor
-- **THEN** Go commands build and verify application code without an application Cargo manifest or application Cargo commands
+#### Scenario: Docker builds run without Cargo
+- **WHEN** CI or a maintainer builds the API or extractor image
+- **THEN** all builder stages run without Cargo commands or a Rust toolchain stage and link against the verified prebuilt static library
 
-#### Scenario: Build the native PDF library
-- **WHEN** CI or a Docker builder needs the cgo native library
-- **THEN** Cargo runs only through the dedicated native build script and its callers, using the checksum-verified crates.io source and committed native lockfile
+#### Scenario: CI workflows do not invoke Cargo
+- **WHEN** CI, publish, fuzz, or standalone extractor workflows prepare and build native-linked Go binaries
+- **THEN** no active workflow step or build script invokes Cargo
