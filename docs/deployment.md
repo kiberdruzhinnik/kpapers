@@ -58,7 +58,7 @@ The script generates and prints a random operator password, binds the web servic
 
 ## Runtime image
 
-The API image uses the Alpine base and contains the static `kpapers-api` binary plus the `/data` mount point. The process runs as UID:GID `568:568`; Alpine provides its base shell and package tools, but the image does not install additional runtime packages. `/data` is used for SQLite files and temporary spill storage. Mount the directory and preserve its ownership for UID:GID `568:568`. For diagnostics, use the `--healthcheck` subcommand, structured operational events, Gin's plain-text HTTP access logs on stdout, and `docker cp` or `docker debug`. TLS roots are embedded, so HTTPS provider access does not depend on a CA package in the image.
+The API image uses the Alpine base and contains the static `kpapers-api` binary plus the `/data` mount point. The process runs as UID:GID `568:568`; Alpine provides its base shell and package tools, but the image does not install additional runtime packages. `/data` is used for SQLite files and temporary spill storage. Mount the directory and preserve its ownership for UID:GID `568:568`. For diagnostics, use the `--healthcheck` subcommand, the API's plain-text operational logs, Gin's plain-text HTTP access logs on stdout, and `docker cp` or `docker debug`. TLS roots are embedded, so HTTPS provider access does not depend on a CA package in the image.
 
 ## Optional fetch proxy
 
