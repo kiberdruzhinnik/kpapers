@@ -189,3 +189,88 @@ func TestRouterLoginAndLogoutCookieHeaders(t *testing.T) {
 		t.Fatalf("logout response = %d cookie=%q", logout.Code, logout.Header().Get("Set-Cookie"))
 	}
 }
+
+func captureGinWriters(t *testing.T) (*bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	previousWriter := gin.DefaultWriter
+	previousErrorWriter := gin.DefaultErrorWriter
+	accessLogs := &bytes.Buffer{}
+	recoveryLogs := &bytes.Buffer{}
+	gin.DefaultWriter = accessLogs
+	gin.DefaultErrorWriter = recoveryLogs
+	t.Cleanup(func() {
+		gin.DefaultWriter = previousWriter
+		gin.DefaultErrorWriter = previousErrorWriter
+	})
+	return accessLogs, recoveryLogs
+}
+
+func TestDefaultGinRecoveryReturnsInternalServerError(t *testing.T) {
+	_, recoveryLogs := captureGinWriters(t)
+	router := testRouter(t)
+	router.GET("/test/panic", func(*gin.Context) {
+		panic("test panic")
+	})
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/test/panic", nil))
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("panic response status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("panic response body = %q, want empty body", recorder.Body.String())
+	}
+	if !strings.Contains(recoveryLogs.String(), "[Recovery]") {
+		t.Fatalf("recovery log = %q, want Gin recovery output", recoveryLogs.String())
+	}
+}
+
+func TestDefaultGinAccessLogOmitsCredentialHeaders(t *testing.T) {
+	accessLogs, _ := captureGinWriters(t)
+	router := testRouter(t)
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("Cookie", "kpapers_session=cookie-secret")
+	req.Header.Set("Authorization", "Bearer authorization-secret")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("health response status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	logs := accessLogs.String()
+	if !strings.Contains(logs, "[GIN]") {
+		t.Fatalf("access log = %q, want Gin's default access log", logs)
+	}
+	for _, secret := range []string{"cookie-secret", "authorization-secret"} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("access log exposed %q: %s", secret, logs)
+		}
+	}
+}
+
+func TestReleaseModeRouterUsesDefaultGinAccessLogs(t *testing.T) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.ReleaseMode)
+	t.Cleanup(func() {
+		gin.SetMode(previousMode)
+	})
+	accessLogs, _ := captureGinWriters(t)
+	runtime := config.FromLookup(func(name string) (string, bool) { return "", false })
+	router := testRouterWithRuntime(t, testdb.New(t), runtime)
+
+	if strings.Contains(accessLogs.String(), "[GIN-debug]") {
+		t.Fatalf("release-mode router startup emitted debug output: %s", accessLogs.String())
+	}
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("health response status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	logs := accessLogs.String()
+	if !strings.Contains(logs, "[GIN]") {
+		t.Fatalf("access log = %q, want Gin's default access log", logs)
+	}
+	if strings.Contains(logs, `"event":"http_request"`) || strings.Contains(logs, `"event": "http_request"`) {
+		t.Fatalf("access log contains the removed JSON request event: %s", logs)
+	}
+}

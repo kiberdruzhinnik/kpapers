@@ -23,7 +23,7 @@ The API SHALL emit startup, HTTP request, and background refresh processing even
 
 #### Scenario: API handles an HTTP request
 - **WHEN** the API finishes handling an HTTP request
-- **THEN** it writes a request event to stdout with the method, path, response status, and request duration
+- **THEN** it writes the HTTP router's default access log line to stdout with the method, request path, response status, and request duration
 
 #### Scenario: Background refresh work fails
 - **WHEN** the scheduler fails to enqueue due work or process a refresh job
@@ -34,8 +34,15 @@ The API SHALL NOT include passwords, session credentials, cookies, signing keys,
 
 #### Scenario: Request contains credentials
 - **WHEN** a request includes authentication credentials or session cookies
-- **THEN** the corresponding request event omits those values
+- **THEN** the corresponding HTTP access log line omits those values
 
 #### Scenario: Provider operation fails
 - **WHEN** a provider operation fails with a response or URL containing sensitive data
 - **THEN** the error event omits credentials and secret-bearing URL components
+
+### Requirement: API container runs without HTTP router debug output
+The shipped API container image SHALL run the HTTP router in release mode so startup output contains operational logs rather than debug-mode warnings or route registration output.
+
+#### Scenario: Container starts with default configuration
+- **WHEN** the API container starts with its default environment configuration
+- **THEN** the HTTP router runs in release mode and no debug-mode warnings or route registration lines are written to process output

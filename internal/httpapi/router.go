@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,19 +30,18 @@ type server struct {
 	processor services.PDFProcessor
 }
 
-// NewRouter builds the complete API router. The returned engine does not use
-// Gin's default logger, HTML escaping, or slash redirects so its wire behavior
-// remains explicit and testable.
+// NewRouter builds the complete API router with Gin's default logger and
+// recovery middleware. HTML escaping and slash redirects remain disabled so
+// its wire behavior stays explicit and testable.
 func NewRouter(database *sql.DB, runtime config.AppConfig, authentication auth.AuthConfig, processor services.PDFProcessor) *gin.Engine {
 	if processor == nil {
 		processor = services.NativePDFProcessor{}
 	}
 	api := &server{database: database, runtime: runtime, auth: authentication, processor: processor}
-	engine := gin.New()
+	engine := gin.Default()
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
 	engine.HandleMethodNotAllowed = true
-	engine.Use(api.requestLog(), api.recoverPanic())
 
 	engine.NoRoute(func(c *gin.Context) {
 		c.Status(http.StatusNotFound)
@@ -259,23 +257,6 @@ func bindJSON(c *gin.Context, destination any) bool {
 		return false
 	}
 	return true
-}
-
-func (s *server) requestLog() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		started := time.Now()
-		c.Next()
-		slog.Info("request completed", "event", "http_request", "method", c.Request.Method,
-			"path", c.Request.URL.Path, "status", c.Writer.Status(), "duration_ms", uint64(time.Since(started).Milliseconds()))
-	}
-}
-
-func (s *server) recoverPanic() gin.HandlerFunc {
-	return gin.CustomRecovery(func(c *gin.Context, recovered any) {
-		slog.Error("request panicked", "event", "http_request_panicked", "path", c.Request.URL.Path, "error", fmt.Sprint(recovered))
-		writeJSON(c, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
-		c.Abort()
-	})
 }
 
 func (s *server) allowedMethods(engine *gin.Engine, requestPath string) []string {
