@@ -156,6 +156,7 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 	}
 
 	const expected = "finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
+	var sourceDiagnostics []string
 	pageCount, err := document.PageCount()
 	if err != nil {
 		t.Fatalf("read Russian list page count: %v", err)
@@ -166,7 +167,17 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 			t.Fatalf("decode source page %d: %v", pageIndex+1, err)
 		}
 		sourceText := sourcePage.Text()
-		if !strings.Contains(string(compactRunes([]rune(sourceText))), expected) {
+		var sourceGlyphText strings.Builder
+		for _, glyph := range sourcePage.Glyphs {
+			sourceGlyphText.WriteString(glyph.Text)
+		}
+		glyphText := sourceGlyphText.String()
+		if !strings.Contains(string(compactRunes([]rune(sourceText))), expected) &&
+			!strings.Contains(string(compactRunes([]rune(glyphText))), expected) {
+			if strings.Contains(strings.ToLower(sourceText), "yahoo") || strings.Contains(strings.ToLower(glyphText), "yahoo") {
+				sourceDiagnostics = append(sourceDiagnostics, fmt.Sprintf("page %d page_text=%q glyph_text=%q", pageIndex+1,
+					recoveryTestExcerpt(sourceText, "yahoo"), recoveryTestExcerpt(glyphText, "yahoo")))
+			}
 			continue
 		}
 		annotations, err := reader.document.Annotations(pageIndex)
@@ -255,7 +266,17 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 		}
 		return
 	}
-	t.Fatalf("pure-Go source glyph decoder did not find URL %q in any page", expected)
+	t.Fatalf("pure-Go source glyph decoder did not find URL %q in any page; source excerpts: %s", expected, strings.Join(sourceDiagnostics, " | "))
+}
+
+func recoveryTestExcerpt(value, needle string) string {
+	lower := strings.ToLower(value)
+	index := strings.Index(lower, strings.ToLower(needle))
+	if index < 0 {
+		return "<not present>"
+	}
+	start, end := max(0, index-60), min(len(value), index+180)
+	return value[start:end]
 }
 
 func TestMalformedPDFCorpusReturnsWithoutPanicking(t *testing.T) {

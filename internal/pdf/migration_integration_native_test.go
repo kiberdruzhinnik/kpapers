@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 const migrationFixtureMaximumBytes = 25 * 1024 * 1024
@@ -185,6 +186,10 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 		t.Fatalf("open CrimsonAnalytics fixture for spacing diagnostics: %v", err)
 	}
 	defer document.Close()
+	reader, ok := document.reader.(nativeDocument)
+	if !ok {
+		t.Fatal("native reader was not installed")
+	}
 	var snapshots []string
 	pageCount, err := document.PageCount()
 	if err != nil {
@@ -194,6 +199,10 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 		page, err := document.ExtractPage(pageIndex)
 		if err != nil {
 			t.Fatalf("read CrimsonAnalytics page %d: %v", pageIndex+1, err)
+		}
+		sourcePage, sourceErr := reader.recovery.sourcePage(content, pageIndex)
+		if sourceErr != nil {
+			t.Fatalf("read CrimsonAnalytics source page %d: %v", pageIndex+1, sourceErr)
 		}
 		for _, line := range page.Lines {
 			if !strings.Contains(line.Text, "работодателей") && !strings.Contains(line.Text, "фиксированным доходом") {
@@ -208,6 +217,32 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 				words = append(words, fmt.Sprintf("%q@(%g,%g,%g) chars=%q", word.Text, word.BBox.X, word.BBox.Y, word.BBox.Width, characters))
 			}
 			snapshots = append(snapshots, fmt.Sprintf("page %d line %q words %q", pageIndex+1, line.Text, words))
+			for _, word := range line.Words {
+				if !strings.Contains(word.Text, "работодателей") && !strings.Contains(word.Text, "доходом") {
+					continue
+				}
+				needle := "работодателей"
+				if strings.Contains(word.Text, "доходом") {
+					needle = "доходом"
+				}
+				compactSource := compactRunes([]rune(sourcePage.Text()))
+				wordCompact := compactRunes([]rune(word.Text))
+				start, matches := uniqueRuneSubstring(compactSource, wordCompact)
+				sourceWord := ""
+				if matches == 1 {
+					sourceRunes := []rune(sourcePage.Text())
+					positions := make([]int, 0, len(sourceRunes))
+					for index, character := range sourceRunes {
+						if !unicode.IsSpace(character) {
+							positions = append(positions, index)
+						}
+					}
+					sourceWord = sourceWordSlice(sourceRunes, positions, start, start+len(wordCompact))
+				}
+				candidate, candidateOK := recoveredWordFromSourceGlyphs(sourcePage, line, word)
+				snapshots = append(snapshots, fmt.Sprintf("page %d source text near word=%q source word=%q glyph candidate=%q/%t",
+					pageIndex+1, recoveryTestExcerpt(sourcePage.Text(), needle), sourceWord, candidate, candidateOK))
+			}
 		}
 	}
 	t.Fatalf("native lines around missing spaces: %s", strings.Join(snapshots, " | "))
