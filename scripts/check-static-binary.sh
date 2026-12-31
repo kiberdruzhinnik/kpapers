@@ -85,6 +85,9 @@ check_pe() {
     while IFS= read -r dll; do
         [[ -n "$dll" ]] || continue
         case "$dll" in
+            # Windows system CRT; the separate MinGW runtime DLLs below remain rejected.
+            msvcrt.dll)
+                ;;
             vcruntime* | msvcp* | msvcr* | ucrtbase.dll | api-ms-win-crt-* | \
                 libgcc* | libstdc++* | libwinpthread*)
                 fail "$binary depends on non-system runtime $dll"
