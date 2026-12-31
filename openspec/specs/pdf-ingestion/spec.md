@@ -280,6 +280,11 @@ The system SHALL join line-wrapped text within a paragraph using spaces while pr
 #### Scenario: An em dash begins a separate paragraph across a page boundary
 - **WHEN** a page ends with a complete sentence and the next page begins a separate paragraph with an em dash, with layout indicating a paragraph break
 - **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML
+
+#### Scenario: An uppercase subject continues a Russian conditional clause across pages
+- **WHEN** a PDF page ends mid-sentence with the standalone conjunction `если` and the next page begins with its uppercase subject, as in `Гавана предпримет ответные меры.`, with compatible body-text styling and alignment
+- **THEN** extracted text, published HTML, and exported Markdown preserve one paragraph across the boundary with whitespace between the words
+
 ### Requirement: Join parenthetical continuations across page boundaries
 The system SHALL keep a prose paragraph continuous across a PDF page boundary when the text continues an open parenthetical and the text and layout indicate that it continues the preceding paragraph, even when the continuation begins with an uppercase word.
 
