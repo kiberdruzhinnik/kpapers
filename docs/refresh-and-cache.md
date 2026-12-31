@@ -15,6 +15,7 @@ Cached extracted text is keyed by the source fingerprint, the `pdf_oxide` engine
 - unchanged PDFs with an unchanged processing revision reuse their cache;
 - content extracted with an older engine or pipeline revision is reprocessed on refresh;
 - deployment of revision 60 invalidates the Rust revision 59 cache so content is reprocessed on its next refresh;
+- revision 60 includes Go-side recovery for missing native glyph mappings using the pinned pure-Go `github.com/giraffesyo/pdf` v0.10.0 decoder; changes to PDF recovery or output behavior must advance the processing revision;
 - **Force refetch** bypasses the unchanged-source check;
 - a failed extraction leaves the last successful cached text and HTML in place.
 
