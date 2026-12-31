@@ -40,7 +40,7 @@ GitHub Actions direct builds SHALL cache the complete verified output with a key
 - **THEN** it validates and reuses the cached static library without recompiling it, then uploads it for downstream cgo jobs
 
 #### Scenario: Share a compatible cache across workflows
-- **WHEN** the CI, code-quality, fuzz, or Linux extractor workflow builds the same Linux target with the same native toolchain and inputs
+- **WHEN** the CI, fuzz, or Linux extractor workflow builds the same Linux target with the same native toolchain and inputs
 - **THEN** each workflow addresses the same complete verified cache entry and reports reuse on a cache hit
 
 #### Scenario: Cache every native extractor target
@@ -53,6 +53,13 @@ CI and publish workflows SHALL use identical persistent BuildKit GitHub Actions 
 #### Scenario: Reuse native Docker builder layers
 - **WHEN** CI or the publish workflow builds API or extractor images with BuildKit
 - **THEN** both workflows use the same persistent GitHub Actions cache scope for that image so the native static-library builder layer can be reused
+
+### Requirement: Avoid duplicate application checks in pull-request workflows
+The primary CI workflow SHALL own Go module, formatting, vet, unit, and native-tagged test suites. The code-quality workflow SHALL retain checks with distinct coverage without repeating these suites.
+
+#### Scenario: Run CI and code-quality for one pull request
+- **WHEN** both workflows validate the same pull request commit
+- **THEN** Go application suites run once in CI while ShellCheck, Ruff, Semgrep, and Trivy remain in code-quality
 
 ### Requirement: Restrict Cargo to native PDF builds
 Cargo SHALL NOT build, test, lint, or resolve dependencies for the Go application or extractor. Active Cargo commands in scripts, CI, and Docker builds SHALL be limited to compiling the unmodified crates.io `pdf_oxide` source into the native static library required by the Go cgo binding, using its committed native lockfile.

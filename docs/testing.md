@@ -18,8 +18,8 @@ This map ties production behavior and trust boundaries to the Go tests and GitHu
 
 | Check | Workflow | Evidence |
 | --- | --- | --- |
-| `scripts/check-go.sh` | `ci.yml`, `code-quality.yml` | Module freshness, formatting, vet, and Go tests on Go 1.27.5. |
-| Native cgo tests and static link | `ci.yml`, `code-quality.yml` | Tests use `pdf_oxide_native` with the verified musl archive; a fixture probe runs in Alpine and the ELF checker rejects dynamic dependencies. |
+| `scripts/check-go.sh` | `ci.yml` | Module freshness, formatting, vet, and Go tests on Go 1.27.5. |
+| Native cgo tests and static link | `ci.yml` | Tests use `pdf_oxide_native` with the verified musl archive; a fixture probe runs in Alpine and the ELF checker rejects dynamic dependencies. |
 | Docker and API integration | `ci.yml` | Production API, web, and extractor images build; static binaries, browser tests, provider/Miniflux checks, and TrueNAS temp-storage behavior are checked. |
 | Fuzz smoke | `fuzz-smoke.yml` | Go fuzzing exercises parser, URL, cookie, date, and PDF inputs with bounded runtime and retained failure artifacts. |
 | Shell, Python, Semgrep, and Trivy | `code-quality.yml` | Maintained scripts and `tests/e2e` tooling are linted; Semgrep and filesystem Trivy reports are uploaded. |
