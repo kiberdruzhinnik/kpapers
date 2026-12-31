@@ -144,6 +144,9 @@ fi
 if [[ "$TARGET" == "x86_64-unknown-linux-musl" ]] && command -v musl-gcc >/dev/null 2>&1; then
 	export CC_x86_64_unknown_linux_musl=musl-gcc
 	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+	# Keep the native crate self-contained after removing the Rust app's
+	# repository-wide .cargo/config.toml.
+	export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static"
 fi
 
 CARGO_TARGET_DIR="$WORK_DIR/target" cargo rustc \
