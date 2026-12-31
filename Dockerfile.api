@@ -1,9 +1,16 @@
-FROM rust:1.100.1-alpine3.25 AS native-builder
+ARG PDF_OXIDE_NATIVE_STAGE=source-native
+
+FROM rust:1.100.1-alpine3.25 AS source-native
 WORKDIR /app
 RUN apk add --no-cache bash build-base curl python3 tar \
 	&& rustup target add x86_64-unknown-linux-musl
 COPY scripts/build-pdf-oxide-native.sh scripts/native-pdf-oxide.lock scripts/native-pdf-oxide.Cargo.lock ./scripts/
 RUN PDF_OXIDE_TARGET=x86_64-unknown-linux-musl PDF_OXIDE_OUTPUT_DIR=/native ./scripts/build-pdf-oxide-native.sh
+
+FROM scratch AS prebuilt-native
+COPY .pdf-oxide-native-prebuilt/ /native/
+
+FROM ${PDF_OXIDE_NATIVE_STAGE} AS native-builder
 
 FROM golang:1.27.5-alpine3.25 AS builder
 WORKDIR /app

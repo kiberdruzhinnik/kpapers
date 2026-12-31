@@ -29,7 +29,7 @@ The cgo PDF binding and native `pdf_oxide` engine SHALL use the matching 0.3.82 
 - **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link spike, and extraction compatibility checks are refreshed as one change
 
 ### Requirement: Reuse the verified native PDF library in CI
-GitHub Actions direct builds SHALL cache the complete verified output with a key for the runner OS, native target, compiler toolchain, crate metadata, native Cargo lockfile, and build script. Compatible jobs SHALL share a path and exact key; each distinct target SHALL use a separate key. A hit SHALL pass archive, header, lockfile, metadata, digest, and C-symbol validation, and report reuse. CI SHALL upload the output artifact for downstream jobs on hits and misses.
+GitHub Actions direct builds SHALL cache the complete verified output with a key for the runner OS, native target, compiler toolchain, crate metadata, native Cargo lockfile, and build script. Compatible jobs SHALL share a path and exact key; each distinct target SHALL use a separate key. A hit SHALL pass archive, header, lockfile, metadata, digest, and C-symbol validation, and report reuse. CI SHALL upload the output artifact for downstream jobs on hits and misses. Downstream Go fuzz and browser/RSS integration jobs SHALL download and use that verified artifact instead of rebuilding the native library.
 
 #### Scenario: Rebuild after a native input changes
 - **WHEN** the target, native toolchain, crate metadata, committed native lockfile, or build script changes
@@ -46,6 +46,11 @@ GitHub Actions direct builds SHALL cache the complete verified output with a key
 #### Scenario: Cache every native extractor target
 - **WHEN** the extractor matrix builds Linux, Windows, or macOS native libraries
 - **THEN** each target uses its own compiler-and-target-specific cache, saves a valid output after a miss, and reuses it on a later run
+
+#### Scenario: Use the prebuilt library in downstream CI jobs
+- **WHEN** the Go parser/native PDF fuzz job or browser/RSS integration job needs the Linux static library
+- **THEN** it downloads the artifact produced by the verified native build job and links/builds against that artifact without invoking Cargo again
+- **AND** Docker integration builds select the prebuilt native stage from the downloaded artifact
 
 ### Requirement: Reuse native Docker builder layers
 CI and publish workflows SHALL use identical persistent BuildKit GitHub Actions cache scopes for API and extractor native-builder layers.
