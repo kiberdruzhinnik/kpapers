@@ -156,18 +156,16 @@ jobs:
           name: pdf-oxide-linux-musl
           path: ${{ runner.temp }}/pdf-oxide-native
 
-      - name: Build and verify the cgo spike with the pinned Alpine Go toolchain
+      - name: Build and verify the real extractor's cgo static link
         run: |
           set -euo pipefail
           native_dir="${RUNNER_TEMP}/pdf-oxide-native"
-          binary="${RUNNER_TEMP}/kpapers-pdf-oxide-spike"
+          binary="${RUNNER_TEMP}/kpapers-extract"
           docker run --rm \
             --mount "type=bind,src=${GITHUB_WORKSPACE},dst=/workspace" \
             --mount "type=bind,src=${native_dir},dst=/native,readonly" \
             --mount "type=bind,src=${RUNNER_TEMP},dst=/out" \
             --workdir /workspace \
-            --env PDF_OXIDE_NATIVE_DIR=/native \
-            --env PDF_OXIDE_SPIKE_BINARY=/out/kpapers-pdf-oxide-spike \
             --env PDF_GOLDEN_REPORT_OUTPUT=/out/pdf-golden-report.md \
             --env PDF_GOLDEN_OUTPUT_DIR=/out/pdf-golden-output/extraction \
             golang:1.27.5-alpine3.25 \
@@ -177,17 +175,22 @@ jobs:
               export CGO_LDFLAGS="-Wl,--start-group /native/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" && \
               export CGO_LDFLAGS_ALLOW="-Wl,.*" && \
               go test -tags pdf_oxide_native,netgo,osusergo ./... && \
-              bash /workspace/scripts/build-pdf-oxide-cgo-spike.sh'
+              go build -trimpath -tags pdf_oxide_native,netgo,osusergo \
+                -ldflags="-linkmode external -extldflags=-static" \
+                -o /out/kpapers-extract ./cmd/kpapers-extract && \
+              bash /workspace/scripts/check-static-binary.sh /out/kpapers-extract'
 
           fixture="${GITHUB_WORKSPACE}/tests/fixtures/pdf-hyphen-reconstruction/20250514-khrustalny-drakon.pdf"
-          result="$(docker run --rm \
-            --mount "type=bind,src=${binary},dst=/usr/local/bin/pdf-oxide-spike,readonly" \
+          smoke_dir="${RUNNER_TEMP}/pdf-oxide-cgo-smoke"
+          mkdir -p "$smoke_dir"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          docker run --rm \
+            --mount "type=bind,src=${binary},dst=/usr/local/bin/kpapers-extract,readonly" \
             --mount "type=bind,src=${fixture},dst=/tmp/fixture.pdf,readonly" \
+            --mount "type=bind,src=${smoke_dir},dst=/output" \
             alpine:3.25 \
-            /usr/local/bin/pdf-oxide-spike /tmp/fixture.pdf)"
-          printf '%s\n' "$result"
-          [[ "$result" == *"native_pdf_oxide_version=0.3.82"* ]]
-          [[ "$result" =~ page_count=[1-9][0-9]* ]]
+            /usr/local/bin/kpapers-extract /tmp/fixture.pdf /output/extracted.md
+          test -s "$smoke_dir/extracted.md"
 
       - name: Upload PDF golden comparison and reviewed Go candidates
         if: always()
