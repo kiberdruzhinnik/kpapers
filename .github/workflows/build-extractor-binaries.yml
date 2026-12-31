@@ -128,7 +128,7 @@ jobs:
           export GOOS=windows GOARCH=amd64
           export CC=x86_64-w64-mingw32-gcc
           export CGO_CFLAGS="-I${native_dir}/include"
-          export CGO_LDFLAGS="-Wl,--start-group ${native_dir}/lib/libpdf_oxide.a -Wl,--end-group -static-libgcc -static"
+          export CGO_LDFLAGS="-Wl,--start-group ${native_dir}/lib/libpdf_oxide.a -Wl,--end-group -static-libgcc -static -lsynchronization -lntdll"
           export CGO_LDFLAGS_ALLOW='-Wl,.*'
           "$go_exe" build -trimpath -tags pdf_oxide_native,netgo,osusergo -ldflags='-linkmode external -extldflags "-static -static-libgcc"' -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
           ./scripts/check-static-binary.sh .native-output/${{ matrix.binary }}
