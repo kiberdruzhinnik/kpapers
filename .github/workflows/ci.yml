@@ -303,6 +303,9 @@ jobs:
           ./scripts/check-static-binary.sh ./kpapers-api ./kpapers-extract
           rm -f ./kpapers-api ./kpapers-extract
 
+      - name: Verify API container trusts HTTPS with embedded roots
+        run: docker run --rm --env HEALTHCHECK_URL=https://example.com kpapers-api:e2e --healthcheck
+
       - name: Convert a mounted PDF with the extractor container
         run: |
           set -euo pipefail
@@ -322,6 +325,7 @@ jobs:
         run: E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh
         env:
           CI: "true"
+          E2E_KEEP_IMAGES: "true"
 
       - name: Exercise quickstart with an existing deployment env file
         run: |
