@@ -70,6 +70,15 @@ The primary CI workflow SHALL own Go module, formatting, vet, unit, and native-t
 - **WHEN** both workflows validate the same pull request commit
 - **THEN** Go application suites run once in CI while ShellCheck, Ruff, Semgrep, and Trivy remain in code-quality
 
+### Requirement: Keep SQLite compatibility checks in maintained suites
+SQLite compatibility SHALL be covered by the regular Go package and application integration suites. Once the one-off SQLite behavior spike is recorded, CI SHALL NOT keep a separate Alpine temp-and-lock probe job.
+
+#### Scenario: Validate SQLite behavior in pull-request CI
+- **WHEN** GitHub Actions validates a pull request
+- **THEN** the Go suite checks SQLite DSN pragmas, migrations, and repository behavior
+- **AND** browser/RSS integration checks the configured temp-storage failure case as UID `568:568`
+- **AND** CI has no standalone modernc SQLite Alpine temp-and-lock probe job
+
 ### Requirement: Restrict Cargo to native PDF builds
 Cargo SHALL NOT build, test, lint, or resolve dependencies for the Go application or extractor. Active Cargo commands in scripts, CI, and Docker builds SHALL be limited to compiling the unmodified crates.io `pdf_oxide` source into the native static library required by the Go cgo binding, using its committed native lockfile.
 
