@@ -38,7 +38,7 @@ chmod +x kpapers-extract
 .\kpapers-extract.exe .\downloads\article.pdf .\extracted\article.md
 ```
 
-The Windows binary links the C runtime statically, so it runs without the Microsoft Visual C++ Redistributable. Linux builds link the C library statically as well; the binaries are larger than dynamically linked builds because they include libc and the bundled fallback fonts. macOS builds use the system libraries.
+The Windows binary links its runtime statically and passes the non-system DLL check. Linux builds are fully static glibc binaries and have no dynamic loader or shared-library dependencies. macOS builds use system frameworks.
 
 Vector-graphic regions are rendered in-process by the bundled `pdf_oxide` renderer, so no external PDF renderer (`poppler`/`pdftoppm`) is required.
 
@@ -50,15 +50,24 @@ Use Go 1.27.5. The ordinary package build is:
 go build -o kpapers-extract ./cmd/kpapers-extract
 ```
 
-PDF extraction uses the native `pdf_oxide` bridge. For a working local binary, first build or download the verified Linux native library from the `pdf_oxide musl static library` GitHub Actions artifact, then set the bridge include and link flags:
+PDF extraction uses the native `pdf_oxide` bridge. On a glibc Linux host with Go 1.27.5, fetch the upstream 0.3.82 static archive; the script checks its committed SHA-256 pin before it is used:
 
 ```sh
+PDF_OXIDE_PLATFORM=linux-amd64 \
+PDF_OXIDE_OUTPUT_DIR=.tmp/pdf-oxide-native \
+./scripts/fetch-pdf-oxide-native.sh
 PDF_OXIDE_NATIVE_DIR="$PWD/.tmp/pdf-oxide-native"
 CGO_ENABLED=1 \
 CGO_CFLAGS="-I$PDF_OXIDE_NATIVE_DIR/include" \
 CGO_LDFLAGS="-Wl,--start-group $PDF_OXIDE_NATIVE_DIR/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group" \
 CGO_LDFLAGS_ALLOW='-Wl,.*' \
-go build -tags pdf_oxide_native,netgo,osusergo -o kpapers-extract ./cmd/kpapers-extract
+go build -trimpath -tags pdf_oxide_native,netgo,osusergo \
+  -ldflags='-linkmode external -extldflags "-static -lstdc++"' \
+  -o kpapers-extract ./cmd/kpapers-extract
+./scripts/check-static-binary.sh ./kpapers-extract
+./kpapers-extract \
+  tests/fixtures/pdf-stroke-bold-join/20250518-labor-epoch-comparison.pdf \
+  .tmp/labor-epoch-comparison.md
 ```
 
 Then pass a source followed by the output path:

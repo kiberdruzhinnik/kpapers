@@ -40,6 +40,6 @@ if ! cmp -s go.mod "$freshness_mod" || ! cmp -s go.sum "${freshness_mod%.mod}.su
 	printf 'Compatible Go module updates are available; review the package-aware update diff:\n' >&2
 	diff -u go.mod "$freshness_mod" >&2 || true
 	diff -u go.sum "${freshness_mod%.mod}.sum" >&2 || true
-	printf 'Update compatible modules with go get -u -t ./... and review go.mod/go.sum. Keep pdf_oxide paired with its native crate release.\n' >&2
+	printf 'Update compatible modules with go get -u -t ./... and review go.mod/go.sum. Keep pdf_oxide paired with the matching prebuilt GitHub Release archive pin and SHA-256 values in scripts/native-pdf-oxide.lock.\n' >&2
 	exit 1
 fi

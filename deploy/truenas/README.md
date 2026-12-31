@@ -1,6 +1,6 @@
 # TrueNAS SCALE deployment
 
-This stack pulls the API and web images from GitHub Container Registry. Keep `compose.yaml` and `.env` together in the TrueNAS app directory. The API database is stored in `./kpapers_data`. The API image runs as UID:GID `568:568` (`app`).
+This stack pulls the API and web images from GitHub Container Registry. Keep `compose.yaml` and `.env` together in the TrueNAS app directory. The API database is stored in `./kpapers_data`. The API image runs as UID:GID `568:568` (`app`). The API uses a `scratch` runtime image containing a glibc-statically linked binary, embedded TLS roots, and no shell, package manager, shared libraries, or CA package. Keep `/data` writable by UID:GID `568:568`; SQLite files and temporary spill storage use this mount.
 
 ## Prepare the deployment
 
@@ -35,7 +35,7 @@ This stack pulls the API and web images from GitHub Container Registry. Keep `co
 
 ## PDF text extraction
 
-The API extracts each PDF page through the Go `pdfoxide` bindings backed by unmodified `pdf_oxide` 0.3.82 from crates.io. The engine is linked as a static library inside the API binary, so extraction runs in the API container without a separate worker or runtime PDF package. OCR is disabled; scanned-only PDFs without a text layer are reported as extraction failures, and the last successful cached content remains available.
+The API extracts each PDF page through the Go `pdfoxide` bindings backed by upstream's prebuilt `pdf_oxide` 0.3.82 static release archive. The engine is linked into the API binary, so extraction runs in the API container without a separate worker or runtime PDF package. OCR is disabled; scanned-only PDFs without a text layer are reported as extraction failures, and the last successful cached content remains available.
 
 ## Start and update
 

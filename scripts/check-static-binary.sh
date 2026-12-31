@@ -125,9 +125,7 @@ check_binary() {
 check_source_guard
 
 if [[ "$#" -eq 0 ]]; then
-    set -- \
-        target/x86_64-unknown-linux-musl/release/kpapers-api \
-        target/x86_64-unknown-linux-musl/release/kpapers-extract
+    fail "provide one or more binary paths to inspect"
 fi
 
 for binary in "$@"; do
