@@ -303,6 +303,21 @@ jobs:
           ./scripts/check-static-binary.sh ./kpapers-api ./kpapers-extract
           rm -f ./kpapers-api ./kpapers-extract
 
+      - name: Convert a mounted PDF with the extractor container
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Config.User}}' kpapers-extractor:e2e)" = "568:568"
+          output_dir="$(mktemp -d)"
+          trap 'rm -rf "$output_dir"' EXIT
+          chmod 0777 "$output_dir"
+          docker run --rm \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/tests/fixtures/pdf-image-extraction,dst=/input,readonly" \
+            --mount "type=bind,src=${output_dir},dst=/output" \
+            kpapers-extractor:e2e \
+            /input/2026-11-05-russian-list.pdf /output/article.md
+          test -s "$output_dir/article.md"
+          test "$(stat -c '%u:%g' "$output_dir/article.md")" = "568:568"
+
       - name: Run browser and RSS integration checks
         run: E2E_SKIP_APP_BUILD=true ./scripts/integration-e2e.sh
         env:
@@ -315,7 +330,19 @@ jobs:
           cp .env "$RUNNER_TEMP/kpapers-production-env-sentinel"
           ./scripts/quickstart.sh
           test -s .env.quickstart
-          curl --fail --retry 20 --retry-delay 2 --retry-connrefused http://127.0.0.1:18081/manage/ >/dev/null
+          ready=false
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 5 http://127.0.0.1:18081/manage/ >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != true ]]; then
+            docker compose -f compose.yaml --env-file .env.quickstart -p kpapers-quickstart logs web >&2
+            echo "Quickstart web endpoint did not become ready" >&2
+            exit 1
+          fi
           test "$(docker compose -f compose.yaml --env-file .env.quickstart -p kpapers-quickstart ps --quiet | wc -l)" -gt 0
 
       - name: Remove only quickstart resources
