@@ -8,11 +8,6 @@ TARGET="${PDF_OXIDE_TARGET:-x86_64-unknown-linux-musl}"
 FEATURES="$(awk -F= '$1 == "features" { print $2; exit }' "$METADATA")"
 VERSION="$(awk -F= '$1 == "version" { print $2; exit }' "$METADATA")"
 EXPECTED_SHA256="$(awk -F= '$1 == "tarball_sha256" { print $2; exit }' "$METADATA")"
-if [[ "${PDF_OXIDE_BUILD_BASELINE:-false}" == "true" ]]; then
-	VERSION="$(awk -F= '$1 == "baseline_cargo_lock_version" { print $2; exit }' "$METADATA")"
-	EXPECTED_SHA256="$(awk -F= '$1 == "baseline_cargo_lock_checksum" { print $2; exit }' "$METADATA")"
-	NATIVE_LOCK="$ROOT/scripts/native-pdf-oxide-$VERSION.Cargo.lock"
-fi
 OUTPUT_DIR="${PDF_OXIDE_OUTPUT_DIR:-$ROOT/.tmp/pdf-oxide-native}"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT

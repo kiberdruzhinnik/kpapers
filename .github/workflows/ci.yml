@@ -117,8 +117,8 @@ jobs:
           path: ${{ runner.temp }}/pdf-oxide-native
           if-no-files-found: error
 
-  pdf-oxide-baseline-diagnostic:
-    name: Compare pdf_oxide 0.3.81 and 0.3.82 extraction
+  pdf-oxide-markdown-diagnostic:
+    name: Probe pdf_oxide Markdown link extraction
     runs-on: ubuntu-latest
     needs: native-pdf-oxide
     timeout-minutes: 120
@@ -132,24 +132,7 @@ jobs:
           name: pdf-oxide-linux-musl
           path: ${{ runner.temp }}/pdf-oxide-native-0.3.82
 
-      - name: Set up Rust for the 0.3.81 comparison build
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install musl linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y musl-tools
-
-      - name: Build the checksum-verified 0.3.81 baseline static library
-        run: ./scripts/build-pdf-oxide-native.sh
-        env:
-          PDF_OXIDE_BUILD_BASELINE: "true"
-          PDF_OXIDE_TARGET: x86_64-unknown-linux-musl
-          PDF_OXIDE_OUTPUT_DIR: ${{ runner.temp }}/pdf-oxide-native-0.3.81
-
-      - name: Compare raw Go binding extraction on the Russian-list fixture
+      - name: Probe text and Markdown extraction on the Russian-list fixture
         run: |
           set -euo pipefail
           cat > "${RUNNER_TEMP}/pdf-oxide-version-probe.go" <<'GO'
@@ -195,12 +178,17 @@ jobs:
             if err != nil {
               panic(err)
             }
+            markdown, err := document.ToMarkdown(4)
+            if err != nil {
+              panic(err)
+            }
             structured, err := document.ExtractStructured(4)
             if err != nil {
               panic(err)
             }
             const expected = "finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
             fmt.Printf("expected_url_present=%t\n", strings.Contains(pageText, expected))
+            fmt.Printf("markdown_expected_url_present=%t\n", strings.Contains(markdown, expected))
             for _, line := range lines {
               lower := strings.ToLower(line.Text)
               if strings.Contains(lower, "yahoo") || strings.Contains(lower, "proposal-0055") {
@@ -208,6 +196,7 @@ jobs:
               }
             }
             fmt.Printf("plain_text_context=%s\n", excerpt(pageText))
+            fmt.Printf("markdown_context=%s\n", excerpt(markdown))
             fmt.Printf("structured_context=%s\n", excerpt(structured))
           }
           GO
@@ -216,7 +205,6 @@ jobs:
             --mount "type=bind,src=${GITHUB_WORKSPACE},dst=/workspace" \
             --mount "type=bind,src=${RUNNER_TEMP}/pdf-oxide-version-probe.go,dst=/tmp/pdf-oxide-version-probe.go,readonly" \
             --mount "type=bind,src=${RUNNER_TEMP}/pdf-oxide-native-0.3.82,dst=/native-0.3.82,readonly" \
-            --mount "type=bind,src=${RUNNER_TEMP}/pdf-oxide-native-0.3.81,dst=/native-0.3.81,readonly" \
             --workdir /workspace \
             golang:1.27.5-alpine3.25 \
             sh -ceu '
@@ -228,15 +216,6 @@ jobs:
               export CGO_LDFLAGS="-Wl,--start-group /native-0.3.82/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group"
               echo "pdf_oxide Go binding v0.3.82, native v0.3.82"
               go run -tags netgo,osusergo /tmp/pdf-oxide-version-probe.go "$fixture"
-              cp go.mod .pdf-oxide-v0.3.81.mod
-              cp go.sum .pdf-oxide-v0.3.81.sum
-              trap "rm -f .pdf-oxide-v0.3.81.mod .pdf-oxide-v0.3.81.sum" EXIT
-              go mod edit -modfile=.pdf-oxide-v0.3.81.mod -require=github.com/yfedoseev/pdf_oxide/go@v0.3.81
-              go mod tidy -modfile=.pdf-oxide-v0.3.81.mod
-              export CGO_CFLAGS="-I/native-0.3.81/include"
-              export CGO_LDFLAGS="-Wl,--start-group /native-0.3.81/lib/libpdf_oxide.a -lm -lpthread -ldl -lrt -lutil -Wl,--end-group"
-              echo "pdf_oxide Go binding v0.3.81, native v0.3.81"
-              go run -modfile=.pdf-oxide-v0.3.81.mod -tags netgo,osusergo /tmp/pdf-oxide-version-probe.go "$fixture"
             '
 
   pdf-oxide-cgo-static:
