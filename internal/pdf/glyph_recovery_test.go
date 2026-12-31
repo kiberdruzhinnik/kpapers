@@ -2,7 +2,11 @@
 
 package pdf
 
-import "testing"
+import (
+	"testing"
+
+	sourcepdf "github.com/giraffesyo/pdf"
+)
 
 func TestNeedsSourceSpacingRecoveryDetectsLongPunctuationWords(t *testing.T) {
 	for _, test := range []struct {
@@ -89,5 +93,15 @@ func TestCompatibleRecoveredWordKeepsNativeMappedCharacters(t *testing.T) {
 				t.Fatalf("compatibleRecoveredWord(%q, %q, %t) = %t, want %t", test.original, test.recovered, test.replacement, got, test.want)
 			}
 		})
+	}
+}
+
+func TestSourcePageContainsWordUsesPositionedGlyphEvidence(t *testing.T) {
+	glyphs := []sourcepdf.Glyph{{Text: "finance.yahoo.com/news/"}, {Text: "france-approves-proposal.html"}}
+	if !sourcePageContainsWord("nance.yahoo.com/news/france-approves-proposal.html", glyphs, "finance.yahoo.com/news/france-approves-proposal.html") {
+		t.Fatal("positioned source glyph sequence was not accepted when assembled page text omitted a character")
+	}
+	if sourcePageContainsWord("unrelated text", glyphs, "finance.yahoo.com/missing") {
+		t.Fatal("unrelated source glyph sequence was accepted")
 	}
 }

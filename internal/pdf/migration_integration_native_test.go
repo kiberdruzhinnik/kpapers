@@ -240,8 +240,23 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 					sourceWord = sourceWordSlice(sourceRunes, positions, start, start+len(wordCompact))
 				}
 				candidate, candidateOK := recoveredWordFromSourceGlyphs(sourcePage, line, word)
+				var nearbyGlyphs []string
+				for _, flipY := range []bool{false, true} {
+					for _, glyph := range sourcePage.Glyphs {
+						box := sourceGlyphBox(glyph, sourcePage.MediaBox, flipY)
+						centerX := float64(box.X + box.Width/2)
+						centerY := float64(box.Y + box.Height/2)
+						if centerX < float64(word.BBox.X)-8 || centerX > float64(word.BBox.Right())+8 ||
+							centerY < float64(line.BBox.Y)-8 || centerY > float64(line.BBox.Bottom())+8 {
+							continue
+						}
+						nearbyGlyphs = append(nearbyGlyphs, fmt.Sprintf("flip=%t %q@(%0.2f,%0.2f w=%0.2f advance=%0.2f)",
+							flipY, glyph.Text, centerX, centerY, float64(box.Width), glyph.Advance))
+					}
+				}
 				snapshots = append(snapshots, fmt.Sprintf("page %d source text near word=%q source word=%q glyph candidate=%q/%t",
-					pageIndex+1, recoveryTestExcerpt(sourcePage.Text(), needle), sourceWord, candidate, candidateOK))
+					pageIndex+1, recoveryTestExcerpt(sourcePage.Text(), needle), sourceWord, candidate, candidateOK)+
+					fmt.Sprintf(" nearby source glyphs=%q", nearbyGlyphs))
 			}
 		}
 	}

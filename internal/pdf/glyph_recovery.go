@@ -61,7 +61,7 @@ func (recovery *nativeTextRecovery) repairPage(lines []TextLine, content []byte,
 		for wordIndex := 0; wordIndex < len(lines[lineIndex].Words); wordIndex++ {
 			word := lines[lineIndex].Words[wordIndex]
 			candidate, ok := recoveredWordFromSourceGlyphs(page, lines[lineIndex], word)
-			if !ok || candidate == word.Text || !strings.Contains(pageText, candidate) {
+			if !ok || candidate == word.Text || !sourcePageContainsWord(pageText, page.Glyphs, candidate) {
 				continue
 			}
 			replaceWords(&lines[lineIndex], wordRange{start: wordIndex, end: wordIndex + 1}, candidate)
@@ -72,6 +72,22 @@ func (recovery *nativeTextRecovery) repairPage(lines []TextLine, content []byte,
 	repaired += repairSourceWordSpacing(lines, sourceText)
 	recovery.recovered.Add(int64(repaired))
 	return repaired
+}
+
+// sourcePageContainsWord accepts either the decoder's assembled page text or
+// its positioned glyph stream as source evidence. Some PDFs have broken font
+// mappings that make Page.Text omit characters even though the same decoder
+// exposes their glyph text and geometry; requiring Page.Text alone would
+// prevent recovery of those characters.
+func sourcePageContainsWord(pageText string, glyphs []sourcepdf.Glyph, candidate string) bool {
+	if strings.Contains(normalizeRecoveryWhitespace(pageText), candidate) {
+		return true
+	}
+	var glyphText strings.Builder
+	for _, glyph := range glyphs {
+		glyphText.WriteString(glyph.Text)
+	}
+	return strings.Contains(string(compactRunes([]rune(glyphText.String()))), string(compactRunes([]rune(candidate))))
 }
 
 // repairSourceWordSpacing uses a unique compact-word match to restore spaces that

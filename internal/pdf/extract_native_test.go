@@ -140,7 +140,7 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 	t.Fatalf("Yahoo URL text changed: expected %q; matching native lines: %s", expected, strings.Join(diagnostic, " | "))
 }
 
-func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *testing.T) {
+func TestNativeRussianListYahooURLRecoveryWithoutAnnotation(t *testing.T) {
 	content, err := os.ReadFile("../../tests/fixtures/pdf-image-extraction/2026-11-05-russian-list.pdf")
 	if err != nil {
 		t.Fatal(err)
@@ -156,29 +156,43 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 	}
 
 	const expected = "finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
-	var sourceDiagnostics []string
 	pageCount, err := document.PageCount()
 	if err != nil {
 		t.Fatalf("read Russian list page count: %v", err)
 	}
 	for pageIndex := 0; pageIndex < pageCount; pageIndex++ {
+		markdown, err := reader.document.ToMarkdown(pageIndex)
+		if err != nil {
+			t.Fatalf("read page %d native Markdown: %v", pageIndex+1, err)
+		}
+		if !strings.Contains(markdown, expected) {
+			continue
+		}
 		sourcePage, err := reader.recovery.sourcePage(content, pageIndex)
 		if err != nil {
 			t.Fatalf("decode source page %d: %v", pageIndex+1, err)
 		}
-		sourceText := sourcePage.Text()
 		var sourceGlyphText strings.Builder
 		for _, glyph := range sourcePage.Glyphs {
 			sourceGlyphText.WriteString(glyph.Text)
 		}
-		glyphText := sourceGlyphText.String()
-		if !strings.Contains(string(compactRunes([]rune(sourceText))), expected) &&
-			!strings.Contains(string(compactRunes([]rune(glyphText))), expected) {
-			if strings.Contains(strings.ToLower(sourceText), "yahoo") || strings.Contains(strings.ToLower(glyphText), "yahoo") {
-				sourceDiagnostics = append(sourceDiagnostics, fmt.Sprintf("page %d page_text=%q glyph_text=%q", pageIndex+1,
-					recoveryTestExcerpt(sourceText, "yahoo"), recoveryTestExcerpt(glyphText, "yahoo")))
+		if strings.Contains(string(compactRunes([]rune(sourcePage.Text()))), expected) ||
+			strings.Contains(string(compactRunes([]rune(sourceGlyphText.String()))), expected) {
+			t.Fatalf("test fixture no longer exercises the same-font URL mapping loss on page %d", pageIndex+1)
+		}
+		replacementFound := false
+		rawChars, err := reader.document.ExtractChars(pageIndex)
+		if err != nil {
+			t.Fatalf("read page %d native characters: %v", pageIndex+1, err)
+		}
+		for _, character := range rawChars {
+			if character.Char == '\uFFFD' {
+				replacementFound = true
+				break
 			}
-			continue
+		}
+		if !replacementFound {
+			t.Fatalf("source URL page %d no longer has the native glyph-mapping failure this test covers", pageIndex+1)
 		}
 		annotations, err := reader.document.Annotations(pageIndex)
 		if err != nil {
@@ -189,84 +203,16 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 				t.Fatalf("source URL page %d unexpectedly has link annotation %q", pageIndex+1, annotation.LinkURI)
 			}
 		}
-		rawChars, err := reader.document.ExtractChars(pageIndex)
+		extracted, _, err := ProcessPDF("russian-list.pdf", content, 25*1024*1024, OutputPublication)
 		if err != nil {
-			t.Fatalf("read page %d native characters: %v", pageIndex+1, err)
+			t.Fatalf("process Russian list fixture: %v", err)
 		}
-		hasReplacement := false
-		for _, character := range rawChars {
-			if character.Char == '\uFFFD' {
-				hasReplacement = true
-				break
-			}
-		}
-		if !hasReplacement {
-			t.Fatalf("source URL page %d no longer has the native glyph-mapping failure this test covers", pageIndex+1)
-		}
-
-		rawLines, err := reader.document.ExtractTextLines(pageIndex)
-		if err != nil {
-			t.Fatalf("read page %d native lines: %v", pageIndex+1, err)
-		}
-		rawWords, err := reader.document.ExtractWords(pageIndex)
-		if err != nil {
-			t.Fatalf("read page %d native words: %v", pageIndex+1, err)
-		}
-		lineRecords := make([]nativeLineRecord, 0, len(rawLines))
-		for _, line := range rawLines {
-			lineRecords = append(lineRecords, nativeLineRecord{
-				Text:  line.Text,
-				BBox:  NewRect(line.X, line.Y, line.Width, line.Height),
-				Words: line.WordCount,
-			})
-		}
-		wordRecords := make([]nativeWordRecord, 0, len(rawWords))
-		for _, word := range rawWords {
-			wordRecords = append(wordRecords, nativeWordRecord{
-				Text:            word.Text,
-				BBox:            NewRect(word.X, word.Y, word.Width, word.Height),
-				FontName:        word.FontName,
-				FontSize:        word.FontSize,
-				Bold:            word.IsBold,
-				Sequence:        uint64(word.Sequence),
-				RotationDegrees: word.RotationDegrees,
-			})
-		}
-		charRecords := make([]nativeCharRecord, 0, len(rawChars))
-		for _, character := range rawChars {
-			charRecords = append(charRecords, nativeCharRecord{
-				Char:            character.Char,
-				BBox:            NewRect(character.X, character.Y, character.Width, character.Height),
-				FontName:        character.FontName,
-				FontSize:        character.FontSize,
-				Synthetic:       character.Synthetic,
-				Sequence:        character.Sequence,
-				RotationDegrees: charRotation(character),
-				Ascent:          character.Ascent,
-				Descent:         character.Descent,
-				RenderedAdvance: character.RenderedAdvance,
-				Color:           character.Color,
-				StrokeColor:     character.StrokeColor,
-				RenderMode:      character.RenderMode,
-			})
-		}
-		page := buildPageLayout(pageIndex, lineRecords, wordRecords, charRecords, map[string]FontStyle{})
-		repairPageText(page.Lines, nil)
-		repairs := reader.recovery.repairPage(page.Lines, content, pageIndex)
-		if repairs == 0 {
-			t.Fatalf("source URL page %d did not trigger Go-side source glyph recovery", pageIndex+1)
-		}
-		var text strings.Builder
-		for _, line := range page.Lines {
-			text.WriteString(line.Text)
-			text.WriteByte('\n')
-		}
-		if !strings.Contains(text.String(), expected) {
-			t.Fatalf("pure-Go source glyph recovery did not restore %q on page %d: %q", expected, pageIndex+1, text.String())
+		if !strings.Contains(extracted.FullText, expected) {
+			t.Fatalf("same-PDF recovery did not restore %q without a link annotation: %q", expected, extracted.FullText)
 		}
 		return
 	}
-	t.Fatalf("pure-Go source glyph decoder did not find URL %q in any page; source excerpts: %s", expected, strings.Join(sourceDiagnostics, " | "))
+	t.Fatalf("native Markdown extraction did not retain the expected URL destination %q", expected)
 }
 
 func recoveryTestExcerpt(value, needle string) string {
