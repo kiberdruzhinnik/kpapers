@@ -246,6 +246,7 @@ jobs:
             --env PDF_OXIDE_NATIVE_DIR=/native \
             --env PDF_OXIDE_SPIKE_BINARY=/out/kpapers-pdf-oxide-spike \
             --env PDF_GOLDEN_REPORT_OUTPUT=/out/pdf-golden-report.md \
+            --env PDF_GOLDEN_OUTPUT_DIR=/out/pdf-golden-output/extraction \
             golang:1.27.5-alpine3.25 \
             sh -ceu 'apk add --no-cache bash build-base binutils && \
               export CGO_ENABLED=1 && \
@@ -265,7 +266,7 @@ jobs:
           [[ "$result" == *"native_pdf_oxide_version=0.3.82"* ]]
           [[ "$result" =~ page_count=[1-9][0-9]* ]]
 
-      - name: Upload categorized PDF golden comparison
+      - name: Upload PDF golden comparison and reviewed Go candidates
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -274,6 +275,7 @@ jobs:
             ${{ runner.temp }}/pdf-golden-report.md
             ${{ runner.temp }}/pdf-golden-report.json
             ${{ runner.temp }}/pdf-golden-report-diff-details.md
+            ${{ runner.temp }}/pdf-golden-output/
           if-no-files-found: ignore
           retention-days: 14
 

@@ -74,6 +74,9 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fixture %s failed with an unexpected engine error: %v", fixture.Path, err)
 		}
+		if outputDir := os.Getenv("PDF_GOLDEN_OUTPUT_DIR"); outputDir != "" {
+			writeGoGoldenCandidates(t, outputDir, fixture.Path, extracted, classification)
+		}
 
 		goldenDir := filepath.Join(baselineRoot, filepath.FromSlash(strings.TrimSuffix(fixture.Path, ".pdf")))
 		baselineText := readGoldenReportFile(t, goldenDir, "extracted.txt")
@@ -143,6 +146,27 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 		detailsPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + "-diff-details.md"
 		if err := os.WriteFile(detailsPath, []byte(details.String()), 0o644); err != nil {
 			t.Fatalf("write PDF golden diff details: %v", err)
+		}
+	}
+}
+
+func writeGoGoldenCandidates(t *testing.T, outputDir, fixturePath string, extracted ExtractedText, classification string) {
+	t.Helper()
+	directory := filepath.Join(outputDir, filepath.FromSlash(strings.TrimSuffix(fixturePath, ".pdf")))
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatalf("create Go golden candidate directory for %s: %v", fixturePath, err)
+	}
+	outputs := map[string]string{
+		"extracted.txt":      extracted.FullText,
+		"first-page.txt":     extracted.FirstPage,
+		"sanitized.html":     extracted.HTML,
+		"markdown.md":        extracted.Markdown,
+		"classification.txt": classification,
+		"metadata.txt":       fmt.Sprintf("page_count=%d\n", extracted.PageCount),
+	}
+	for name, contents := range outputs {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(contents), 0o644); err != nil {
+			t.Fatalf("write Go golden candidate %s/%s: %v", fixturePath, name, err)
 		}
 	}
 }
