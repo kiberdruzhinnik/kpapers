@@ -30,7 +30,7 @@ The cgo PDF binding and native `pdf_oxide` engine SHALL use the matching 0.3.82 
 
 #### Scenario: Upgrade the PDF engine and binding together
 - **WHEN** a later `pdf_oxide` release is selected for the application
-- **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link spike, and extraction compatibility checks are refreshed as one change
+- **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link check, and extraction compatibility checks are refreshed as one change
 
 ### Requirement: Reuse the verified native PDF library in CI
 CI SHALL cache the complete verified native output using keys for runner OS, target, toolchain, crate metadata, lockfile, and build script. Compatible jobs SHALL share keys and paths, while distinct targets SHALL use separate keys. Cache hits SHALL validate metadata, archive, header, digest, lockfile, and C symbol and report reuse. Native build jobs SHALL upload the output on hits and misses. Go fuzz and browser/RSS jobs SHALL download and use it without rebuilding.
@@ -75,7 +75,7 @@ The primary CI workflow SHALL own Go module, formatting, vet, unit, and native-t
 - **THEN** Go application suites run once in CI while ShellCheck, Ruff, Semgrep, and Trivy remain in code-quality
 
 ### Requirement: Keep SQLite compatibility checks in maintained suites
-SQLite compatibility SHALL be covered by the regular Go package and application integration suites. Once the one-off SQLite behavior spike is recorded, CI SHALL NOT keep a separate Alpine temp-and-lock probe job.
+SQLite compatibility SHALL be covered by the regular Go package and application integration suites. With the one-off SQLite behavior probe recorded, CI SHALL NOT keep a separate Alpine temp-and-lock probe job.
 
 #### Scenario: Validate SQLite behavior in pull-request CI
 - **WHEN** GitHub Actions validates a pull request
