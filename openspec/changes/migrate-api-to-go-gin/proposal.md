@@ -20,6 +20,7 @@ We want to move the kpapers backend from Rust (axum, tokio, sqlx) to Go (Gin and
 - Replace application Cargo CI scripts/workflows (`scripts/check-rust.sh`, `scripts/check-static-binary.sh` Rust source guard, `fuzz/` Cargo targets) with Go equivalents (`go build`/`go test`, `go vet`, `gofmt`, static-binary ELF check, `go test -fuzz`), while retaining Cargo only to build the unmodified, checksum-verified crates.io `pdf_oxide` native static library for cgo. Rewrite the `dependency-management` spec from application Cargo lockfile freshness to Go module (`go.mod`/`go.sum`) freshness and pinned Go toolchain rules, preserving the dedicated native Cargo lockfile. Update TrueNAS temp-storage negative test and migration tests for Alpine and the new migrator; keep Python/Playwright black-box e2e suites as acceptance gates. **BREAKING (development workflow):** local API development uses Go (`go build`/`go test`), not Cargo.
 - Build the Linux `pdf_oxide` native static library as a verified GitHub Actions artifact and have browser/RSS integration and Go parser/native PDF fuzz jobs download and use it; Docker integration builds select the prebuilt library stage.
 - Remove the one-off modernc SQLite Alpine temp-and-lock CI job and its dedicated probe program after recording its results; retain SQLite package coverage and the TrueNAS temp-storage integration check.
+- Keep standalone provider downloads functional across CDN redirects by returning each redirect to the per-hop HTTPS/public-address validation loop before following it.
 - Keep `kpapers-api` and `kpapers-web` GHCR publishing automatic on pushes to `main` and version tags, while making `kpapers-extractor` image publishing manual through `workflow_dispatch`; a manual run builds, scans, and publishes only the extractor image for `linux/amd64`.
 
 ## Capabilities
@@ -33,6 +34,7 @@ None.
 - `dependency-management`: Replace application Cargo lockfile freshness with Go module (`go.mod`/`go.sum`) freshness and pinned Go toolchain requirements, while pinning the native `pdf_oxide` 0.3.82 crates.io archive checksum and its Cargo transitive lockfile for the cgo build.
 - `pdf-ingestion`: Update the engine extraction requirement that names Rust `pdf_oxide` and `PdfDocument::extract_text_lines` so it describes `pdfoxide` binding text-line/layout extraction and the `pdfoxide` page order without changing the pdf_oxide engine identity.
 - `container-deployment`: Allow an Alpine base runtime image without `apk` package installations and without OS `ca-certificates`/`poppler-utils` packages (keeping embedded TLS roots), and make the extractor image a manual-only publish while API/web remain automatic. Existing static-binary and writable-SQLite-temp requirements stay unchanged.
+- `cloud-drive-pdf-export`: Ensure provider CDN redirects are validated and followed by the standalone extractor.
 
 ## Impact
 

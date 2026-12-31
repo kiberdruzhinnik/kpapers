@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +170,48 @@ func TestDirectDownloadClientPinsSuppliedResolution(t *testing.T) {
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok || transport.DialContext == nil {
 		t.Fatal("direct download transport has no pinned DialContext")
+	}
+}
+
+func TestDownloadClientReturnsRedirectBeforeFollowingNewTarget(t *testing.T) {
+	targetRequests := make(chan struct{}, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		targetRequests <- struct{}{}
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Location", target.URL)
+		writer.WriteHeader(http.StatusFound)
+	}))
+	defer origin.Close()
+
+	parsed, err := url.Parse(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.ParseUint(parsed.Port(), 10, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := netip.MustParseAddr(parsed.Hostname())
+	client, err := downloadClient(parsed.Hostname(), uint16(port), []netip.Addr{address}, time.Second, proxy.Direct())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := client.Get(origin.URL)
+	if err != nil {
+		t.Fatalf("download client followed the redirect before validation: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusFound || response.Header.Get("Location") != target.URL {
+		t.Fatalf("response = %d Location %q, want redirect to %q", response.StatusCode, response.Header.Get("Location"), target.URL)
+	}
+	select {
+	case <-targetRequests:
+		t.Fatal("redirect destination was contacted before the caller validated it")
+	default:
 	}
 }

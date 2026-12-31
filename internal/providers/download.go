@@ -231,6 +231,12 @@ func downloadClient(host string, port uint16, addresses []netip.Addr, timeout ti
 	if err != nil {
 		return nil, err
 	}
+	// This function's caller validates redirects hop by hop. Without this,
+	// net/http follows a CDN redirect using this hop's pinned dialer, which
+	// rejects the new host or port before the caller can validate it.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	if effective.IsDirect() {
 		transport := client.Transport.(*http.Transport)
 		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
