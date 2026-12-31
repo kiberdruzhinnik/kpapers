@@ -104,13 +104,15 @@ Then port unchanged pure logic from `src/pdf/` to Go:
 - `site/*.rs` (~671 prod lines): Skladchik ad pages and trailing nav/preamble, Sponsr branding/preamble/title repair, SNMI timestamp, Newsdesk trailing nav, CrimsonAnalytics preamble, promotion classifier — port line for line with all their existing unit tests translated to Go table tests.
 - Russian de-hyphenation (`lexical_line_hyphen`, `discretionary_line_hyphen`): use `//go:embed`ed `ru_RU.aff`/`ru_RU.dic` loaded once via `sync.OnceValues` (or `OnceValue` struct with `err` field); initialize at startup and fail startup cleanly with JSON init error if `OpenBytes` errors (avoids Rust's silent `.ok()` fallback while only affecting corrupted binary assets). Inputs lowercased Cyrillic, same `preserve_russian_hyphen` boolean formula (`!joined_is_word || hyphenated_is_word`).
 
+For malformed hyperlink text, keep the same native engine and layout source: only when `ExtractChars` contains U+FFFD, read HTTP(S) destinations from that page's `ToMarkdown` output and compare them against adjacent positioned-line URL fragments with the existing `correctedURL` validation. Use a matching destination only to repair the text in `ExtractTextLines`-derived words. Do not use `ToMarkdown` to produce published text, layout, styling, or page order. This covers PDFs where `Annotations` omits an inline link dictionary but native Markdown still retains its destination.
+
 Image optimization in pure Go (replaces `optimize_decoded_image`):
 1. Convert decoded image to RGBA and alpha-blend over white using the exact integer formula in Rust (`(c*a + 255*(255-a) + 127)/255`).
 2. Compute target width `min(width, 1200)` and height with the exact integer formula `((height*1200 + width/2) / width)` when `width > 1200` (else original `width, height`); resize to exact `(outW, outH)` using `golang.org/x/image/draw` `CatmullRom.Scale` (no-op copy if width <= 1200).
 3. Encode via `jpeg.Encode` with `&jpeg.Options{Quality: 80}` (baseline JPEG; no EXIF/ICC metadata emitted by Go encoder -> metadata removal satisfied). Encode `data:image/jpeg;base64,` + `base64.StdEncoding`.
 4. Keep `is_skladchik_banner` and all budget checks operating on pre-resize decoded dimensions just as in Rust.
 
-Rationale / alternatives: Extracting words from `ExtractWords` alone (without `ExtractTextLines`) would lose pdf_oxide line clustering; `ToHtml`/`ToMarkdown` from `pdfoxide` bypasses all site cleanup and was rejected. Pure-Go images intentionally trade progressive/mozjpeg compression for zero C dependencies outside pdf_oxide — the accepted cost is larger baseline JPEGs and reviewed updates to the 10 image-bearing golden Markdown/HTML files.
+Rationale / alternatives: Extracting words from `ExtractWords` alone (without `ExtractTextLines`) would lose pdf_oxide line clustering; using `ToHtml`/`ToMarkdown` as published extraction output would bypass site cleanup and was rejected. The guarded link-destination-only repair above does not replace the positioned extraction pipeline. Pure-Go images intentionally trade progressive/mozjpeg compression for zero C dependencies outside pdf_oxide — the accepted cost is larger baseline JPEGs and reviewed updates to the 10 image-bearing golden Markdown/HTML files.
 
 ### D5. Pure-Go SQLite and sqlx-compatible migrations
 

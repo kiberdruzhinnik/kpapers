@@ -157,6 +157,50 @@ func TestRepairPageTextRestoresCorruptedAnnotatedURLAcrossLines(t *testing.T) {
 	}
 }
 
+func TestRepairWrappedURLFromMarkdownTarget(t *testing.T) {
+	uri := "https://finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
+	lines := []TextLine{
+		TextLineFromWords([]Word{
+			linkTestWord("before", 0, 10),
+			linkTestWord("nance.yahoo.com/news/france-approves-", 10, 10),
+		}),
+		TextLineFromWords([]Word{
+			linkTestWord("proposal-0055-1", 0, 0),
+			linkTestWord("141", 18, 0),
+			linkTestWord("750.html),", 22, 0),
+			linkTestWord("after", 35, 0),
+		}),
+	}
+
+	repairWrappedURLsFromMarkdownTargets(lines, "[broken link]("+uri+")")
+
+	if got, want := lines[0].Text, "before finance.yahoo.com/news/france-approves-proposal-0055-161418750.html),"; got != want {
+		t.Fatalf("upper repaired line = %q, want %q", got, want)
+	}
+	if got, want := lines[1].Text, "after"; got != want {
+		t.Fatalf("lower repaired line = %q, want %q", got, want)
+	}
+	for _, word := range allWords(lines) {
+		if got := charsText(word.Chars); got != word.Text {
+			t.Errorf("word characters = %q, want %q", got, word.Text)
+		}
+	}
+}
+
+func TestMarkdownLinkTargetsExtractsOnlyWebDestinations(t *testing.T) {
+	markdown := "[plain](https://example.com/a) [mail](mailto:hello@example.com) [paren](<https://example.com/b>)"
+	got := markdownLinkTargets(markdown)
+	want := []string{"https://example.com/a", "https://example.com/b"}
+	if len(got) != len(want) {
+		t.Fatalf("Markdown link targets = %q, want %q", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("Markdown link targets = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestLinkURIValidationMatchesAnnotationFilter(t *testing.T) {
 	for _, test := range []struct {
 		uri  string

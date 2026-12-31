@@ -105,6 +105,127 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 	}
 }
 
+// repairWrappedURLsFromMarkdownTargets uses only link destinations from the
+// native Markdown view. The positioned text lines remain the source of the
+// published text and layout.
+func repairWrappedURLsFromMarkdownTargets(lines []TextLine, markdown string) {
+	targets := markdownLinkTargets(markdown)
+	for _, uri := range targets {
+		for lineIndex := 0; lineIndex+1 < len(lines); lineIndex++ {
+			upper := lines[lineIndex]
+			lower := lines[lineIndex+1]
+			if len(upper.Words) == 0 || len(lower.Words) == 0 {
+				continue
+			}
+			for start := range upper.Words {
+				left := joinedWords(upper, wordRange{start: start, end: len(upper.Words)})
+				if !strings.HasSuffix(left, "-") {
+					continue
+				}
+				for end := 1; end <= len(lower.Words); end++ {
+					right := joinedWords(lower, wordRange{start: 0, end: end})
+					display, ok := correctedURL(uri, left, right)
+					if !ok {
+						continue
+					}
+
+					combined := left + right
+					leading := combined[:len(combined)-len(strings.TrimLeft(combined, "(<[\"'` "))]
+					trailing := combined[len(strings.TrimRight(combined, ")]}>.,;:!?\"'` ")):]
+					replaceWords(&lines[lineIndex], wordRange{start: start, end: len(upper.Words)}, leading+display+trailing)
+					lines[lineIndex+1].Words = lines[lineIndex+1].Words[end:]
+					syncLineText(&lines[lineIndex+1])
+					return
+				}
+			}
+		}
+	}
+}
+
+func markdownLinkTargets(markdown string) []string {
+	seen := make(map[string]struct{})
+	for offset := 0; offset < len(markdown); {
+		linkStart := strings.Index(markdown[offset:], "](")
+		if linkStart < 0 {
+			break
+		}
+		destinationStart := offset + linkStart + 2
+		target, next, ok := markdownLinkDestination(markdown, destinationStart)
+		if ok && validLinkURI(target) && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
+			seen[target] = struct{}{}
+		}
+		if next <= destinationStart {
+			offset = destinationStart + 1
+		} else {
+			offset = next
+		}
+	}
+	targets := make([]string, 0, len(seen))
+	for target := range seen {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	return targets
+}
+
+func markdownLinkDestination(markdown string, start int) (string, int, bool) {
+	for start < len(markdown) && (markdown[start] == ' ' || markdown[start] == '\t' || markdown[start] == '\r' || markdown[start] == '\n') {
+		start++
+	}
+	if start == len(markdown) {
+		return "", start, false
+	}
+	var target strings.Builder
+	if markdown[start] == '<' {
+		for index := start + 1; index < len(markdown); index++ {
+			switch markdown[index] {
+			case '\\':
+				if index+1 == len(markdown) {
+					return "", index + 1, false
+				}
+				index++
+				target.WriteByte(markdown[index])
+			case '>':
+				return target.String(), index + 1, true
+			case '\r', '\n':
+				return "", index + 1, false
+			default:
+				target.WriteByte(markdown[index])
+			}
+		}
+		return "", len(markdown), false
+	}
+
+	depth := 0
+	for index := start; index < len(markdown); index++ {
+		switch markdown[index] {
+		case '\\':
+			if index+1 == len(markdown) {
+				return "", index + 1, false
+			}
+			index++
+			target.WriteByte(markdown[index])
+		case '(':
+			depth++
+			target.WriteByte(markdown[index])
+		case ')':
+			if depth == 0 {
+				return target.String(), index + 1, true
+			}
+			depth--
+			target.WriteByte(markdown[index])
+		case ' ', '\t', '\r', '\n':
+			if depth == 0 {
+				return target.String(), index, target.Len() > 0
+			}
+			target.WriteByte(markdown[index])
+		default:
+			target.WriteByte(markdown[index])
+		}
+	}
+	return "", len(markdown), false
+}
+
 func tryRepairAnnotatedURL(lines []TextLine, uri string, rects [][4]float64) bool {
 	type linkedRange struct {
 		line  int

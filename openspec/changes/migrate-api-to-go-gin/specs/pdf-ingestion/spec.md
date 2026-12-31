@@ -16,3 +16,7 @@ The system SHALL use the `pdf_oxide` default text-line extraction path through t
 #### Scenario: Scanned-only PDF has no extractable text
 - **WHEN** a PDF contains only scanned pages and OCR is not enabled
 - **THEN** the system reports extraction failure rather than publishing empty or incomplete output
+
+#### Scenario: Recover a wrapped link whose character mapping is corrupted
+- **WHEN** positioned text extraction contains replacement characters and the page's native Markdown retains an HTTP(S) link destination for the wrapped text
+- **THEN** the system may use that destination to repair the matching positioned-line text while continuing to use positioned text lines and the existing Go pipeline for published content and layout

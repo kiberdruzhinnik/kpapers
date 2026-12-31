@@ -111,7 +111,11 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 		})
 	}
 	charRecords := make([]nativeCharRecord, 0, len(chars))
+	hasReplacementCharacter := false
 	for _, character := range chars {
+		if character.Char == '\uFFFD' {
+			hasReplacementCharacter = true
+		}
 		charRecords = append(charRecords, nativeCharRecord{
 			Char:            character.Char,
 			BBox:            NewRect(character.X, character.Y, character.Width, character.Height),
@@ -140,6 +144,14 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 		}
 	}
 	repairPageText(page.Lines, links)
+	if hasReplacementCharacter {
+		markdown, markdownErr := document.document.ToMarkdown(index)
+		if markdownErr != nil {
+			slog.Warn("PDF Markdown link repair failed", "event", "pdf_markdown_link_repair_failed", "page", index+1, "error", markdownErr.Error())
+		} else {
+			repairWrappedURLsFromMarkdownTargets(page.Lines, markdown)
+		}
+	}
 	slog.Info("PDF line text consistency", "event", "pdf_line_text_consistency", "page", index+1,
 		"lines", page.Consistency.LineCount,
 		"expected_words", page.Consistency.ExpectedWords,
