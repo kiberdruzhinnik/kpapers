@@ -5,7 +5,7 @@ GitHub Actions is the validation path for the Go migration. The workflow map is:
 | Trigger | Workflow | Main checks |
 | --- | --- | --- |
 | Pull request to `main` | `ci.yml` | Go module and application checks, checksum-verified native `pdf_oxide` build, native-tagged Go tests, frontend lint and tests, Docker image builds, static binary checks, and browser/RSS integration suites. |
-| Pull request to `main` | `code-quality.yml` | ShellCheck, Ruff for Python E2E scripts, Semgrep, and Trivy filesystem scan. Go and native PDF test suites run in `ci.yml`. |
+| Pull request to `main` | `code-quality.yml` | ShellCheck, Ruff for Python E2E scripts, Semgrep, Trivy filesystem scan, and Gitleaks git history secret scan. Go and native PDF test suites run in `ci.yml`. |
 | Pull request, weekly schedule, or manual dispatch | `fuzz-smoke.yml` | Bounded Go fuzzing for untrusted inputs and native PDF extraction. PR runs use short smoke windows; scheduled/manual runs retain longer fuzz output. |
 | Manual dispatch | `build-extractor-binaries.yml` | Static Linux amd64 and Windows amd64 extractors and the macOS arm64 extractor, uploaded with the established artifact names. |
 | Push to `main` or a `v*.*.*` tag | `publish-containers.yml` | Build, scan, and publish the API and web images for `linux/amd64`. |

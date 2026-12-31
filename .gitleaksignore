@@ -1,0 +1,9 @@
+# False positives from Gitleaks 8.30.1 full-history baseline (generic-api-key).
+# Argon2id/session-token design notes in OpenSpec auth documentation.
+# Vendored pdf_oxide SHA-1 test vector and comment in historical commit d932bd2.
+16e97432bafa9499169af29276ec9cc1a8718f43:openspec/changes/migrate-api-to-go-gin/design.md:generic-api-key:133
+32df34dcd13ffadfc69527e04eaae14c111cce33:openspec/changes/migrate-api-to-go-gin/design.md:generic-api-key:133
+57e0988fa2468f07db0c2a71bd503ab2f3491d86:openspec/changes/migrate-api-to-go-gin/design.md:generic-api-key:133
+604dc40170c512a4045b9fa3f210014024f618fc:openspec/changes/archive/2026-12-31-migrate-api-to-go-gin/design.md:generic-api-key:151
+d932bd2af95b006fc747b0c5b32aa34c9f7d48c9:vendor/pdf_oxide/src/extractors/text.rs:generic-api-key:1640
+d932bd2af95b006fc747b0c5b32aa34c9f7d48c9:vendor/pdf_oxide/src/signatures/pades/level.rs:generic-api-key:172

@@ -8,6 +8,7 @@ Pull requests to `main` run:
 - ShellCheck 0.9.0 for `scripts/*.sh` and Ruff 0.15.10 for `tests/e2e/`.
 - Semgrep Community Edition 1.183.0 for maintained code in `cmd/`, `internal/`, `web/src/`, `scripts/`, and `tests/e2e/`. The scan report is attached to the workflow run.
 - Trivy 0.76.2 for dependency, secret, and configuration scans of the repository and for vulnerability/secret scans of the built API and web images. JSON reports are attached to the workflow run.
+- Gitleaks 8.30.1 (checksum-verified release binary) for git history secret scanning with full checkout history. Findings are redacted in the JSON report, which is attached to the workflow run. Confirmed false-positive fingerprints are listed in `.gitleaksignore` (`--gitleaks-ignore-path .`).
 
 Trivy skips generated build output, installed dependencies, fuzz corpora/artifacts, and the temporary `tmp/` directory. Semgrep is given only maintained source paths. Scanner findings are report-only at present; scanner execution errors fail the job. Image publication occurs only after the image scan step succeeds.
 

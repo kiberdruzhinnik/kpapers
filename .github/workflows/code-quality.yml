@@ -117,3 +117,45 @@ jobs:
           path: trivy-fs-results.json
           if-no-files-found: ignore
           retention-days: 14
+
+  gitleaks:
+    name: Gitleaks secret scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install checksum-verified Gitleaks
+        run: |
+          set -euo pipefail
+          archive="gitleaks_8.30.1_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/${archive}"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  ${archive}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
+
+      - name: Scan git history for secrets
+        run: '"$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --gitleaks-ignore-path . --report-format json --report-path gitleaks-results.json --exit-code 0 .'
+
+      - name: Summarize Gitleaks findings
+        if: always()
+        run: |
+          if [ -s gitleaks-results.json ]; then
+            count="$(python3 -c 'import json; print(len(json.load(open("gitleaks-results.json"))))')"
+            {
+              echo "### Gitleaks secret scan"
+              echo "Findings: ${count} (reported for review; findings do not currently fail the job)."
+              echo "Full redacted JSON report is attached as a workflow artifact."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: gitleaks-results.json
+          if-no-files-found: ignore
+          retention-days: 14
