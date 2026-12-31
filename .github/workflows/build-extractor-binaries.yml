@@ -117,15 +117,19 @@ jobs:
             echo "Go from actions/setup-go was not found on the Windows PATH" >&2
             exit 1
           fi
-          go_bin="$(dirname "$(cygpath -u "$go_exe_windows")")"
-          export PATH="${go_bin}:${PATH}"
+          go_exe="$(cygpath -u "$go_exe_windows")"
+          if [[ ! -x "$go_exe" ]]; then
+            echo "Go executable resolved from Windows PATH is not executable: $go_exe" >&2
+            exit 1
+          fi
+          "$go_exe" version
           export CGO_ENABLED=1
           export GOOS=windows GOARCH=amd64
           export CC=x86_64-w64-mingw32-gcc
           export CGO_CFLAGS="-I${workspace}/.native-output/include"
           export CGO_LDFLAGS="-Wl,--start-group ${workspace}/.native-output/lib/libpdf_oxide.a -Wl,--end-group -static-libgcc -static"
           export CGO_LDFLAGS_ALLOW='-Wl,.*'
-          go build -trimpath -tags pdf_oxide_native,netgo,osusergo -ldflags='-linkmode external -extldflags "-static -static-libgcc"' -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
+          "$go_exe" build -trimpath -tags pdf_oxide_native,netgo,osusergo -ldflags='-linkmode external -extldflags "-static -static-libgcc"' -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
           ./scripts/check-static-binary.sh .native-output/${{ matrix.binary }}
 
       - name: Build macOS arm64 extractor

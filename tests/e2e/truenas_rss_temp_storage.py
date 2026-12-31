@@ -216,7 +216,10 @@ def main() -> None:
         )
         bad_temp_override = deployment / "missing-temp-dir.yaml"
         bad_temp_override.write_text(
-            "services:\n  kpapers-api:\n    environment:\n"
+            "services:\n  kpapers-api:\n"
+            "    read_only: true\n"
+            "    tmpfs:\n      - /tmp:ro,mode=1777,size=64m\n"
+            "    environment:\n"
             "      SQLITE_TMPDIR: /nonexistent-kpapers-tmp\n"
             "      TMPDIR: /nonexistent-kpapers-tmp\n"
         )
@@ -227,7 +230,7 @@ def main() -> None:
         )
         url = f"http://127.0.0.1:{port}/feeds/{FEED_ID}"
 
-        print("Starting TrueNAS Compose API and web services with missing SQLite temp directory")
+        print("Starting TrueNAS Compose services with missing SQLite temp directories and read-only /tmp")
         run(bad_temp_compose + ["up", "--detach", "--pull", "never", "--wait", "--wait-timeout", "90"])
         api_container = run(bad_temp_compose + ["ps", "--quiet", "kpapers-api"])
         api_user = run(["docker", "inspect", "--format", "{{.Config.User}}", api_container])
