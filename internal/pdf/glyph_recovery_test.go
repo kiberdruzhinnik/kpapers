@@ -29,26 +29,27 @@ func TestSourceSpacingRecoverySplitsMergedNativeWord(t *testing.T) {
 		{Char: 'a', BBox: NewRect(10, 20, 5, 12), FontSize: 12, Sequence: 1},
 		{Char: 'b', BBox: NewRect(15, 20, 5, 12), FontSize: 12, Sequence: 2},
 		{Char: 'c', BBox: NewRect(20, 20, 5, 12), FontSize: 12, Sequence: 3},
-		{Char: '/', BBox: NewRect(25, 20, 3, 12), FontSize: 12, Sequence: 4},
-		{Char: 'd', BBox: NewRect(28, 20, 5, 12), FontSize: 12, Sequence: 5},
+		{Char: 'd', BBox: NewRect(25, 20, 5, 12), FontSize: 12, Sequence: 4},
+		{Char: '/', BBox: NewRect(30, 20, 3, 12), FontSize: 12, Sequence: 5},
 		{Char: 'e', BBox: NewRect(33, 20, 5, 12), FontSize: 12, Sequence: 6},
 		{Char: 'f', BBox: NewRect(38, 20, 5, 12), FontSize: 12, Sequence: 7},
+		{Char: 'g', BBox: NewRect(43, 20, 5, 12), FontSize: 12, Sequence: 8},
 	})
 	lines := []TextLine{TextLineFromWords([]Word{word})}
-	if got := repairSourceWordSpacing(lines, "abc/ def"); got != 1 {
+	if got := repairSourceWordSpacing(lines, "abcd/ efg"); got != 1 {
 		t.Fatalf("repaired word count = %d, want 1", got)
 	}
-	if got, want := lines[0].Text, "abc/ def"; got != want {
+	if got, want := lines[0].Text, "abcd/ efg"; got != want {
 		t.Fatalf("source-repaired line = %q, want %q", got, want)
 	}
-	if len(lines[0].Words) != 2 || lines[0].Words[0].Text != "abc/" || lines[0].Words[1].Text != "def" {
+	if len(lines[0].Words) != 2 || lines[0].Words[0].Text != "abcd/" || lines[0].Words[1].Text != "efg" {
 		t.Fatalf("source-repaired words = %#v", lines[0].Words)
 	}
 }
 
 func TestSourceSpacingRecoverySkipsAmbiguousOrUnrelatedLines(t *testing.T) {
-	word := Word{Text: "abc/def", BBox: NewRect(10, 20, 33, 12), AvgFontSize: 12}
-	for _, sourceText := range []string{"abc/def", "abc/ def\nabc/ def", "unrelated / text"} {
+	word := Word{Text: "abcd/efg", BBox: NewRect(10, 20, 38, 12), AvgFontSize: 12}
+	for _, sourceText := range []string{"abcd/efg", "abcd/ efg\nabcd/ efg", "unrelated / text"} {
 		lines := []TextLine{TextLineFromWords([]Word{word})}
 		if got := repairSourceWordSpacing(lines, sourceText); got != 0 {
 			t.Errorf("source %q repaired %d words, want 0", sourceText, got)
@@ -58,11 +59,11 @@ func TestSourceSpacingRecoverySkipsAmbiguousOrUnrelatedLines(t *testing.T) {
 		}
 	}
 
-	line := []TextLine{TextLineFromWords([]Word{{Text: "alpha/beta"}})}
-	if got := repairSourceWordSpacing(line, "alpha/ beta"); got != 0 {
+	line := []TextLine{TextLineFromWords([]Word{{Text: "abcd/efg"}})}
+	if got := repairSourceWordSpacing(line, "abcd/ efg"); got != 0 {
 		t.Fatalf("line without native character boxes repaired %d words, want 0", got)
 	}
-	if got, want := line[0].Text, "alpha/beta"; got != want {
+	if got, want := line[0].Text, "abcd/efg"; got != want {
 		t.Fatalf("line without native character boxes changed to %q, want %q", got, want)
 	}
 }
@@ -78,6 +79,9 @@ func TestCompatibleRecoveredWordKeepsNativeMappedCharacters(t *testing.T) {
 		{name: "replacement word preserves readable characters", original: "na\uFFFDce", recovered: "nance", replacement: true, want: true},
 		{name: "unrelated text is rejected", original: "141", recovered: "987654321", replacement: true, want: false},
 		{name: "partial mapping preserves context", original: "nance.yahoo.com", recovered: "finance.yahoo.com", want: true},
+		{name: "short adjacent prefix is rejected", original: "но", recovered: "лно", want: false},
+		{name: "short adjacent suffix is rejected", original: "или", recovered: "илис", want: false},
+		{name: "duplicate edge punctuation is rejected", original: "Минфином)", recovered: "Минфином))", want: false},
 		{name: "unrelated word without replacement is rejected", original: "proposal", recovered: "unrelated", want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

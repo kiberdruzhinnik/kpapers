@@ -6,7 +6,7 @@ Open `/manage/` in the web application and sign in with the configured operator 
 
 ## PDF text extraction
 
-The Go application extracts PDF page text through the `pdfoxide` cgo bindings for `pdf_oxide` 0.3.82, then applies the publication cleanup and safe HTML processing. If the native binding returns replacement characters or omits glyph text, Go consults the pinned pure-Go `github.com/giraffesyo/pdf` v0.10.0 decoder and repairs only high-confidence positioned text. OCR is disabled. Scanned-only PDFs without extractable text fail rather than publishing empty content. When extraction fails, the last successfully cached content remains available.
+The Go application extracts PDF page text through the `pdfoxide` cgo bindings for `pdf_oxide` 0.3.82, then applies the publication cleanup and safe HTML processing. If the native binding returns replacement characters, omits glyph text, or merges a long slash- or quote-bearing word across a source-proven space, Go consults the pinned pure-Go `github.com/giraffesyo/pdf` v0.10.0 decoder. It repairs only high-confidence text while preserving native positions and styles; OCR is disabled. Scanned-only PDFs without extractable text fail rather than publishing empty content. When extraction fails, the last successfully cached content remains available.
 
 ## Archive, restore, or permanently delete
 

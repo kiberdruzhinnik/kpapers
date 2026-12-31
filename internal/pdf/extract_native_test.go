@@ -165,14 +165,8 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 		if err != nil {
 			t.Fatalf("decode source page %d: %v", pageIndex+1, err)
 		}
-		sourceURLFound := false
-		for _, sourceURL := range sourceTextURLTargets(sourcePage.Text()) {
-			if strings.TrimPrefix(sourceURL, "https://") == expected {
-				sourceURLFound = true
-				break
-			}
-		}
-		if !sourceURLFound {
+		sourceText := sourcePage.Text()
+		if !strings.Contains(string(compactRunes([]rune(sourceText))), expected) {
 			continue
 		}
 		annotations, err := reader.document.Annotations(pageIndex)
@@ -199,9 +193,57 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 			t.Fatalf("source URL page %d no longer has the native glyph-mapping failure this test covers", pageIndex+1)
 		}
 
-		page, err := document.ExtractPage(pageIndex)
+		rawLines, err := reader.document.ExtractTextLines(pageIndex)
 		if err != nil {
-			t.Fatalf("extract page %d: %v", pageIndex+1, err)
+			t.Fatalf("read page %d native lines: %v", pageIndex+1, err)
+		}
+		rawWords, err := reader.document.ExtractWords(pageIndex)
+		if err != nil {
+			t.Fatalf("read page %d native words: %v", pageIndex+1, err)
+		}
+		lineRecords := make([]nativeLineRecord, 0, len(rawLines))
+		for _, line := range rawLines {
+			lineRecords = append(lineRecords, nativeLineRecord{
+				Text:  line.Text,
+				BBox:  NewRect(line.X, line.Y, line.Width, line.Height),
+				Words: line.WordCount,
+			})
+		}
+		wordRecords := make([]nativeWordRecord, 0, len(rawWords))
+		for _, word := range rawWords {
+			wordRecords = append(wordRecords, nativeWordRecord{
+				Text:            word.Text,
+				BBox:            NewRect(word.X, word.Y, word.Width, word.Height),
+				FontName:        word.FontName,
+				FontSize:        word.FontSize,
+				Bold:            word.IsBold,
+				Sequence:        uint64(word.Sequence),
+				RotationDegrees: word.RotationDegrees,
+			})
+		}
+		charRecords := make([]nativeCharRecord, 0, len(rawChars))
+		for _, character := range rawChars {
+			charRecords = append(charRecords, nativeCharRecord{
+				Char:            character.Char,
+				BBox:            NewRect(character.X, character.Y, character.Width, character.Height),
+				FontName:        character.FontName,
+				FontSize:        character.FontSize,
+				Synthetic:       character.Synthetic,
+				Sequence:        character.Sequence,
+				RotationDegrees: charRotation(character),
+				Ascent:          character.Ascent,
+				Descent:         character.Descent,
+				RenderedAdvance: character.RenderedAdvance,
+				Color:           character.Color,
+				StrokeColor:     character.StrokeColor,
+				RenderMode:      character.RenderMode,
+			})
+		}
+		page := buildPageLayout(pageIndex, lineRecords, wordRecords, charRecords, map[string]FontStyle{})
+		repairPageText(page.Lines, nil)
+		repairs := reader.recovery.repairPage(page.Lines, content, pageIndex)
+		if repairs == 0 {
+			t.Fatalf("source URL page %d did not trigger Go-side source glyph recovery", pageIndex+1)
 		}
 		var text strings.Builder
 		for _, line := range page.Lines {
@@ -209,10 +251,7 @@ func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *te
 			text.WriteByte('\n')
 		}
 		if !strings.Contains(text.String(), expected) {
-			t.Fatalf("Go-side source glyph recovery did not restore %q on page %d: %q", expected, pageIndex+1, text.String())
-		}
-		if reader.recovery.recovered.Load() == 0 {
-			t.Fatalf("page %d preserved URL without recording Go-side source glyph recovery", pageIndex+1)
+			t.Fatalf("pure-Go source glyph recovery did not restore %q on page %d: %q", expected, pageIndex+1, text.String())
 		}
 		return
 	}

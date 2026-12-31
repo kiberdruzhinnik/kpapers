@@ -74,7 +74,7 @@ func (recovery *nativeTextRecovery) repairPage(lines []TextLine, content []byte,
 	return repaired
 }
 
-// repairSourceWordSpacing uses a unique page-text match to restore spaces that
+// repairSourceWordSpacing uses a unique compact-word match to restore spaces that
 // the native binding folded into one word. It only changes a word when the
 // source text has the same non-whitespace rune sequence and supplies an
 // internal space, so punctuation and glyph content continue to come from the
@@ -97,30 +97,21 @@ func repairSourceWordSpacing(lines []TextLine, sourceText string) int {
 	repaired := 0
 	for lineIndex := range lines {
 		line := &lines[lineIndex]
-		lineCompact := compactWords(line.Words)
-		if len(lineCompact) < 8 {
-			continue
-		}
-		start, matches := uniqueRuneSubstring(compactSource, lineCompact)
-		if matches != 1 {
-			continue
-		}
-
-		compactOffset := 0
 		changed := false
 		words := make([]Word, 0, len(line.Words))
 		for _, word := range line.Words {
-			wordRunes := []rune(word.Text)
-			wordCompact := compactRunes(wordRunes)
-			endOffset := compactOffset + len(wordCompact)
-			if len(wordCompact) == 0 || endOffset > len(lineCompact) ||
-				!equalRunes(lineCompact[compactOffset:endOffset], wordCompact) {
+			wordCompact := compactRunes([]rune(word.Text))
+			if len(wordCompact) < 8 {
 				words = append(words, word)
-				compactOffset = endOffset
 				continue
 			}
 
-			sourceWord := sourceWordSlice(sourceRunes, positions, start+compactOffset, start+endOffset)
+			start, matches := uniqueRuneSubstring(compactSource, wordCompact)
+			if matches != 1 {
+				words = append(words, word)
+				continue
+			}
+			sourceWord := sourceWordSlice(sourceRunes, positions, start, start+len(wordCompact))
 			parts := strings.Fields(sourceWord)
 			if len(parts) > 1 && strings.Join(parts, "") == string(wordCompact) {
 				chunks, ok := splitWordAtSourceSpaces(word, parts)
@@ -128,12 +119,10 @@ func repairSourceWordSpacing(lines []TextLine, sourceText string) int {
 					words = append(words, chunks...)
 					repaired++
 					changed = true
-					compactOffset = endOffset
 					continue
 				}
 			}
 			words = append(words, word)
-			compactOffset = endOffset
 		}
 		if changed {
 			line.Words = words
@@ -141,14 +130,6 @@ func repairSourceWordSpacing(lines []TextLine, sourceText string) int {
 		}
 	}
 	return repaired
-}
-
-func compactWords(words []Word) []rune {
-	var compact []rune
-	for _, word := range words {
-		compact = append(compact, compactRunes([]rune(word.Text))...)
-	}
-	return compact
 }
 
 func compactRunes(text []rune) []rune {
@@ -174,18 +155,6 @@ func uniqueRuneSubstring(haystack, needle []rune) (int, int) {
 		return -1, 2
 	}
 	return utf8.RuneCountInString(haystackText[:first]), 1
-}
-
-func equalRunes(left, right []rune) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func sourceWordSlice(sourceRunes []rune, positions []int, start, end int) string {
@@ -262,7 +231,10 @@ func recoveredWordFromSourceGlyphs(page sourcepdf.Page, line TextLine, word Word
 			centerY := float64(box.Y + box.Height/2)
 			wordX := float64(word.BBox.X + word.BBox.Width/2)
 			lineY := float64(line.BBox.Y + line.BBox.Height/2)
-			xPad := math.Max(1, float64(word.AvgFontSize)*0.18)
+			// Keep the horizontal match close to the native word bounds so an
+			// adjacent word's first or last glyph cannot be mistaken for a lost
+			// character in this word.
+			xPad := 0.5
 			yPad := math.Max(1, float64(line.BBox.Height)*0.25)
 			if centerX < float64(word.BBox.X)-xPad || centerX > float64(word.BBox.Right())+xPad ||
 				centerY < float64(line.BBox.Y)-yPad || centerY > float64(line.BBox.Bottom())+yPad {
@@ -334,6 +306,9 @@ func compatibleRecoveredWord(original, recovered string, hasReplacementGlyph boo
 	if hasReplacementGlyph {
 		return true
 	}
+	if len(cleanOriginal) < 6 || hasRepeatedEdgePunctuation(originalRunes, recoveredRunes) {
+		return false
+	}
 	firstReplacement, lastReplacement := -1, -1
 	for index, character := range originalRunes {
 		if character == '\uFFFD' {
@@ -350,7 +325,38 @@ func compatibleRecoveredWord(original, recovered string, hasReplacementGlyph boo
 	}
 	prefixLength := commonRunePrefix(originalRunes, recoveredRunes)
 	suffixLength := commonRuneSuffix(originalRunes, recoveredRunes, prefixLength)
-	return prefixLength+suffixLength >= min(6, len(originalRunes)) && (prefixLength >= 2 || suffixLength >= 2)
+	return prefixLength+suffixLength >= 6 && (prefixLength >= 3 || suffixLength >= 3)
+}
+
+func hasRepeatedEdgePunctuation(original, recovered []rune) bool {
+	if len(recovered) <= len(original) {
+		return false
+	}
+	if strings.HasPrefix(string(recovered), string(original)) {
+		edge := original[len(original)-1]
+		if unicode.IsPunct(edge) && allRunesEqual(recovered[len(original):], edge) {
+			return true
+		}
+	}
+	if strings.HasSuffix(string(recovered), string(original)) {
+		edge := original[0]
+		if unicode.IsPunct(edge) && allRunesEqual(recovered[:len(recovered)-len(original)], edge) {
+			return true
+		}
+	}
+	return false
+}
+
+func allRunesEqual(text []rune, expected rune) bool {
+	if len(text) == 0 {
+		return false
+	}
+	for _, character := range text {
+		if character != expected {
+			return false
+		}
+	}
+	return true
 }
 
 func runesAreSubsequence(needle, haystack []rune) bool {
