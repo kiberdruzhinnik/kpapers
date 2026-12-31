@@ -52,6 +52,10 @@ CI SHALL cache the complete verified native output using keys for runner OS, tar
 - **THEN** it downloads the artifact produced by the verified native build job and links/builds against that artifact without invoking Cargo again
 - **AND** Docker integration builds select the prebuilt native stage from the downloaded artifact
 
+#### Scenario: Exercise quickstart in the integration job
+- **WHEN** CI runs the quickstart smoke after downloading the native artifact
+- **THEN** the Compose API build selects the prebuilt native stage and uses the downloaded artifact without rebuilding `pdf_oxide`
+
 ### Requirement: Reuse native Docker builder layers
 CI and publish workflows SHALL use identical persistent BuildKit GitHub Actions cache scopes for API and extractor native-builder layers.
 

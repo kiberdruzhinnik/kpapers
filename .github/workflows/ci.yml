@@ -492,6 +492,8 @@ jobs:
             exit 1
           fi
           test "$(docker compose -f compose.yaml --env-file .env.quickstart -p kpapers-quickstart ps --quiet | wc -l)" -gt 0
+        env:
+          PDF_OXIDE_NATIVE_STAGE: prebuilt-native
 
       - name: Remove only quickstart resources
         if: always()
