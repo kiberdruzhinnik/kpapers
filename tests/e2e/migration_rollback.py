@@ -253,7 +253,7 @@ def wait_for_healthy(container_name: str, port: int) -> None:
             code, _ = request(f"http://127.0.0.1:{port}/healthz")
             if code == 200 and health == "healthy":
                 return
-        except (urllib.error.URLError, TimeoutError):
+        except OSError:
             pass
         time.sleep(2)
     logs = run(["docker", "logs", container_name])
