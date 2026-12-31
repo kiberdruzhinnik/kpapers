@@ -29,7 +29,7 @@ The cgo PDF binding and native `pdf_oxide` engine SHALL use the matching 0.3.82 
 - **THEN** the Go binding module and native crate are upgraded to the matching release together, and the archive checksum, native lockfile, static-link spike, and extraction compatibility checks are refreshed as one change
 
 ### Requirement: Reuse the verified native PDF library in CI
-GitHub Actions direct builds SHALL cache the complete verified output with a key for the runner OS, native target, compiler toolchain, crate metadata, native Cargo lockfile, and build script. Compatible jobs SHALL share a path and exact key; each distinct target SHALL use a separate key. A hit SHALL pass archive, header, lockfile, metadata, digest, and C-symbol validation, and report reuse. CI SHALL upload the output artifact for downstream jobs on hits and misses. Downstream Go fuzz and browser/RSS integration jobs SHALL download and use that verified artifact instead of rebuilding the native library.
+CI SHALL cache the complete verified native output using keys for runner OS, target, toolchain, crate metadata, lockfile, and build script. Compatible jobs SHALL share keys and paths, while distinct targets SHALL use separate keys. Cache hits SHALL validate metadata, archive, header, digest, lockfile, and C symbol and report reuse. Native build jobs SHALL upload the output on hits and misses. Go fuzz and browser/RSS jobs SHALL download and use it without rebuilding.
 
 #### Scenario: Rebuild after a native input changes
 - **WHEN** the target, native toolchain, crate metadata, committed native lockfile, or build script changes
