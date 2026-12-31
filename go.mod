@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/documatrix/go-hunspell v0.1.3
-	github.com/giraffesyo/pdf v0.10.0
 	github.com/gin-gonic/gin v1.13.0
+	github.com/giraffesyo/pdf v0.10.0
 	github.com/yfedoseev/pdf_oxide/go v0.3.82
 	golang.org/x/crypto v0.62.0
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261222204925-9fdfd382df7f

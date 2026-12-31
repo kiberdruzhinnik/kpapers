@@ -16,7 +16,8 @@ func TestMarkdownRendererConvertsBoldHeadingParagraphs(t *testing.T) {
 func TestLinesToHTMLPreservesBoldWordMetadata(t *testing.T) {
 	makeWord := func(text string, left float32, weight FontWeight) Word {
 		chars := make([]TextChar, 0, len([]rune(text)))
-		for index, character := range text {
+		index := 0
+		for _, character := range text {
 			chars = append(chars, TextChar{
 				Char:       character,
 				BBox:       NewRect(left+float32(index)*6, 20, 6, 12),
@@ -24,6 +25,7 @@ func TestLinesToHTMLPreservesBoldWordMetadata(t *testing.T) {
 				FontSize:   12,
 				FontWeight: weight,
 			})
+			index++
 		}
 		return WordFromChars(chars)
 	}
