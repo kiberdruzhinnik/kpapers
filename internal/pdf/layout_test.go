@@ -46,6 +46,22 @@ func TestMergedWordRestoresStylesSizeSpacingAndFallsBackForStaleCharacters(t *te
 	}
 }
 
+func TestTextLinesToStyledLinesRestoresSpaceInsideMergedNativeWord(t *testing.T) {
+	characters := []TextChar{
+		{Char: 'f', BBox: NewRect(0, 0, 5, 12), FontSize: 12, Sequence: 1},
+		{Char: 'o', BBox: NewRect(5, 0, 5, 12), FontSize: 12, Sequence: 1},
+		{Char: 'o', BBox: NewRect(10, 0, 5, 12), FontSize: 12, Sequence: 1},
+		{Char: '/', BBox: NewRect(20, 0, 3, 12), FontSize: 12, Sequence: 1},
+		{Char: 'b', BBox: NewRect(23, 0, 5, 12), FontSize: 12, Sequence: 1},
+		{Char: 'a', BBox: NewRect(28, 0, 5, 12), FontSize: 12, Sequence: 1},
+		{Char: 'r', BBox: NewRect(33, 0, 5, 12), FontSize: 12, Sequence: 1},
+	}
+	line := TextLineFromWords([]Word{WordFromChars(characters)})
+	if got, want := textLinesToStyledLines([]TextLine{line})[0].Text(), "foo /bar"; got != want {
+		t.Fatalf("merged native word text = %q, want %q", got, want)
+	}
+}
+
 func TestWordSeparatorUsesGeometryTextAndScriptBoundaries(t *testing.T) {
 	for _, test := range []struct {
 		previous, next string

@@ -191,6 +191,45 @@ func TestRepairWrappedURLFromMarkdownTarget(t *testing.T) {
 	}
 }
 
+func TestRepairWrappedURLFromSourceGlyphTextWithoutAnnotation(t *testing.T) {
+	lines := []TextLine{
+		TextLineFromWords([]Word{
+			linkTestWord("before", 0, 10),
+			linkTestWord("nance.yahoo.com/news/france-approves-", 10, 10),
+		}),
+		TextLineFromWords([]Word{
+			linkTestWord("proposal-0055-1", 0, 0),
+			linkTestWord("141", 18, 0),
+			linkTestWord("750.html),", 22, 0),
+			linkTestWord("after", 35, 0),
+		}),
+	}
+	lowerBBox := lines[1].BBox
+
+	repaired := repairWrappedURLsFromSourceText(lines, "Text (finance.yahoo.com/news/france-approves-\nproposal-0055-161418750.html), after")
+
+	if repaired != 1 {
+		t.Fatalf("source URL repair count = %d, want 1", repaired)
+	}
+	if got, want := lines[0].Text, "before finance.yahoo.com/news/france-approves-proposal-0055-161418750.html),"; got != want {
+		t.Fatalf("upper repaired line = %q, want %q", got, want)
+	}
+	if got, want := lines[1].Text, "after"; got != want {
+		t.Fatalf("lower repaired line = %q, want %q", got, want)
+	}
+	if lines[1].BBox != lowerBBox {
+		t.Fatalf("lower line box changed from %+v to %+v", lowerBBox, lines[1].BBox)
+	}
+	for _, word := range allWords(lines) {
+		if got := charsText(word.Chars); got != word.Text {
+			t.Errorf("word characters = %q, want %q", got, word.Text)
+		}
+	}
+	if targets := sourceTextURLTargets("https://example.com/a?b=c.\n"); len(targets) != 1 || targets[0] != "https://example.com/a?b=c" {
+		t.Fatalf("source URL targets = %q", targets)
+	}
+}
+
 func TestMarkdownLinkTargetsExtractsOnlyWebDestinations(t *testing.T) {
 	markdown := "[plain](https://example.com/a) [mail](mailto:hello@example.com) [paren](<https://example.com/b>)"
 	got := markdownLinkTargets(markdown)

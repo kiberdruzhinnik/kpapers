@@ -183,6 +183,13 @@ func tokenRect(line Rect, tokens []string, tokenIndex int) Rect {
 
 func buildWord(record nativeWordRecord, characters []nativeCharRecord, styles map[string]FontStyle) (Word, bool) {
 	fontStyle := fontStyleFor(record.FontName, styles)
+	hasReplacementGlyph := false
+	for _, character := range characters {
+		if character.Char == '\uFFFD' {
+			hasReplacementGlyph = true
+			break
+		}
+	}
 	sort.SliceStable(characters, func(left, right int) bool {
 		if characters[left].Sequence != characters[right].Sequence {
 			return characters[left].Sequence < characters[right].Sequence
@@ -214,6 +221,7 @@ func buildWord(record nativeWordRecord, characters []nativeCharRecord, styles ma
 	}
 	word := WordFromChars(textChars)
 	word.Text = record.Text
+	word.HasReplacementGlyph = hasReplacementGlyph
 	word.BBox = record.BBox
 	word.DominantFont = record.FontName
 	word.AvgFontSize = record.FontSize

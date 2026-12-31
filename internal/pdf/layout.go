@@ -179,6 +179,11 @@ func textLinesToStyledLines(lines []TextLine) []StyledLine {
 					if current.Sequence != first.Sequence || current.FontWeight != first.FontWeight || current.IsItalic != first.IsItalic || math.Float32bits(current.FontSize) != math.Float32bits(first.FontSize) {
 						break
 					}
+					previous := word.Chars[end-1]
+					gap := current.BBox.X - previous.BBox.Right()
+					if gap > max(current.FontSize, 1)*0.18 {
+						break
+					}
 					end++
 				}
 				box := first.BBox

@@ -1,9 +1,12 @@
 package pdf
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 )
+
+var sourceURLPattern = regexp.MustCompile(`(?i)[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/[a-z0-9._~:/?#@!$&*+,;=%-]+`)
 
 // LinkAnnotation is the small portion of pdf_oxide's annotation record used
 // by the page-text repair pass.
@@ -105,43 +108,98 @@ func repairWrappedURLs(lines []TextLine, targets map[string][][4]float64) {
 	}
 }
 
-// repairWrappedURLsFromMarkdownTargets uses only link destinations from the
-// native Markdown view. The positioned text lines remain the source of the
-// published text and layout.
+// repairWrappedURLsFromMarkdownTargets is a last-resort repair for a native
+// Markdown destination that independently matches positioned text fragments.
 func repairWrappedURLsFromMarkdownTargets(lines []TextLine, markdown string) {
 	targets := markdownLinkTargets(markdown)
 	for _, uri := range targets {
-		for lineIndex := 0; lineIndex+1 < len(lines); lineIndex++ {
-			upper := lines[lineIndex]
-			lower := lines[lineIndex+1]
-			if len(upper.Words) == 0 || len(lower.Words) == 0 {
-				continue
-			}
-			for start := range upper.Words {
-				left := joinedWords(upper, wordRange{start: start, end: len(upper.Words)})
-				if !strings.HasSuffix(left, "-") {
-					continue
-				}
-				for end := 1; end <= len(lower.Words); end++ {
-					right := joinedWords(lower, wordRange{start: 0, end: end})
-					display, ok := correctedURL(uri, left, right)
-					if !ok {
-						continue
-					}
+		if repairWrappedURLFromTarget(lines, uri) {
+			return
+		}
+	}
+}
 
-					combined := left + right
-					leading := combined[:len(combined)-len(strings.TrimLeft(combined, "(<[\"'` "))]
-					trailing := combined[len(strings.TrimRight(combined, ")]}>.,;:!?\"'` ")):]
-					replaceWords(&lines[lineIndex], wordRange{start: start, end: len(upper.Words)}, leading+display+trailing)
-					lowerBBox := lines[lineIndex+1].BBox
-					lines[lineIndex+1].Words = lines[lineIndex+1].Words[end:]
-					syncLineText(&lines[lineIndex+1])
-					lines[lineIndex+1].BBox = lowerBBox
-					return
+// repairWrappedURLsFromSourceText uses URL text decoded from the original PDF
+// glyph stream, rather than a hyperlink annotation or native Markdown target.
+func repairWrappedURLsFromSourceText(lines []TextLine, sourceText string) int {
+	repaired := 0
+	for _, uri := range sourceTextURLTargets(sourceText) {
+		if repairWrappedURLFromTarget(lines, uri) {
+			repaired++
+		}
+	}
+	return repaired
+}
+
+func sourceTextURLTargets(sourceText string) []string {
+	seen := make(map[string]struct{})
+	lines := strings.Split(sourceText, "\n")
+	for lineIndex, line := range lines {
+		for _, match := range sourceURLPattern.FindAllStringIndex(line, -1) {
+			candidate := line[match[0]:match[1]]
+			if strings.HasSuffix(candidate, "-") {
+				for nextLine := lineIndex + 1; nextLine < len(lines) && nextLine <= lineIndex+2; nextLine++ {
+					fields := strings.Fields(lines[nextLine])
+					if len(fields) == 0 {
+						break
+					}
+					continuation := strings.TrimLeft(fields[0], "(<[\"'`")
+					if continuation == "" {
+						break
+					}
+					candidate += continuation
+					if !strings.HasSuffix(candidate, "-") {
+						break
+					}
 				}
+			}
+			candidate = strings.TrimRight(candidate, ")]}>.,;:!?\"'` ")
+			uri := "https://" + candidate
+			if validLinkURI(uri) {
+				seen[uri] = struct{}{}
 			}
 		}
 	}
+	targets := make([]string, 0, len(seen))
+	for target := range seen {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	return targets
+}
+
+func repairWrappedURLFromTarget(lines []TextLine, uri string) bool {
+	for lineIndex := 0; lineIndex+1 < len(lines); lineIndex++ {
+		upper := lines[lineIndex]
+		lower := lines[lineIndex+1]
+		if len(upper.Words) == 0 || len(lower.Words) == 0 {
+			continue
+		}
+		for start := range upper.Words {
+			left := joinedWords(upper, wordRange{start: start, end: len(upper.Words)})
+			if !strings.HasSuffix(left, "-") {
+				continue
+			}
+			for end := 1; end <= len(lower.Words); end++ {
+				right := joinedWords(lower, wordRange{start: 0, end: end})
+				display, ok := correctedURL(uri, left, right)
+				if !ok {
+					continue
+				}
+
+				combined := left + right
+				leading := combined[:len(combined)-len(strings.TrimLeft(combined, "(<[\"'` "))]
+				trailing := combined[len(strings.TrimRight(combined, ")]}>.,;:!?\"'` ")):]
+				replaceWords(&lines[lineIndex], wordRange{start: start, end: len(upper.Words)}, leading+display+trailing)
+				lowerBBox := lines[lineIndex+1].BBox
+				lines[lineIndex+1].Words = lines[lineIndex+1].Words[end:]
+				syncLineText(&lines[lineIndex+1])
+				lines[lineIndex+1].BBox = lowerBBox
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func markdownLinkTargets(markdown string) []string {

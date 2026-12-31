@@ -17,6 +17,8 @@ The system SHALL use the `pdf_oxide` default text-line extraction path through t
 - **WHEN** a PDF contains only scanned pages and OCR is not enabled
 - **THEN** the system reports extraction failure rather than publishing empty or incomplete output
 
-#### Scenario: Recover a wrapped link whose character mapping is corrupted
-- **WHEN** positioned text extraction contains replacement characters and the page's native Markdown retains an HTTP(S) link destination for the wrapped text
-- **THEN** the system may use that destination to repair the matching positioned-line text while continuing to use positioned text lines and the existing Go pipeline for published content and layout
+#### Scenario: Recover text when the native glyph mapping is corrupted
+- **WHEN** `pdf_oxide` returns U+FFFD or omits glyph text for positioned characters in an otherwise extractable PDF
+- **THEN** the Go adapter SHALL consult a pinned pure-Go glyph decoder on the same PDF bytes, match recovered glyph text to the affected positioned words using page position and surrounding text, and repair only high-confidence mismatches before the existing Go publication pipeline
+- **AND** the adapter SHALL preserve `pdf_oxide` as the primary source for page order, layout, image extraction, and rendering, and SHALL NOT use OCR or replace a missing URL solely from a link destination
+- **AND** a missing URL glyph without a PDF annotation SHALL still be recovered from the PDF's own text and font mappings when the supplemental decoder can decode it

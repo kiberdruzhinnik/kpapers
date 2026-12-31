@@ -94,6 +94,7 @@ type Word struct {
 	Chars               []TextChar
 	BBox                Rect
 	Text                string
+	HasReplacementGlyph bool
 	AvgFontSize         float32
 	DominantFont        string
 	IsBold              bool

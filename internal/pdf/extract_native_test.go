@@ -140,6 +140,85 @@ func TestNativeRussianListPreservesYahooURLText(t *testing.T) {
 	t.Fatalf("Yahoo URL text changed: expected %q; matching native lines: %s", expected, strings.Join(diagnostic, " | "))
 }
 
+func TestNativeRussianListYahooURLUsesSourceGlyphRecoveryWithoutAnnotation(t *testing.T) {
+	content, err := os.ReadFile("../../tests/fixtures/pdf-image-extraction/2026-11-05-russian-list.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := OpenDocument(content)
+	if err != nil {
+		t.Fatalf("open Russian list fixture: %v", err)
+	}
+	defer document.Close()
+	reader, ok := document.reader.(nativeDocument)
+	if !ok {
+		t.Fatal("native PDF reader was not installed")
+	}
+
+	const expected = "finance.yahoo.com/news/france-approves-proposal-0055-161418750.html"
+	pageCount, err := document.PageCount()
+	if err != nil {
+		t.Fatalf("read Russian list page count: %v", err)
+	}
+	for pageIndex := 0; pageIndex < pageCount; pageIndex++ {
+		sourcePage, err := reader.recovery.sourcePage(content, pageIndex)
+		if err != nil {
+			t.Fatalf("decode source page %d: %v", pageIndex+1, err)
+		}
+		sourceURLFound := false
+		for _, sourceURL := range sourceTextURLTargets(sourcePage.Text()) {
+			if strings.TrimPrefix(sourceURL, "https://") == expected {
+				sourceURLFound = true
+				break
+			}
+		}
+		if !sourceURLFound {
+			continue
+		}
+		annotations, err := reader.document.Annotations(pageIndex)
+		if err != nil {
+			t.Fatalf("read page %d annotations: %v", pageIndex+1, err)
+		}
+		for _, annotation := range annotations {
+			if annotation.LinkURI != "" {
+				t.Fatalf("source URL page %d unexpectedly has link annotation %q", pageIndex+1, annotation.LinkURI)
+			}
+		}
+		rawChars, err := reader.document.ExtractChars(pageIndex)
+		if err != nil {
+			t.Fatalf("read page %d native characters: %v", pageIndex+1, err)
+		}
+		hasReplacement := false
+		for _, character := range rawChars {
+			if character.Char == '\uFFFD' {
+				hasReplacement = true
+				break
+			}
+		}
+		if !hasReplacement {
+			t.Fatalf("source URL page %d no longer has the native glyph-mapping failure this test covers", pageIndex+1)
+		}
+
+		page, err := document.ExtractPage(pageIndex)
+		if err != nil {
+			t.Fatalf("extract page %d: %v", pageIndex+1, err)
+		}
+		var text strings.Builder
+		for _, line := range page.Lines {
+			text.WriteString(line.Text)
+			text.WriteByte('\n')
+		}
+		if !strings.Contains(text.String(), expected) {
+			t.Fatalf("Go-side source glyph recovery did not restore %q on page %d: %q", expected, pageIndex+1, text.String())
+		}
+		if reader.recovery.recovered.Load() == 0 {
+			t.Fatalf("page %d preserved URL without recording Go-side source glyph recovery", pageIndex+1)
+		}
+		return
+	}
+	t.Fatalf("pure-Go source glyph decoder did not find URL %q in any page", expected)
+}
+
 func TestMalformedPDFCorpusReturnsWithoutPanicking(t *testing.T) {
 	for _, fixture := range []struct {
 		name    string

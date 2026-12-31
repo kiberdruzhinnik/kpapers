@@ -135,11 +135,11 @@ func assertMatchesManualPDFExample(t *testing.T, markdown, name string) {
 	if err != nil {
 		t.Fatalf("read manual PDF example %s: %v", name, err)
 	}
-	_, body, found := strings.Cut(markdown, "\n\n")
+	_, want, found := strings.Cut(string(content), "\n\n")
 	if !found {
-		t.Fatal("generated Markdown did not contain its review note")
+		t.Fatalf("manual PDF example %s did not contain its review note", name)
 	}
-	if got, want := strings.TrimSpace(body), strings.TrimSpace(strings.SplitN(string(content), "\n\n", 2)[1]); got != want {
+	if got, want := strings.TrimSpace(markdown), strings.TrimSpace(want); got != want {
 		t.Fatalf("generated Markdown differs from docs/examples/%s", name)
 	}
 }
@@ -201,7 +201,11 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 			}
 			words := make([]string, 0, len(line.Words))
 			for _, word := range line.Words {
-				words = append(words, fmt.Sprintf("%q@(%g,%g,%g)", word.Text, word.BBox.X, word.BBox.Y, word.BBox.Width))
+				characters := make([]string, 0, len(word.Chars))
+				for _, character := range word.Chars {
+					characters = append(characters, fmt.Sprintf("%q@(%g,%g)", character.Char, character.BBox.X, character.BBox.Width))
+				}
+				words = append(words, fmt.Sprintf("%q@(%g,%g,%g) chars=%q", word.Text, word.BBox.X, word.BBox.Y, word.BBox.Width, characters))
 			}
 			snapshots = append(snapshots, fmt.Sprintf("page %d line %q words %q", pageIndex+1, line.Text, words))
 		}
@@ -298,9 +302,9 @@ func TestNativeSNMIPublicationTimestampCleanup(t *testing.T) {
 	}
 	value := "04.12.2026 12:12"
 	extracted := ExtractedText{
-		FullText: "Article title\n\nPublished " + value,
-		HTML:     "<h2>Article title</h2>\n<p>Published " + value + "</p>",
-		Markdown: "## Article title\n\nPublished " + value,
+		FullText:  "Article title\n\nPublished " + value,
+		HTML:      "<h2>Article title</h2>\n<p>Published " + value + "</p>",
+		Markdown:  "## Article title\n\nPublished " + value,
 		FirstPage: "Article title\nPublished " + value,
 		PageCount: 1,
 	}

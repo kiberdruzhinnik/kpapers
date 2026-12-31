@@ -50,11 +50,13 @@ func OpenDocument(content []byte) (*Document, error) {
 	if native == nil {
 		return nil, errors.New("pdf_oxide returned an empty document")
 	}
-	return &Document{reader: nativeDocument{document: native}, content: content}, nil
+	return &Document{reader: nativeDocument{document: native, content: content, recovery: &nativeTextRecovery{}}, content: content}, nil
 }
 
 type nativeDocument struct {
 	document *pdfoxide.PdfDocument
+	content  []byte
+	recovery *nativeTextRecovery
 }
 
 func (document nativeDocument) Close() error {
@@ -144,7 +146,11 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 		}
 	}
 	repairPageText(page.Lines, links)
-	if hasReplacementCharacter {
+	if hasReplacementCharacter || page.Consistency.MissingCharacters > 0 {
+		recovered := document.recovery.repairPage(page.Lines, document.content, index)
+		if recovered > 0 {
+			slog.Info("PDF source glyph mapping recovered", "event", "pdf_source_glyph_mapping_recovered", "page", index+1, "words", recovered)
+		}
 		markdown, markdownErr := document.document.ToMarkdown(index)
 		if markdownErr != nil {
 			slog.Warn("PDF Markdown link repair failed", "event", "pdf_markdown_link_repair_failed", "page", index+1, "error", markdownErr.Error())
