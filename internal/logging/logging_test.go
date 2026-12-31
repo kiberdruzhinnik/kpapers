@@ -6,8 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -102,31 +100,6 @@ func TestSafeErrorSummaryFallsBackForSensitiveInput(t *testing.T) {
 		if got := SafeErrorSummary(message); got != "provider operation failed" {
 			t.Errorf("SafeErrorSummary(%q) = %q", message, got)
 		}
-	}
-}
-
-func TestRequestLogRecordsPathWithoutQuerySecrets(t *testing.T) {
-	logs := CaptureLogs(func() {
-		handler := RequestLog(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			writer.WriteHeader(http.StatusNoContent)
-		}))
-		request := httptest.NewRequest(http.MethodGet, "/api/login?password=query-secret", nil)
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusNoContent {
-			t.Fatalf("response status = %d", recorder.Code)
-		}
-	})
-	events := JSONEvents(t, logs)
-	if len(events) != 1 {
-		t.Fatalf("event count = %d", len(events))
-	}
-	got := fields(t, events[0])
-	if got["event"] != "http_request" || got["method"] != "GET" || got["path"] != "/api/login" || got["status"] != float64(http.StatusNoContent) {
-		t.Errorf("request event fields = %#v", got)
-	}
-	if strings.Contains(logs, "query-secret") || strings.Contains(logs, "password") {
-		t.Fatalf("request event leaked query: %s", logs)
 	}
 }
 

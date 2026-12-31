@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -195,43 +194,4 @@ func looksSensitive(token string) bool {
 		}
 	}
 	return false
-}
-
-// RequestLog logs request completion using URL.Path only, omitting query
-// strings, request headers, cookies, and body contents.
-func RequestLog(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		started := time.Now()
-		tracked := &statusWriter{ResponseWriter: writer, status: http.StatusOK}
-		next.ServeHTTP(tracked, request)
-		slog.Info("request completed",
-			"event", "http_request",
-			"method", request.Method,
-			"path", request.URL.Path,
-			"status", tracked.status,
-			"duration_ms", uint64(time.Since(started).Milliseconds()),
-		)
-	})
-}
-
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-	wrote  bool
-}
-
-func (w *statusWriter) WriteHeader(status int) {
-	if w.wrote {
-		return
-	}
-	w.wrote = true
-	w.status = status
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *statusWriter) Write(data []byte) (int, error) {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	return w.ResponseWriter.Write(data)
 }
