@@ -114,11 +114,18 @@ func isRussianWord(word string) bool {
 	return true
 }
 
+func isWordHyphenPredecessor(character rune) bool {
+	return unicode.IsLetter(character) || unicode.IsDigit(character)
+}
+
 func hyphenatedLineContinuation(previous, next string) bool {
 	previous = strings.TrimRightFunc(previous, unicode.IsSpace)
 	next = strings.TrimLeftFunc(next, unicode.IsSpace)
 	previousRunes := []rune(previous)
-	if len(previousRunes) == 0 || !isLineHyphen(previousRunes[len(previousRunes)-1]) {
+	if len(previousRunes) < 2 || !isLineHyphen(previousRunes[len(previousRunes)-1]) {
+		return false
+	}
+	if !isWordHyphenPredecessor(previousRunes[len(previousRunes)-2]) {
 		return false
 	}
 	nextRunes := []rune(next)

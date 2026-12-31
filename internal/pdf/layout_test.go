@@ -1,6 +1,9 @@
 package pdf
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTextLinesToStyledLinesRestoresSpanStylesAndFallback(t *testing.T) {
 	word := WordFromChars([]TextChar{
@@ -667,4 +670,64 @@ func decimalTestWord(text string, x, width, size float32) Word {
 	word := WordFromChars(chars)
 	word.BBox = NewRect(x, 0, width, size)
 	return word
+}
+
+func TestStandaloneDashAfterQuestionMarkKeepsSpaceAndParagraphBreak(t *testing.T) {
+	quoteText := "— Мир может быть непознаваем, но быть при этом вполне материален?-"
+	nextText := "но, если будем интеллектуально последовательны"
+
+	quote := testStyledLine(quoteText, 15, 85, 500, false, true)
+	next := testStyledLine(nextText, 15, 85, 500, false, false)
+	next.GapBefore = 35
+	pages := [][]StyledLine{{quote, next}}
+
+	wantHTML := "<p><em>" + quoteText + "</em></p>\n<p>" + nextText + "</p>"
+	if got := LinesToHTML(pages); got != wantHTML {
+		t.Errorf("large-gap HTML = %q, want %q", got, wantHTML)
+	}
+	if got := pagesToText(pages); got != quoteText+"\n\n"+nextText {
+		t.Errorf("large-gap FullText = %q", got)
+	}
+	markdown := HTMLToMarkdown(LinesToHTML(pages))
+	if !strings.Contains(markdown, "_— Мир") || strings.Contains(markdown, "?-_но") {
+		t.Errorf("Markdown emphasis delimiter broken: %q", markdown)
+	}
+
+	normalGapNext := next
+	normalGapNext.GapBefore = 20
+	normalPages := [][]StyledLine{{quote, normalGapNext}}
+	normalHTML := LinesToHTML(normalPages)
+	if strings.Contains(normalHTML, "?-но") || strings.Contains(normalHTML, "?но") {
+		t.Errorf("normal-gap HTML glued words across standalone dash: %q", normalHTML)
+	}
+	if !strings.Contains(normalHTML, "</em> но,") && !strings.Contains(normalHTML, "</em> но") {
+		t.Errorf("normal-gap HTML missing separator space: %q", normalHTML)
+	}
+	if got := pagesToText(normalPages); strings.Contains(got, "?-но") || strings.Contains(got, "?но") {
+		t.Errorf("normal-gap FullText glued words: %q", got)
+	}
+}
+
+func TestTextLinesToStyledLinesKeepsWordHyphenUnspaced(t *testing.T) {
+	makeWord := func(text string, x, width float32, sequence uint64) Word {
+		runes := []rune(text)
+		chars := make([]TextChar, 0, len(runes))
+		charWidth := width / float32(len(runes))
+		for index, character := range runes {
+			chars = append(chars, TextChar{
+				Char: character, BBox: NewRect(x+float32(index)*charWidth, 0, charWidth, 15),
+				FontSize: 15, FontWeight: FontWeightNormal, IsItalic: true, Sequence: sequence,
+			})
+		}
+		return WordFromChars(chars)
+	}
+	for _, parts := range [][2]string{{"30", "-"}, {"по", "-"}} {
+		hyphenLine := TextLineFromWords([]Word{
+			makeWord(parts[0], 0, 20, 40),
+			makeWord(parts[1], 20, 5, 41),
+		})
+		if got := textLinesToStyledLines([]TextLine{hyphenLine})[0].Text(); got != parts[0]+parts[1] {
+			t.Errorf("attached hyphen spacing = %q, want %q", got, parts[0]+parts[1])
+		}
+	}
 }

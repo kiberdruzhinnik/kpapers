@@ -1,5 +1,7 @@
 package pdf
 
+import "strings"
+
 import "testing"
 
 func TestBuildPageLayoutAssignsWordsAndCharactersToLines(t *testing.T) {
@@ -97,5 +99,57 @@ func TestParseStructuredFontStylesMergesRepeatedFonts(t *testing.T) {
 	}
 	if styles["Body"] != (FontStyle{Bold: true, Italic: true}) || styles["Legacy"] != (FontStyle{Bold: true}) || len(styles) != 2 {
 		t.Fatalf("font styles = %#v", styles)
+	}
+}
+
+func TestBuildWordStrokeBoldRenderModesPropagateToRuns(t *testing.T) {
+	styledWord := func(text string, x, width float32, sequence uint64, renderMode uint8, metaBold bool) Word {
+		runes := []rune(text)
+		chars := make([]nativeCharRecord, 0, len(runes))
+		charWidth := width / float32(len(runes))
+		for index, character := range runes {
+			chars = append(chars, nativeCharRecord{
+				Char: character, BBox: NewRect(x+float32(index)*charWidth, 0, charWidth, 12),
+				FontName: "BodyLight", FontSize: 12, Sequence: sequence, RenderMode: renderMode,
+			})
+		}
+		styles := map[string]FontStyle{}
+		if metaBold {
+			styles["BodyLight"] = FontStyle{Bold: true}
+		}
+		word, _ := buildWord(nativeWordRecord{
+			Text: text, BBox: NewRect(x, 0, width, 12), FontName: "BodyLight", FontSize: 12, Sequence: sequence, Bold: metaBold,
+		}, chars, styles)
+		return word
+	}
+
+	words := []Word{
+		styledWord("А как я могу сравнивать", 0, 180, 30, 0, false),
+		styledWord("свой нынешний труд", 186, 140, 33, 2, false),
+	}
+	line := textLinesToStyledLines([]TextLine{TextLineFromWords(words)})
+	html := LinesToHTML([][]StyledLine{line})
+	if html != "<p>А как я могу сравнивать <strong>свой нынешний труд</strong></p>" {
+		t.Errorf("inline stroke-bold HTML = %q", html)
+	}
+	if md := HTMLToMarkdown(html); md != "А как я могу сравнивать **свой нынешний труд**" {
+		t.Errorf("inline stroke-bold Markdown = %q", md)
+	}
+
+	merged := textLinesToStyledLines([]TextLine{TextLineFromWords([]Word{
+		styledWord("один", 0, 40, 10, 0, true),
+		styledWord("два", 45, 40, 11, 2, false),
+		styledWord("три", 90, 40, 12, 6, false),
+	})})
+	mergedHTML := LinesToHTML([][]StyledLine{merged})
+	if mergedHTML != "<p><strong>один два три</strong></p>" || strings.Contains(mergedHTML, "<strong><strong>") {
+		t.Errorf("merged metadata+stroke bold HTML = %q", mergedHTML)
+	}
+
+	invisibleMode := textLinesToStyledLines([]TextLine{TextLineFromWords([]Word{
+		styledWord("обычный", 0, 70, 20, 3, false),
+	})})
+	if got := LinesToHTML([][]StyledLine{invisibleMode}); strings.Contains(got, "<strong>") {
+		t.Errorf("RenderMode 3 produced bold: %q", got)
 	}
 }

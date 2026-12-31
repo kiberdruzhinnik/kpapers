@@ -204,7 +204,7 @@ func buildWord(record nativeWordRecord, characters []nativeCharRecord, styles ma
 			BBox:            character.BBox,
 			FontName:        character.FontName,
 			FontSize:        character.FontSize,
-			FontWeight:      boolFontWeight(style.Bold),
+			FontWeight:      boolFontWeight(style.Bold || character.RenderMode == 2 || character.RenderMode == 6),
 			IsItalic:        style.Italic,
 			Color:           character.Color,
 			StrokeColor:     character.StrokeColor,

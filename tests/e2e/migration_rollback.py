@@ -305,11 +305,11 @@ def wait_for_refresh(data_dir: Path, expected: str) -> dict[str, object]:
     while time.monotonic() < deadline:
         last = refresh_state(data_dir)
         if expected == "success" and last.get("job_status") == "completed":
-            if str(last.get("fingerprint", "")).startswith("pdf-text-v60:pdf_oxide:") and last.get(
+            if str(last.get("fingerprint", "")).startswith("pdf-text-v61:pdf_oxide:") and last.get(
                 "month_result"
             ) == "success":
                 return last
-            raise AssertionError(f"Go refresh completed without v60 cache fingerprint: {last!r}")
+            raise AssertionError(f"Go refresh completed without v61 cache fingerprint: {last!r}")
         if expected == "failure" and last.get("month_result") == "failure":
             return last
         time.sleep(2)

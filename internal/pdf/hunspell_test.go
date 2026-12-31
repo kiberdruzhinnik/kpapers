@@ -1,6 +1,9 @@
 package pdf
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestInitializeHunspellLoadsEmbeddedRussianDictionary(t *testing.T) {
 	if err := InitializeHunspell(); err != nil {
@@ -105,4 +108,42 @@ func runsText(runs []StyledRun) string {
 		text += run.Text
 	}
 	return text
+}
+
+func TestHyphenatedLineContinuationRequiresAlphanumericStem(t *testing.T) {
+	if err := InitializeHunspell(); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		previous, next string
+		want           bool
+	}{
+		{"пристрасти-", "лись", true},
+		{"18-", "летняя", true},
+		{"30-", "летней", true},
+		{"во-", "вторых", true},
+		{"Украина-", "Россия", true},
+		{"материален? -", "но,", false},
+		{"вопрос?-", "но,", false},
+		{"«цитата» -", "продолжение", false},
+		{"-", "лись", false},
+	} {
+		if got := hyphenatedLineContinuation(test.previous, test.next); got != test.want {
+			t.Errorf("hyphenatedLineContinuation(%q, %q) = %t, want %t", test.previous, test.next, got, test.want)
+		}
+	}
+}
+
+func TestPushLineSeparatorDoesNotGlueStandaloneDashToNextLine(t *testing.T) {
+	runs := []StyledRun{{Text: "— Мир может быть вполне материален? -", Italic: true}}
+	next := []StyledRun{{Text: "но, если будем последовательны", Italic: false}}
+	pushLineSeparator(&runs, next)
+	appendRuns(&runs, next)
+	got := runsText(runs)
+	if strings.Contains(got, "?-но") || strings.Contains(got, "?но") {
+		t.Fatalf("standalone dash glued to next line: %q", got)
+	}
+	if !strings.Contains(got, "материален? - но,") {
+		t.Fatalf("separator space missing around standalone dash: %q", got)
+	}
 }

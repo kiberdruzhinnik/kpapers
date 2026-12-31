@@ -10,7 +10,7 @@ Image processing uses Go's standard `image/jpeg` encoder at quality 80 and `gola
 
 The publication pipeline removes recognized boundary advertisements, printed page labels, and Sponsr publication chrome; applies filename-based title recovery and promotional classification; and emits escaped HTML with the application's fixed tag policy. Raw HTML and unsafe links from extracted content are not published.
 
-Cache identity includes the `pdf_oxide` engine identity and processing revision 60 (`pdf-text-v60`). A change to either causes the next refresh to process the source PDF again. If conversion fails, the last successful cached content remains available.
+Cache identity includes the `pdf_oxide` engine identity and processing revision 61 (`pdf-text-v61`). A change to either causes the next refresh to process the source PDF again. If conversion fails, the last successful cached content remains available.
 
 ## Limits and failures
 
