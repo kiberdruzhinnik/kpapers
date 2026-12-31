@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           workspace="$(cygpath -u "$GITHUB_WORKSPACE")"
-          go_exe_windows="$(cmd.exe /c where go 2>/dev/null | tr -d '\r' | head -n 1 || true)"
+          go_exe_windows="$(where.exe go 2>/dev/null | tr -d '\r' | head -n 1 || true)"
           if [[ -z "$go_exe_windows" ]]; then
             echo "Go from actions/setup-go was not found on the Windows PATH" >&2
             exit 1
@@ -144,6 +144,7 @@ jobs:
           [[ "$(uname -m)" == arm64 ]]
           go build -trimpath -tags pdf_oxide_native,netgo,osusergo -o .native-output/${{ matrix.binary }} ./cmd/kpapers-extract
           otool -L .native-output/${{ matrix.binary }} | tail -n +2 | while IFS= read -r dependency; do
+            dependency="${dependency#"${dependency%%[![:space:]]*}"}"
             dependency="${dependency%% (*}"
             case "$dependency" in
               /System/Library/*|/usr/lib/*) ;;
