@@ -2,8 +2,10 @@
 package support
 
 import (
+	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,6 +40,20 @@ func AssertGolden(name string, actual []byte) error {
 	return CheckGolden(path, actual)
 }
 
+func AssertZipGolden(name string, actual []byte) error {
+	path := GoldenPath(name)
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("create golden directory: %w", err)
+		}
+		if err := os.WriteFile(path, actual, 0o644); err != nil {
+			return fmt.Errorf("write golden file: %w", err)
+		}
+		return nil
+	}
+	return CheckZipGolden(path, actual)
+}
+
 func CheckGolden(path string, actual []byte) error {
 	expected, err := os.ReadFile(path)
 	if err != nil {
@@ -47,6 +63,61 @@ func CheckGolden(path string, actual []byte) error {
 		return nil
 	}
 	return fmt.Errorf("golden mismatch for %s\n%s\nrun with UPDATE_GOLDEN=1 to accept an intentional change", path, DiffReport(expected, actual))
+}
+
+func CheckZipGolden(path string, actual []byte) error {
+	expected, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("missing golden ZIP %s (%v); run with UPDATE_GOLDEN=1 to create it", path, err)
+	}
+	expectedEntries, expectedNames, err := zipEntries(expected)
+	if err != nil {
+		return fmt.Errorf("read golden ZIP %s: %w", path, err)
+	}
+	actualEntries, actualNames, err := zipEntries(actual)
+	if err != nil {
+		return fmt.Errorf("read actual ZIP for %s: %w", path, err)
+	}
+	if strings.Join(expectedNames, "\n") != strings.Join(actualNames, "\n") {
+		return fmt.Errorf("ZIP golden mismatch for %s: entry names differ\nexpected: %q\nactual: %q", path, expectedNames, actualNames)
+	}
+	var report strings.Builder
+	for _, name := range expectedNames {
+		if bytes.Equal(expectedEntries[name], actualEntries[name]) {
+			continue
+		}
+		fmt.Fprintf(&report, "entry %s:\n%s\n", name, DiffReport(expectedEntries[name], actualEntries[name]))
+	}
+	if report.Len() > 0 {
+		return fmt.Errorf("ZIP golden mismatch for %s\n%s", path, strings.TrimRight(report.String(), "\n"))
+	}
+	return nil
+}
+
+func zipEntries(content []byte) (map[string][]byte, []string, error) {
+	archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+	if err != nil {
+		return nil, nil, err
+	}
+	entries := make(map[string][]byte, len(archive.File))
+	names := make([]string, 0, len(archive.File))
+	for _, file := range archive.File {
+		reader, err := file.Open()
+		if err != nil {
+			return nil, nil, err
+		}
+		entry, readErr := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		if closeErr != nil {
+			return nil, nil, closeErr
+		}
+		entries[file.Name] = entry
+		names = append(names, file.Name)
+	}
+	return entries, names, nil
 }
 
 func DiffReport(expected, actual []byte) string {

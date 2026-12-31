@@ -1,6 +1,9 @@
 package support
 
 import (
+	"archive/zip"
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,4 +46,41 @@ func TestCheckGoldenReportsDifferencesAndMissingFiles(t *testing.T) {
 	if err := CheckGolden(missing, []byte("anything")); err == nil || !strings.Contains(err.Error(), "missing golden file") {
 		t.Fatalf("missing golden error = %v", err)
 	}
+}
+
+func TestCheckZipGoldenComparesEntryNamesAndContents(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "sample.zip")
+	expected := testZip(t, zip.Deflate, "alpha\nbeta\n")
+	if err := os.WriteFile(path, expected, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actual := testZip(t, zip.Store, "alpha\nbeta\n")
+	if bytes.Equal(expected, actual) {
+		t.Fatal("test ZIPs unexpectedly have identical raw representations")
+	}
+	if err := CheckZipGolden(path, actual); err != nil {
+		t.Fatalf("equivalent ZIP entries mismatch: %v", err)
+	}
+	changed := testZip(t, zip.Store, "alpha\nBETA\n")
+	if err := CheckZipGolden(path, changed); err == nil || !strings.Contains(err.Error(), "first difference at line 2") {
+		t.Fatalf("changed ZIP entry error = %v", err)
+	}
+}
+
+func testZip(t *testing.T, method uint16, content string) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	file, err := writer.CreateHeader(&zip.FileHeader{Name: "nested/file.txt", Method: method})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(nil), buffer.Bytes()...)
 }

@@ -1,14 +1,8 @@
 package tests
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"database/sql"
-	"fmt"
-	"io"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -67,8 +61,8 @@ func TestRSSAndExportGoldensMatchFixedCorpus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("export %s: %v", test.name, err)
 		}
-		if err := support.AssertGolden("output/export/"+test.name, archive); err != nil {
-			t.Fatalf("export golden %s: %v\n%s", test.name, err, outputZipGoldenDifference("output/export/"+test.name, archive))
+		if err := support.AssertZipGolden("output/export/"+test.name, archive); err != nil {
+			t.Fatalf("export golden %s: %v", test.name, err)
 		}
 		if test.name == "feed-alpha-2026-12.zip" {
 			_, repeated, err := export.Assemble(context.Background(), database, test.scope, outputGoldenFormatter{})
@@ -77,61 +71,6 @@ func TestRSSAndExportGoldensMatchFixedCorpus(t *testing.T) {
 			}
 		}
 	}
-}
-
-func outputZipGoldenDifference(name string, actual []byte) string {
-	expected, err := os.ReadFile(support.GoldenPath(name))
-	if err != nil {
-		return fmt.Sprintf("read expected ZIP: %v", err)
-	}
-	expectedEntries, expectedNames, err := outputZipEntries(expected)
-	if err != nil {
-		return fmt.Sprintf("read expected ZIP entries: %v", err)
-	}
-	actualEntries, actualNames, err := outputZipEntries(actual)
-	if err != nil {
-		return fmt.Sprintf("read actual ZIP entries: %v", err)
-	}
-	if strings.Join(expectedNames, "\n") != strings.Join(actualNames, "\n") {
-		return fmt.Sprintf("ZIP entry names differ\nexpected: %q\nactual: %q", expectedNames, actualNames)
-	}
-	var report strings.Builder
-	for _, entryName := range expectedNames {
-		if bytes.Equal(expectedEntries[entryName], actualEntries[entryName]) {
-			continue
-		}
-		fmt.Fprintf(&report, "entry %s:\n%s\n", entryName, support.DiffReport(expectedEntries[entryName], actualEntries[entryName]))
-	}
-	if report.Len() == 0 {
-		return "ZIP entry names and contents match; only the raw compressed archive bytes differ."
-	}
-	return strings.TrimRight(report.String(), "\n")
-}
-
-func outputZipEntries(content []byte) (map[string][]byte, []string, error) {
-	archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
-	if err != nil {
-		return nil, nil, err
-	}
-	entries := make(map[string][]byte, len(archive.File))
-	names := make([]string, 0, len(archive.File))
-	for _, file := range archive.File {
-		reader, err := file.Open()
-		if err != nil {
-			return nil, nil, err
-		}
-		entry, readErr := io.ReadAll(reader)
-		closeErr := reader.Close()
-		if readErr != nil {
-			return nil, nil, readErr
-		}
-		if closeErr != nil {
-			return nil, nil, closeErr
-		}
-		entries[file.Name] = entry
-		names = append(names, file.Name)
-	}
-	return entries, names, nil
 }
 
 func seedOutputGoldenCorpus(t *testing.T, database *sql.DB) {
