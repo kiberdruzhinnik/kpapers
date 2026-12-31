@@ -166,7 +166,7 @@ c.close()
             "python:3.13-alpine",
             "python",
             "-c",
-            "import os; os.chown('/data',568,568); os.chown('/data/kpapers.sqlite',568,568)",
+            "import os; os.chmod('/data',0o777); os.chown('/data/kpapers.sqlite',568,568)",
         ]
     )
 

@@ -112,14 +112,10 @@ jobs:
         run: |
           set -euo pipefail
           workspace="$(cygpath -u "$GITHUB_WORKSPACE")"
-          go_exe_windows="$(where.exe go 2>/dev/null | tr -d '\r' | head -n 1 || true)"
-          if [[ -z "$go_exe_windows" ]]; then
-            echo "Go from actions/setup-go was not found on the Windows PATH" >&2
-            exit 1
-          fi
-          go_exe="$(cygpath -u "$go_exe_windows")"
+          tool_cache="$(cygpath -u "$RUNNER_TOOL_CACHE")"
+          go_exe="${tool_cache}/go/1.27.5/x64/bin/go.exe"
           if [[ ! -x "$go_exe" ]]; then
-            echo "Go executable resolved from Windows PATH is not executable: $go_exe" >&2
+            echo "Go from actions/setup-go was not found in the Windows tool cache: $go_exe" >&2
             exit 1
           fi
           "$go_exe" version
