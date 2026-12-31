@@ -24,6 +24,7 @@ Constraints from main specs that shape the design (see proposal.md for motivatio
 - Keep `pdf_oxide` 0.3.82 unmodified as the extraction engine via the matching stock `pdfoxide` v0.3.82 cgo bindings. Source the native engine from crates.io and pin its checksum and transitive Cargo lockfile; keep the shipped Linux/Windows binaries statically linked and the API/extractor runtime images on Alpine without extra installed packages.
 - Preserve orange-quote-rule blockquotes and bold/italic semantics to the maximum extent achievable with stock `pdfoxide` Go APIs via pure-Go mitigations; isolate and review all accepted Option B / pure-Go output drift explicitly rather than silently re-baselining.
 - Make baseline parity and every golden change verifiable by automated differential harnesses, plus unmodified Python/Playwright black-box e2e gates (with only the minimal Alpine-specific adjustment to the TrueNAS negative temp-path case).
+- Publish API/web container images automatically on main and version-tag pushes; publish the extractor container only by a manual dispatch that runs only its matrix entry.
 
 **Non-Goals:**
 
@@ -184,6 +185,10 @@ Multi-stage builds for both `Dockerfile.api` and `Dockerfile.extractor`:
 - TrueNAS Compose deployment files (`deploy/truenas/`, `compose.yaml`, `compose.e2e.yaml`, `compose.ui-e2e.yaml`) reference `API_URL`, ports, volumes, UID:GID — check compose healthcheck paths (`CMD` healthcheck uses binary so unchanged).
 - Update `tests/e2e/truenas_rss_temp_storage.py` negative step for Alpine: override `SQLITE_TMPDIR` and `TMPDIR` with `/nonexistent-kpapers-tmp`, make the API root filesystem read-only, and mount `/tmp` read-only so SQLite cannot fall back to Alpine's writable `/tmp`; keep the `/data` bind mount writable. Then restore the normal Compose config and assert HTTP 200 + all 142 items as before. The UID 568 spike confirmed the missing-directory query fails with `disk I/O error (6410)` when `/tmp` is also read-only.
 - Standalone extractor CI workflow (`.github/workflows/build-extractor-binaries.yml`): keep 3 artifacts (`linux-amd64`, `windows-amd64` with `.exe`, `macos-arm64`) and static-link flags (Linux musl static via musl native build of `libpdf_oxide.a` + `musl-gcc` — on `ubuntu-latest` use `musl-tools` and cargo `x86_64-unknown-linux-musl` target for Stage A; Windows via mingw-w64 gcc + MinGW `libpdf_oxide.a` and `-static-libgcc -static` to avoid MinGW runtime DLLs; macOS links Apple system frameworks — allowed as system libraries). `docs/ci-workflows.md`, `docs/pdf-extractor-cli.md` ("Run from a Rust checkout" section -> Go build commands), `docs/deployment.md`, `docs/operator-guide.md`, `docs/refresh-and-cache.md` (`pdf_oxide` cache revision description), and `docs/testing.md` updated as each group's code lands (not deferred to final group).
+
+### D10. Manual-only extractor image publication
+
+Keep the existing `publish-containers.yml` workflow and add `workflow_dispatch` to it. Gate its existing image matrix by event: pushes to `main` and version tags build/scan/publish only `kpapers-api` and `kpapers-web`; a manual dispatch builds/scans/publishes only `kpapers-extractor`. Preserve metadata tag generation from the selected ref, `linux/amd64` as the sole platform, and the shared `extractor` BuildKit cache scope. Do not add a second publishing workflow or let a manual dispatch publish API/web images. The separate `build-extractor-binaries.yml` workflow remains available for manually building downloadable platform binaries.
 
 ## Risks / Trade-offs
 

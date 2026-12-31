@@ -4,33 +4,36 @@ on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  select_images:
+    name: Select images for trigger
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Select image matrix
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          matrix="$(bash scripts/container-publish-matrix.sh "$EVENT_NAME")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and publish ${{ matrix.image }}
+    needs: select_images
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - image: kpapers-api
-            cache_scope: api
-            context: .
-            file: Dockerfile.api
-          - image: kpapers-web
-            cache_scope: web
-            context: ./web
-            file: ./web/Dockerfile
-          - image: kpapers-extractor
-            cache_scope: extractor
-            context: .
-            file: Dockerfile.extractor
+      matrix: ${{ fromJSON(needs.select_images.outputs.matrix) }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -122,13 +125,13 @@ jobs:
           done <<< "$IMAGE_TAGS"
 
       - name: Publish amd64 extractor image
-        if: success() && matrix.image == 'kpapers-extractor'
+        if: success() && github.event_name == 'workflow_dispatch' && matrix.image == 'kpapers-extractor'
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }}

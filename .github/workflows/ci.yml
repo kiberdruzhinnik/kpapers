@@ -25,6 +25,30 @@ jobs:
         with:
           go-version: 1.27.5
 
+      - name: Lint container publishing workflow
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/publish-containers.yml
+
+      - name: Verify container publishing event matrix
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          expected = {
+              "push": ["kpapers-api", "kpapers-web"],
+              "workflow_dispatch": ["kpapers-extractor"],
+          }
+          for event, expected_images in expected.items():
+              output = subprocess.check_output(
+                  ["bash", "scripts/container-publish-matrix.sh", event], text=True
+              )
+              actual_images = [entry["image"] for entry in json.loads(output)["include"]]
+              if actual_images != expected_images:
+                  raise SystemExit(
+                      f"{event} selected {actual_images}, expected {expected_images}"
+                  )
+          PY
+
       - name: Resolve Go module and list packages
         run: |
           go mod tidy

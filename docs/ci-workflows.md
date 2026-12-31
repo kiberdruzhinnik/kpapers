@@ -8,7 +8,8 @@ GitHub Actions is the validation path for the Go migration. The workflow map is:
 | Pull request to `main` | `code-quality.yml` | ShellCheck, Ruff for Python E2E scripts, Semgrep, and Trivy filesystem scan. Go and native PDF test suites run in `ci.yml`. |
 | Pull request, weekly schedule, or manual dispatch | `fuzz-smoke.yml` | Bounded Go fuzzing for untrusted inputs and native PDF extraction. PR runs use short smoke windows; scheduled/manual runs retain longer fuzz output. |
 | Pull request or manual dispatch | `build-extractor-binaries.yml` | Static Linux amd64 and Windows amd64 extractors and the macOS arm64 extractor, uploaded with the established artifact names. |
-| Push to `main` or a `v*.*.*` tag | `publish-containers.yml` | Build, scan, and publish the API, web, and extractor images for `linux/amd64`. |
+| Push to `main` or a `v*.*.*` tag | `publish-containers.yml` | Build, scan, and publish the API and web images for `linux/amd64`. |
+| Manual dispatch | `publish-containers.yml` | Build, scan, and publish only the extractor image for `linux/amd64`; API and web jobs are skipped. |
 
 ## Go and native PDF checks
 
@@ -31,6 +32,8 @@ The browser/RSS integration job builds production API, web, and extractor images
 `Dockerfile.api` and `Dockerfile.extractor` build `pdf_oxide` as a musl static library, then build Go with cgo and external static linking. Runtime images use Alpine, UID:GID `568:568`, and writable `/data` or `/output` directories. The API embeds TLS roots with `golang.org/x/crypto/x509roots/fallback` rather than installing a CA package.
 
 The frontend job uses Node.js 22, `npm ci`, lint, and unit tests. The web image build remains independent of the API and is published with the existing `linux/amd64` layout.
+
+The extractor container is published manually from the Actions page by running `Publish containers` with the desired branch or version tag selected. That dispatch runs only the `kpapers-extractor` matrix entry; ordinary main and version-tag pushes publish API/web without building or publishing the extractor container. The separately downloadable Linux, Windows, and macOS binaries remain available through `build-extractor-binaries.yml`.
 
 ## Reproducing checks
 
