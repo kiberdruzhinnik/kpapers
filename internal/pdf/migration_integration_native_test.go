@@ -204,6 +204,10 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 		if sourceErr != nil {
 			t.Fatalf("read CrimsonAnalytics source page %d: %v", pageIndex+1, sourceErr)
 		}
+		nativeMarkdown, markdownErr := reader.document.ToMarkdown(pageIndex)
+		if markdownErr != nil {
+			t.Fatalf("read CrimsonAnalytics native Markdown page %d: %v", pageIndex+1, markdownErr)
+		}
 		for _, line := range page.Lines {
 			if !strings.Contains(line.Text, "работодателей") && !strings.Contains(line.Text, "фиксированным доходом") {
 				continue
@@ -256,7 +260,7 @@ func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
 				}
 				snapshots = append(snapshots, fmt.Sprintf("page %d source text near word=%q source word=%q glyph candidate=%q/%t",
 					pageIndex+1, recoveryTestExcerpt(sourcePage.Text(), needle), sourceWord, candidate, candidateOK)+
-					fmt.Sprintf(" nearby source glyphs=%q", nearbyGlyphs))
+					fmt.Sprintf(" nearby source glyphs=%q native Markdown near word=%q", nearbyGlyphs, recoveryTestExcerpt(nativeMarkdown, needle)))
 			}
 		}
 	}
