@@ -146,10 +146,10 @@ func (document nativeDocument) ExtractPage(index int) (PageLayout, error) {
 		}
 	}
 	repairPageText(page.Lines, links)
-	if hasReplacementCharacter || page.Consistency.MissingCharacters > 0 {
+	if hasReplacementCharacter || page.Consistency.MissingCharacters > 0 || needsSourceSpacingRecovery(page.Lines) {
 		recovered := document.recovery.repairPage(page.Lines, document.content, index)
 		if recovered > 0 {
-			slog.Info("PDF source glyph mapping recovered", "event", "pdf_source_glyph_mapping_recovered", "page", index+1, "words", recovered)
+			slog.Info("PDF source recovery applied", "event", "pdf_source_recovery_applied", "page", index+1, "repairs", recovered)
 		}
 		markdown, markdownErr := document.document.ToMarkdown(index)
 		if markdownErr != nil {

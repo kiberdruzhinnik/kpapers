@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode"
+	"unicode/utf8"
 
 	sourcepdf "github.com/giraffesyo/pdf"
 )
@@ -21,6 +22,18 @@ type nativeTextRecovery struct {
 	document  *sourcepdf.Document
 	err       error
 	recovered atomic.Int64
+}
+
+func needsSourceSpacingRecovery(lines []TextLine) bool {
+	for _, line := range lines {
+		for _, word := range line.Words {
+			if len([]rune(word.Text)) >= 8 &&
+				(strings.Contains(word.Text, "/") || strings.ContainsAny(word.Text, "\"'")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (recovery *nativeTextRecovery) sourcePage(content []byte, pageIndex int) (sourcepdf.Page, error) {
@@ -41,7 +54,8 @@ func (recovery *nativeTextRecovery) repairPage(lines []TextLine, content []byte,
 	if err != nil {
 		return 0
 	}
-	pageText := normalizeRecoveryWhitespace(page.Text())
+	sourceText := page.Text()
+	pageText := normalizeRecoveryWhitespace(sourceText)
 	repaired := 0
 	for lineIndex := range lines {
 		for wordIndex := 0; wordIndex < len(lines[lineIndex].Words); wordIndex++ {
@@ -54,9 +68,167 @@ func (recovery *nativeTextRecovery) repairPage(lines []TextLine, content []byte,
 			repaired++
 		}
 	}
-	repaired += repairWrappedURLsFromSourceText(lines, page.Text())
+	repaired += repairWrappedURLsFromSourceText(lines, sourceText)
+	repaired += repairSourceWordSpacing(lines, sourceText)
 	recovery.recovered.Add(int64(repaired))
 	return repaired
+}
+
+// repairSourceWordSpacing uses a unique page-text match to restore spaces that
+// the native binding folded into one word. It only changes a word when the
+// source text has the same non-whitespace rune sequence and supplies an
+// internal space, so punctuation and glyph content continue to come from the
+// source PDF rather than a fixture-specific correction.
+func repairSourceWordSpacing(lines []TextLine, sourceText string) int {
+	sourceRunes := []rune(sourceText)
+	compactSource := make([]rune, 0, len(sourceRunes))
+	positions := make([]int, 0, len(sourceRunes))
+	for index, character := range sourceRunes {
+		if unicode.IsSpace(character) {
+			continue
+		}
+		compactSource = append(compactSource, character)
+		positions = append(positions, index)
+	}
+	if len(compactSource) == 0 {
+		return 0
+	}
+
+	repaired := 0
+	for lineIndex := range lines {
+		line := &lines[lineIndex]
+		lineCompact := compactWords(line.Words)
+		if len(lineCompact) < 8 {
+			continue
+		}
+		start, matches := uniqueRuneSubstring(compactSource, lineCompact)
+		if matches != 1 {
+			continue
+		}
+
+		compactOffset := 0
+		changed := false
+		words := make([]Word, 0, len(line.Words))
+		for _, word := range line.Words {
+			wordRunes := []rune(word.Text)
+			wordCompact := compactRunes(wordRunes)
+			endOffset := compactOffset + len(wordCompact)
+			if len(wordCompact) == 0 || endOffset > len(lineCompact) ||
+				!equalRunes(lineCompact[compactOffset:endOffset], wordCompact) {
+				words = append(words, word)
+				compactOffset = endOffset
+				continue
+			}
+
+			sourceWord := sourceWordSlice(sourceRunes, positions, start+compactOffset, start+endOffset)
+			parts := strings.Fields(sourceWord)
+			if len(parts) > 1 && strings.Join(parts, "") == string(wordCompact) {
+				chunks, ok := splitWordAtSourceSpaces(word, parts)
+				if ok {
+					words = append(words, chunks...)
+					repaired++
+					changed = true
+					compactOffset = endOffset
+					continue
+				}
+			}
+			words = append(words, word)
+			compactOffset = endOffset
+		}
+		if changed {
+			line.Words = words
+			line.Sync()
+		}
+	}
+	return repaired
+}
+
+func compactWords(words []Word) []rune {
+	var compact []rune
+	for _, word := range words {
+		compact = append(compact, compactRunes([]rune(word.Text))...)
+	}
+	return compact
+}
+
+func compactRunes(text []rune) []rune {
+	compact := make([]rune, 0, len(text))
+	for _, character := range text {
+		if !unicode.IsSpace(character) {
+			compact = append(compact, character)
+		}
+	}
+	return compact
+}
+
+func uniqueRuneSubstring(haystack, needle []rune) (int, int) {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return 0, 0
+	}
+	haystackText, needleText := string(haystack), string(needle)
+	first := strings.Index(haystackText, needleText)
+	if first < 0 {
+		return -1, 0
+	}
+	if strings.Index(haystackText[first+1:], needleText) >= 0 {
+		return -1, 2
+	}
+	return utf8.RuneCountInString(haystackText[:first]), 1
+}
+
+func equalRunes(left, right []rune) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func sourceWordSlice(sourceRunes []rune, positions []int, start, end int) string {
+	if start < 0 || end <= start || end > len(positions) {
+		return ""
+	}
+	first, last := positions[start], positions[end-1]
+	for _, character := range sourceRunes[first : last+1] {
+		if character == '\n' || character == '\r' {
+			return ""
+		}
+	}
+	return string(sourceRunes[first : last+1])
+}
+
+func splitWordAtSourceSpaces(word Word, parts []string) ([]Word, bool) {
+	wordRunes := []rune(word.Text)
+	if len(word.Chars) != len(wordRunes) || charsText(word.Chars) != word.Text {
+		return nil, false
+	}
+	words := make([]Word, 0, len(parts))
+	characterOffset := 0
+	for _, part := range parts {
+		count := len([]rune(part))
+		if count == 0 || characterOffset+count > len(word.Chars) {
+			return nil, false
+		}
+		chars := append([]TextChar(nil), word.Chars[characterOffset:characterOffset+count]...)
+		chunk := WordFromChars(chars)
+		chunk.HasReplacementGlyph = word.HasReplacementGlyph
+		chunk.DominantFont = word.DominantFont
+		chunk.IsBold = word.IsBold || chunk.IsBold
+		chunk.IsItalic = word.IsItalic || chunk.IsItalic
+		chunk.MCID = word.MCID
+		chunk.Sequence = chars[0].Sequence
+		chunk.PageRotationApplied = word.PageRotationApplied
+		words = append(words, chunk)
+		characterOffset += count
+	}
+	if characterOffset != len(word.Chars) {
+		return nil, false
+	}
+	return words, true
 }
 
 type positionedSourceGlyph struct {

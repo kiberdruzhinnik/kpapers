@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	goldensupport "github.com/kiberdruzhinnik/kpapers/tests/support"
 )
 
 const goldenReportMaximumPDFBytes = 25 * 1024 * 1024
@@ -76,6 +78,12 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 		}
 		if outputDir := os.Getenv("PDF_GOLDEN_OUTPUT_DIR"); outputDir != "" {
 			writeGoGoldenCandidates(t, outputDir, fixture.Path, extracted, classification)
+		}
+		for name, contents := range goGoldenOutputs(extracted, classification) {
+			goldenName := filepath.Join("extraction", strings.TrimSuffix(fixture.Path, ".pdf"), name)
+			if err := goldensupport.CheckGolden(goldensupport.GoldenPath(goldenName), []byte(contents)); err != nil {
+				t.Errorf("fixture %s: %v", fixture.Path, err)
+			}
 		}
 
 		goldenDir := filepath.Join(baselineRoot, filepath.FromSlash(strings.TrimSuffix(fixture.Path, ".pdf")))
@@ -156,18 +164,21 @@ func writeGoGoldenCandidates(t *testing.T, outputDir, fixturePath string, extrac
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatalf("create Go golden candidate directory for %s: %v", fixturePath, err)
 	}
-	outputs := map[string]string{
+	for name, contents := range goGoldenOutputs(extracted, classification) {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(contents), 0o644); err != nil {
+			t.Fatalf("write Go golden candidate %s/%s: %v", fixturePath, name, err)
+		}
+	}
+}
+
+func goGoldenOutputs(extracted ExtractedText, classification string) map[string]string {
+	return map[string]string{
 		"extracted.txt":      extracted.FullText,
 		"first-page.txt":     extracted.FirstPage,
 		"sanitized.html":     extracted.HTML,
 		"markdown.md":        extracted.Markdown,
 		"classification.txt": classification,
 		"metadata.txt":       fmt.Sprintf("page_count=%d\n", extracted.PageCount),
-	}
-	for name, contents := range outputs {
-		if err := os.WriteFile(filepath.Join(directory, name), []byte(contents), 0o644); err != nil {
-			t.Fatalf("write Go golden candidate %s/%s: %v", fixturePath, name, err)
-		}
 	}
 }
 
