@@ -11,8 +11,6 @@ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/documatrix/go-hunspell v0.1.3 h1:MVcz6KsB6r+J93PmTXFiHVQ1CBJofvFeU/xs1XV7HWo=
 github.com/documatrix/go-hunspell v0.1.3/go.mod h1:LGvueor+IgU7Qb9R/j4j49IXP1Wp0kGRakLJP3ifMEI=
-github.com/giraffesyo/pdf v0.10.0 h1:eODFiTmaK80PqBnoMLYA8bFbUILS2g8X3sq7c5jmrqE=
-github.com/giraffesyo/pdf v0.10.0/go.mod h1:D4dPdjxKzJNNKRhgtVEYGezUnXCRHw9fmDtG0mSSd80=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
@@ -23,6 +21,8 @@ github.com/gin-contrib/sse v1.2.1 h1:VAN6YEQlc6DbKmGYzSHZ72JWk5fp4gZaDwie4+bXx7s
 github.com/gin-contrib/sse v1.2.1/go.mod h1:9ivB3pROCxcwnwHvAoYaHLwNQMGmzCjgriA04TuNIAc=
 github.com/gin-gonic/gin v1.13.0 h1:a8uvyImj3VM1vHlkAuJB8f4/pr9CnhLzMrtb2+k3pM8=
 github.com/gin-gonic/gin v1.13.0/go.mod h1:DijFdufvGXd3nufnURJANBPLspsNSKf0Rsvc0ATWeRQ=
+github.com/giraffesyo/pdf v0.10.0 h1:eODFiTmaK80PqBnoMLYA8bFbUILS2g8X3sq7c5jmrqE=
+github.com/giraffesyo/pdf v0.10.0/go.mod h1:D4dPdjxKzJNNKRhgtVEYGezUnXCRHw9fmDtG0mSSd80=
 github.com/go-playground/assert/v2 v2.2.0 h1:JvknZsQTYeFEAhQwI4qEt9cyV5ONwRHC+lYKSsYSR8s=
 github.com/go-playground/assert/v2 v2.2.0/go.mod h1:VDjEfimB/XKnb+ZQfWdccd7VUvScMdVu0Titje2rxJ4=
 github.com/go-playground/locales v0.14.2 h1:d8UmcrM6Nip0hfGZKLGpAvZH37XB4TS0xzK9B56YNCY=
