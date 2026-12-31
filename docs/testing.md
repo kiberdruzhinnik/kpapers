@@ -19,11 +19,10 @@ This map ties production behavior and trust boundaries to the Go tests and GitHu
 | Check | Workflow | Evidence |
 | --- | --- | --- |
 | `scripts/check-go.sh` | `ci.yml` | Module freshness, formatting, vet, and Go tests on Go 1.27.5. |
-| Native cgo tests and static link | `ci.yml` | Tests use `pdf_oxide_native` with the verified musl archive; a fixture probe runs in Alpine and the ELF checker rejects dynamic dependencies. |
-| Docker and API integration | `ci.yml` | Production API, web, and extractor images build; static binaries, browser tests, provider/Miniflux checks, and TrueNAS temp-storage behavior are checked. |
+| Native PDF and container integration | `ci.yml` | Native-tagged Go tests use the verified musl archive; production API, web, and extractor images build; static binaries, fixture extraction, browser tests, provider/Miniflux checks, and TrueNAS temp-storage behavior are checked. |
 | Fuzz smoke | `fuzz-smoke.yml` | Go fuzzing exercises parser, URL, cookie, date, and PDF inputs with bounded runtime and retained failure artifacts. |
 | Shell, Python, Semgrep, and Trivy | `code-quality.yml` | Maintained scripts and `tests/e2e` tooling are linted; Semgrep and filesystem Trivy reports are uploaded. |
-| Cross-platform CLI binaries | `build-extractor-binaries.yml` | Pull requests and manual dispatch build Linux amd64, Windows amd64, and macOS arm64 artifacts against the matching native engine. |
+| Cross-platform CLI binaries | `build-extractor-binaries.yml` | Manual dispatch builds Linux amd64, Windows amd64, and macOS arm64 artifacts against the matching native engine. |
 | Container publication | `publish-containers.yml` | Image scan and `linux/amd64` publish rules remain in place. |
 
 The OpenSpec migration is not complete until GitHub Actions validates each native, container, integration, and migration behavior. Static checks do not replace the PDF fixture/golden comparison or the database upgrade and rollback evidence.
