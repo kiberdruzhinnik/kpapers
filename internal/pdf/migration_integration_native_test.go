@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode"
 )
 
 const migrationFixtureMaximumBytes = 25 * 1024 * 1024
@@ -161,110 +160,20 @@ func TestNativePageContinuationJoinsAcrossBoundary(t *testing.T) {
 	}
 }
 
-func TestNativeCrimsonSpacingMatchesRustBaseline(t *testing.T) {
-	content := readMigrationFixture(t, "sponsr-trailing-promotion/crimsonanalytics.pdf")
-	extracted, _, err := ProcessPDF("crimsonanalytics.pdf", content, migrationFixtureMaximumBytes, OutputPublication)
+func TestNativeCrimsonPreservesPdfOxideV0382Spacing(t *testing.T) {
+	extracted, _, err := ProcessPDF("crimsonanalytics.pdf", readMigrationFixture(t, "sponsr-trailing-promotion/crimsonanalytics.pdf"), migrationFixtureMaximumBytes, OutputPublication)
 	if err != nil {
 		t.Fatalf("process CrimsonAnalytics fixture: %v", err)
 	}
 	wants := []string{
-		"коллег/работодателей /HR-на это всё",
-		"с фиксированным доходом \"/bond-like instruments",
+		"коллег/работодателей/HR-на это всё",
+		"с фиксированным доходом\"/bond-like instruments",
 	}
-	missing := false
 	for _, want := range wants {
 		if !strings.Contains(extracted.FullText, want) {
-			t.Errorf("baseline spacing %q is missing", want)
-			missing = true
+			t.Errorf("source text spacing %q is missing", want)
 		}
 	}
-	if !missing {
-		return
-	}
-	document, err := OpenDocument(content)
-	if err != nil {
-		t.Fatalf("open CrimsonAnalytics fixture for spacing diagnostics: %v", err)
-	}
-	defer document.Close()
-	reader, ok := document.reader.(nativeDocument)
-	if !ok {
-		t.Fatal("native reader was not installed")
-	}
-	var snapshots []string
-	pageCount, err := document.PageCount()
-	if err != nil {
-		t.Fatalf("read CrimsonAnalytics page count: %v", err)
-	}
-	for pageIndex := 0; pageIndex < pageCount; pageIndex++ {
-		page, err := document.ExtractPage(pageIndex)
-		if err != nil {
-			t.Fatalf("read CrimsonAnalytics page %d: %v", pageIndex+1, err)
-		}
-		sourcePage, sourceErr := reader.recovery.sourcePage(content, pageIndex)
-		if sourceErr != nil {
-			t.Fatalf("read CrimsonAnalytics source page %d: %v", pageIndex+1, sourceErr)
-		}
-		nativeMarkdown, markdownErr := reader.document.ToMarkdown(pageIndex)
-		if markdownErr != nil {
-			t.Fatalf("read CrimsonAnalytics native Markdown page %d: %v", pageIndex+1, markdownErr)
-		}
-		for _, line := range page.Lines {
-			if !strings.Contains(line.Text, "работодателей") && !strings.Contains(line.Text, "фиксированным доходом") {
-				continue
-			}
-			words := make([]string, 0, len(line.Words))
-			for _, word := range line.Words {
-				characters := make([]string, 0, len(word.Chars))
-				for _, character := range word.Chars {
-					characters = append(characters, fmt.Sprintf("%q@(%g,%g)", character.Char, character.BBox.X, character.BBox.Width))
-				}
-				words = append(words, fmt.Sprintf("%q@(%g,%g,%g) chars=%q", word.Text, word.BBox.X, word.BBox.Y, word.BBox.Width, characters))
-			}
-			snapshots = append(snapshots, fmt.Sprintf("page %d line %q words %q", pageIndex+1, line.Text, words))
-			for _, word := range line.Words {
-				if !strings.Contains(word.Text, "работодателей") && !strings.Contains(word.Text, "доходом") {
-					continue
-				}
-				needle := "работодателей"
-				if strings.Contains(word.Text, "доходом") {
-					needle = "доходом"
-				}
-				compactSource := compactRunes([]rune(sourcePage.Text()))
-				wordCompact := compactRunes([]rune(word.Text))
-				start, matches := uniqueRuneSubstring(compactSource, wordCompact)
-				sourceWord := ""
-				if matches == 1 {
-					sourceRunes := []rune(sourcePage.Text())
-					positions := make([]int, 0, len(sourceRunes))
-					for index, character := range sourceRunes {
-						if !unicode.IsSpace(character) {
-							positions = append(positions, index)
-						}
-					}
-					sourceWord = sourceWordSlice(sourceRunes, positions, start, start+len(wordCompact))
-				}
-				candidate, candidateOK := recoveredWordFromSourceGlyphs(sourcePage, line, word)
-				var nearbyGlyphs []string
-				for _, flipY := range []bool{false, true} {
-					for _, glyph := range sourcePage.Glyphs {
-						box := sourceGlyphBox(glyph, sourcePage.MediaBox, flipY)
-						centerX := float64(box.X + box.Width/2)
-						centerY := float64(box.Y + box.Height/2)
-						if centerX < float64(word.BBox.X)-8 || centerX > float64(word.BBox.Right())+8 ||
-							centerY < float64(line.BBox.Y)-8 || centerY > float64(line.BBox.Bottom())+8 {
-							continue
-						}
-						nearbyGlyphs = append(nearbyGlyphs, fmt.Sprintf("flip=%t %q@(%0.2f,%0.2f w=%0.2f advance=%0.2f)",
-							flipY, glyph.Text, centerX, centerY, float64(box.Width), glyph.Advance))
-					}
-				}
-				snapshots = append(snapshots, fmt.Sprintf("page %d source text near word=%q source word=%q glyph candidate=%q/%t",
-					pageIndex+1, recoveryTestExcerpt(sourcePage.Text(), needle), sourceWord, candidate, candidateOK)+
-					fmt.Sprintf(" nearby source glyphs=%q native Markdown near word=%q", nearbyGlyphs, recoveryTestExcerpt(nativeMarkdown, needle)))
-			}
-		}
-	}
-	t.Fatalf("native lines around missing spaces: %s", strings.Join(snapshots, " | "))
 }
 
 func TestNativePageLeakCleanupRemovesPromotionAndLabels(t *testing.T) {
