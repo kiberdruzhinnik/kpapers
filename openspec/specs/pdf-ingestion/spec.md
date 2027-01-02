@@ -146,6 +146,10 @@ The system SHALL omit recognizable Sponsr publication chrome and article metadat
 - **WHEN** the Sponsr PDF filename contains `[Философское] «Корпоративная скотина» — краткий учебник прикладного и финансового карьеризма _ CrimsonAlter – Analytics _ Sponsr`, followed by the standalone date `11 июля 2024` and reading duration `54 минуты` before the article text
 - **THEN** published HTML begins with `<h2><strong>[Философское] «Корпоративная скотина» — краткий учебник прикладного и финансового карьеризма _ CrimsonAlter – Analytics _ Sponsr</strong></h2>`, omits the date and duration, and preserves the following article text
 
+#### Scenario: Preserve a body paragraph that mentions a date and time
+- **WHEN** a Sponsr article body has started and a body paragraph contains an ordinary date and time as part of its prose
+- **THEN** the paragraph remains intact in extracted text and published HTML, while recognizable publication metadata at the preamble boundary is omitted
+
 #### Scenario: No recognizable Sponsr preamble and title are present
 - **WHEN** a PDF does not contain recognizable Sponsr publication chrome followed by an identifiable article title
 - **THEN** leading text is preserved
@@ -563,6 +567,11 @@ The system SHALL use the `pdf_oxide` default text-line extraction path through t
 - **AND** when the pure-Go decoder cannot decode a missing URL glyph and `pdf_oxide`'s Markdown extraction emits a URL destination that independently matches the page's positioned text fragments, the adapter SHALL use that destination as a last-resort recovery candidate; PDF link annotations are not required
 - **AND** source-proven whitespace repair SHALL preserve the native text and punctuation sequence, skip ambiguous matches, and retain native word positions and style metadata
 
+#### Scenario: Keep recovered numbers and URLs contiguous
+- **WHEN** high-confidence source-backed glyph recovery restores missing characters within a numeric value such as `38,8%` or `+6,8%`, or within a URL
+- **THEN** the recovered numeric value or URL remains complete and contiguous, without spaces inserted inside the token
+- **AND** ambiguous characters remain unreconstructed and OCR is not used
+
 ### Requirement: Apply publication processing to extracted text
 The system SHALL apply PDF cleanup, promotional classification, publication HTML generation, and safe HTML requirements to text produced by `pdf_oxide`. For PDFs whose filename matches `YYYY-MM-DD [skladchik.org].pdf`, publication processing SHALL omit a standalone `DD.MM.YYYY HH:MM` timestamp when it is leading publication metadata before the article title, including when the timestamp is rendered as the first heading. The filename and RSS item title SHALL continue to use the filename date. Filename-derived fallback titles SHALL NOT be added to article content for these PDFs.
 
@@ -898,3 +907,10 @@ The system SHALL join text across a PDF page boundary when the preceding page's 
 #### Scenario: A full unpunctuated line with incompatible layout or non-letter ending stays separate
 - **WHEN** a page ends with an unpunctuated line that reaches the body column's right edge but the next page's uppercase text has a different left indentation, different body-text style or size, or the previous line ends with a digit or URL rather than a letter
 - **THEN** the page boundary remains a paragraph boundary in extracted text and published HTML
+
+### Requirement: Normalize spacing in uppercase ampersand initialisms
+The system SHALL remove extraction-inserted whitespace between the ampersand and following uppercase letter in single-letter uppercase ampersand initialisms, consistently in extracted text, first-page text, HTML, and Markdown, while preserving other text and whitespace.
+
+#### Scenario: Normalize spaces within uppercase ampersand initialisms
+- **WHEN** extracted text contains `S& P`, `E& Y`, or `M& A` as uppercase ampersand initialisms
+- **THEN** extracted text, first-page text, HTML, and Markdown contain `S&P`, `E&Y`, and `M&A` respectively, with other text and whitespace preserved
