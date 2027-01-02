@@ -426,6 +426,65 @@ func RenderBudgetAllowsPage(media Rect) bool {
 	return renderBudgetAllowsPageAtDPI(media, 150)
 }
 
+func pageHasOnlyPrintedPageLabel(lines []StyledLine, pageIndex int) bool {
+	expected := stringInt(pageIndex + 1)
+	for _, line := range lines {
+		text := strings.TrimSpace(line.Text())
+		if text != "" && text != expected {
+			return false
+		}
+	}
+	return true
+}
+
+func renderedPageHasContentOutsidePrintedPageLabel(rendered image.Image, media Rect, lines []StyledLine, pageIndex int) bool {
+	if rendered == nil || rendered.Bounds().Empty() {
+		return false
+	}
+	bounds := rendered.Bounds()
+	label := stringInt(pageIndex + 1)
+	labelMasks := make([]image.Rectangle, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line.Text()) != label || !finiteFloat32(line.Left) || !finiteFloat32(line.Right) || !finiteFloat32(line.Y) || !finiteFloat32(line.Size) {
+			continue
+		}
+		fontSize := max(line.Size, 1)
+		xMargin := max(fontSize, 4)
+		yMargin := max(fontSize*2, 6)
+		left := max(line.Left-xMargin, media.X)
+		right := min(line.Right+xMargin, media.Right())
+		bottom := max(line.Y-yMargin, media.Y)
+		top := min(line.Y+fontSize+yMargin, media.Bottom())
+		if right <= left || top <= bottom {
+			continue
+		}
+		leftPixel, topPixel, leftOK := pagePointToPixel(bounds, media, left, top)
+		rightPixel, bottomPixel, rightOK := pagePointToPixel(bounds, media, right, bottom)
+		if leftOK && rightOK {
+			labelMasks = append(labelMasks, image.Rect(leftPixel, topPixel, rightPixel+1, bottomPixel+1))
+		}
+	}
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			insideLabel := false
+			for _, mask := range labelMasks {
+				if image.Pt(x, y).In(mask) {
+					insideLabel = true
+					break
+				}
+			}
+			if insideLabel {
+				continue
+			}
+			pixel := color.NRGBAModel.Convert(rendered.At(x, y)).(color.NRGBA)
+			if pixel.A > 16 && (pixel.R < 250 || pixel.G < 250 || pixel.B < 250) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func renderBudgetAllowsPageAtDPI(media Rect, dpi int) bool {
 	if !finiteFloat32(media.X) || !finiteFloat32(media.Y) || !finiteFloat32(media.Width) || !finiteFloat32(media.Height) || media.Width <= 0 || media.Height <= 0 {
 		return false

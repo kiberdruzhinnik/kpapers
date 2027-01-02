@@ -114,12 +114,22 @@ func removePublicationTimestamp(text string) string {
 func classifyPromotion(filename, firstPage string) string {
 	name := strings.ReplaceAll(strings.ToLower(filename), "ё", "е")
 	page := strings.ReplaceAll(strings.ToLower(firstPage), "ё", "е")
-	for _, signal := range []string{"если вы еще не в клубе", "рекламный материал", "реклама", "join the club", "subscribe now"} {
+	for _, signal := range []string{"если вы еще не в клубе", "рекламный материал", "join the club", "subscribe now"} {
 		if strings.Contains(name, signal) || strings.Contains(page, signal) {
 			return "promotional"
 		}
 	}
+	if hasLeadingAdvertisementLabel(firstPage) {
+		return "promotional"
+	}
 	return "publish"
+}
+
+func hasLeadingAdvertisementLabel(firstPage string) bool {
+	firstParagraph := strings.TrimSpace(strings.SplitN(firstPage, "\n", 2)[0])
+	firstParagraph = strings.TrimLeft(firstParagraph, " \t\"'«([—–-•")
+	firstParagraph = strings.ToLower(strings.ReplaceAll(firstParagraph, "ё", "е"))
+	return firstParagraph == "реклама" || strings.HasPrefix(firstParagraph, "реклама:") || strings.HasPrefix(firstParagraph, "реклама.")
 }
 
 func normalizedPromotionText(text string) string {

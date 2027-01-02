@@ -19,6 +19,18 @@ func TestFilenameTitleAndPromotionClassification(t *testing.T) {
 	if got := classifyPromotion("ordinary.pdf", "Обычная публикация"); got != "publish" {
 		t.Fatalf("classifyPromotion() = %q", got)
 	}
+	if got := classifyPromotion("ordinary.pdf", "Заголовок статьи\n\nАвтор называет это «FOMO-реклама» и обсуждает мотивы."); got != "publish" {
+		t.Fatalf("classifyPromotion() marked an article's discussion of advertising as promotional: %q", got)
+	}
+	for _, firstPage := range []string{
+		"Реклама\nПодпишитесь на наш сервис",
+		"Реклама: подпишитесь на наш сервис",
+		"Реклама. Подпишитесь на наш сервис",
+	} {
+		if got := classifyPromotion("ordinary.pdf", firstPage); got != "promotional" {
+			t.Errorf("classifyPromotion(%q) = %q, want promotional", firstPage, got)
+		}
+	}
 }
 
 func TestSkladchikPromotionPredicatesAndPageRemoval(t *testing.T) {
