@@ -229,4 +229,156 @@ func TestNewsdeskDateAndWrappedTeaserPredicates(t *testing.T) {
 	}
 }
 
+func skladchikInlineAdLines(timestamp string) []StyledLine {
+	lines := []StyledLine{
+		siteTestLine("Этот курс приобретен честной совместной покупкой в Клубе «Складчик.org».", 14, 38.8, 792.8),
+		siteTestLine("99% курсов и электронных книг, которые вы можете найти в интернете.", 14, 36, 774.3),
+		siteTestLine("Приглашаем зарегистрироваться в Клубе по ссылке: https://sklad.ch/8tG7BCV", 14, 36, 755.7),
+		siteTestLine("чтобы получать обучающие курсы и электронные книги раньше всех.", 14, 36, 737.2),
+	}
+	if timestamp != "" {
+		lines = append(lines, siteTestLine(timestamp, 12, 36, 713.4))
+	}
+	return lines
+}
+
+func TestSkladchikInlinePurchasePreambleRemoval(t *testing.T) {
+	title := siteTestLine("Василий из колена Данова гордо побеждает Россию на рассвете жатвы", 27, 36, 678)
+	lead := siteTestLine("Пятница, ув. друзья. С наступившим вас 2027-м.", 14.5, 36, 606.1)
+
+	for _, timestamp := range []string{"01 янв 08:30", "02 янв 08:30"} {
+		page := append(skladchikInlineAdLines(timestamp), title, lead)
+		stripLeadingSkladchikPurchasePreamble(&page)
+		if len(page) != 2 || page[0].Text() != title.Text() || page[1].Text() != lead.Text() {
+			t.Fatalf("inline purchase preamble with timestamp %q was not stripped cleanly: %#v", timestamp, page)
+		}
+	}
+
+	t.Run("wrapped ad block across extra lines still matches within cap", func(t *testing.T) {
+		page := []StyledLine{
+			siteTestLine("Этот курс приобретен честной совместной покупкой", 14, 36, 792),
+			siteTestLine("в Клубе «Складчик.org». 99% курсов и электронных книг,", 14, 36, 774),
+			siteTestLine("которые вы можете найти в интернете. Приглашаем", 14, 36, 756),
+			siteTestLine("зарегистрироваться по ссылке https://sklad.ch/8tG7BCV", 14, 36, 738),
+			siteTestLine("чтобы получать курсы раньше всех.", 14, 36, 720),
+			siteTestLine("02 янв 08:30", 12, 36, 700),
+			title,
+		}
+		stripLeadingSkladchikPurchasePreamble(&page)
+		if len(page) != 1 || page[0].Text() != title.Text() {
+			t.Fatalf("wrapped ad block was not removed: %#v", page)
+		}
+	})
+
+	t.Run("prose mentioning month and time after ad block is not a timestamp", func(t *testing.T) {
+		prose := siteTestLine("В январе 08:30 мы начали проверку", 14.5, 36, 700)
+		page := append(skladchikInlineAdLines(""), prose)
+		stripLeadingSkladchikPurchasePreamble(&page)
+		if len(page) != 1 || page[0].Text() != prose.Text() {
+			t.Fatalf("prose line was consumed as timestamp: %#v", page)
+		}
+	})
+
+	t.Run("non-ad prefix mentioning month and time is preserved", func(t *testing.T) {
+		original := []StyledLine{
+			siteTestLine("Напоминаем, что в январе 08:30 начинается эфир про skladchik.org и совместную покупку курсов", 14, 36, 792),
+			title,
+		}
+		page := append([]StyledLine(nil), original...)
+		stripLeadingSkladchikPurchasePreamble(&page)
+		if len(page) != len(original) {
+			t.Fatalf("non-ad prose was removed: %#v", page)
+		}
+	})
+
+	t.Run("incomplete or mid-article markers are preserved", func(t *testing.T) {
+		incomplete := append(skladchikInlineAdLines("")[:3], title)
+		stripLeadingSkladchikPurchasePreamble(&incomplete)
+		if len(incomplete) != 4 {
+			t.Fatalf("incomplete ad block without closing marker was removed: %#v", incomplete)
+		}
+		midArticle := append([]StyledLine{title}, skladchikInlineAdLines("01 янв 08:30")...)
+		stripLeadingSkladchikPurchasePreamble(&midArticle)
+		if len(midArticle) != 6 {
+			t.Fatalf("mid-article ad-like text was removed: %#v", midArticle)
+		}
+	})
+
+	t.Run("page containing only ad and timestamp is not emptied", func(t *testing.T) {
+		page := skladchikInlineAdLines("01 янв 08:30")
+		stripLeadingSkladchikPurchasePreamble(&page)
+		if len(page) != 5 {
+			t.Fatalf("ad-only page was emptied: %#v", page)
+		}
+	})
+}
+
+func TestFinalizePagesStripsInlineSkladchikPreamble(t *testing.T) {
+	pageOne := append(skladchikInlineAdLines("01 янв 08:30"),
+		siteTestLine("Василий из колена Данова гордо побеждает Россию на рассвете жатвы", 27, 36, 678),
+		siteTestLine("Пятница, ув. друзья. С наступившим вас 2027-м.", 14.5, 36, 606.1))
+	pages := [][]StyledLine{pageOne, {siteTestLine("В жизни такого навалом.", 14.5, 36, 780)}}
+	images := [][]PositionedImage{{{Y: floatPointer(750), HTML: "<img>"}}, nil}
+	extracted, err := finalizePagesWithImages(pages, images, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"Этот курс приобретен", "sklad.ch/8tG7BCV", "01 янв 08:30", "<img>"} {
+		if strings.Contains(extracted.FullText, banned) || strings.Contains(extracted.HTML, banned) || strings.Contains(extracted.Markdown, banned) {
+			t.Fatalf("banned fragment %q survived in extracted output: %#v", banned, extracted)
+		}
+	}
+	if !strings.Contains(extracted.FullText, "Пятница, ув. друзья.") || !strings.Contains(extracted.FullText, "В жизни такого навалом.") {
+		t.Fatalf("article body was not preserved: %q", extracted.FullText)
+	}
+}
+
+func TestFilenameTitleSkladchikSuffixVariants(t *testing.T) {
+	const khristianeTitle = "Христиане разных версий выбирают между бомбой для Ирана и серебряной пулей для дона Хуана"
+	const spacedFilename = "20270101 Василий из колена Данова гордо побеждает Россию на рассвете жатвы [skladchik.org].pdf"
+	const unspacedFilename = "20270102 " + khristianeTitle + "[skladchik.org].pdf"
+
+	if got := filenameDisplayTitle("2026-12-04 [skladchik.org].pdf"); got != "2026-12-04" {
+		t.Fatalf("spaced display title = %q", got)
+	}
+	if got := filenameDisplayTitle(unspacedFilename); got != "20270102 "+khristianeTitle || !strings.HasSuffix(got, "дона Хуана") {
+		t.Fatalf("unspaced display title = %q", got)
+	}
+	if got := filenameDisplayTitle("Title[Skladchik.Org].pdf"); got != "Title" {
+		t.Fatalf("case-insensitive display title = %q", got)
+	}
+
+	if _, ok := sponsrTitleFromFilename(unspacedFilename); ok {
+		t.Fatal("unspaced provider-only suffix was accepted as a Sponsr title")
+	}
+	if _, ok := sponsrTitleFromFilename(spacedFilename); ok {
+		t.Fatal("spaced non-Sponsr filename was accepted as a Sponsr title")
+	}
+	if _, ok := sponsrTitleFromFilename("prefix[skladchik.org]"); ok {
+		t.Fatal("bare provider tag candidate was accepted as a Sponsr title")
+	}
+	categoryFilename := "[Философское] Старые деньги[skladchik.org].pdf"
+	gotTitle, ok := sponsrTitleFromFilename(categoryFilename)
+	if !ok || gotTitle != "[Философское] Старые деньги" {
+		t.Fatalf("category title with unspaced provider suffix = %q, %v", gotTitle, ok)
+	}
+
+	originalHTML := "<h2><strong>" + khristianeTitle + "</strong></h2>\n<p>Суббота, ув. друзья. В кабине «Орбитального экспресса».</p>"
+	extracted := ExtractedText{
+		FullText:  khristianeTitle + "\n\nСуббота, ув. друзья. В кабине «Орбитального экспресса».",
+		FirstPage: khristianeTitle + "\nСуббота, ув. друзья. В кабине «Орбитального экспресса».",
+		HTML:      originalHTML,
+		Markdown:  HTMLToMarkdown(originalHTML),
+	}
+	beforeFullText, beforeFirstPage := extracted.FullText, extracted.FirstPage
+	repairSponsrTitleFromFilename(unspacedFilename, &extracted)
+	if extracted.HTML != originalHTML || extracted.FullText != beforeFullText || extracted.FirstPage != beforeFirstPage {
+		t.Fatalf("repairSponsrTitleFromFilename modified non-Sponsr content: %#v", extracted)
+	}
+	normalized := NormalizeArticleHeadingHTML(extracted.HTML, unspacedFilename)
+	if !strings.HasPrefix(normalized, "<h2><strong>"+khristianeTitle+"</strong></h2>\n<p>Суббота") || strings.Contains(normalized, "<h3>") {
+		t.Fatalf("normalized heading was not kept as first h2: %q", normalized)
+	}
+}
+
 func floatPointer(value float32) *float32 { return &value }

@@ -10,7 +10,7 @@ import (
 )
 
 func TestPDFPipelineRevisionAndNativeFixtureProcessing(t *testing.T) {
-	if got := CacheFingerprint("source-md5"); got != "pdf-text-v62:pdf_oxide:source-md5" {
+	if got := CacheFingerprint("source-md5"); got != "pdf-text-v63:pdf_oxide:source-md5" {
 		t.Fatalf("cache fingerprint = %q", got)
 	}
 	content, err := os.ReadFile("../../tests/fixtures/snmi-publication-metadata/2026-12-04-skladchik.pdf")
@@ -26,6 +26,54 @@ func TestPDFPipelineRevisionAndNativeFixtureProcessing(t *testing.T) {
 	}
 	if classification != "publish" || strings.Contains(extracted.FullText, "04.12.2026 12:12") || strings.Contains(extracted.HTML, "04.12.2026 12:12") {
 		t.Fatalf("publication cleanup/classification mismatch: classification=%q output=%#v", classification, extracted)
+	}
+}
+
+func TestNativeSkladchikInlinePurchaseFixtureCleanup(t *testing.T) {
+	content, err := os.ReadFile("testdata/skladchik-chrome/20270101-vasiliy.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const filename = "20270101 Василий из колена Данова гордо побеждает Россию на рассвете жатвы [skladchik.org].pdf"
+	extracted, classification, err := ProcessPDF(filename, content, 25*1024*1024, OutputPublication)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if classification != "publish" {
+		t.Fatalf("classification = %q, want publish", classification)
+	}
+	for _, text := range []string{extracted.FullText, extracted.HTML, extracted.Markdown} {
+		for _, banned := range []string{"Этот курс приобретен", "sklad.ch/8tG7BCV", "01 янв 08:30"} {
+			if strings.Contains(text, banned) {
+				t.Fatalf("banned fragment %q survived in output", banned)
+			}
+		}
+	}
+	const title = "Василий из колена Данова гордо побеждает Россию на рассвете жатвы"
+	if !strings.HasPrefix(extracted.HTML, "<h2>") || !strings.Contains(strings.SplitN(extracted.HTML, "</h2>", 2)[0], title) {
+		t.Fatalf("published HTML does not start with the article h2 title: %q", extracted.HTML[:200])
+	}
+	titleEnd := strings.Index(extracted.HTML, "</h2>")
+	leadAt := strings.Index(extracted.HTML, "Пятница, ув. друзья.")
+	if titleEnd < 0 || leadAt <= titleEnd {
+		t.Fatalf("article lead does not follow title heading: %q", extracted.HTML[:400])
+	}
+}
+
+func TestNativeSkladchikTextlessSeparatorPageDoesNotEmitImage(t *testing.T) {
+	content, err := os.ReadFile("testdata/skladchik-chrome/20270102-khristiane.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extracted, err := ExtractPDF(content, 25*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(extracted.Markdown, "<img") || strings.Contains(extracted.HTML, "<img") {
+		t.Fatal("textless separator page fallback image survived in extracted output")
+	}
+	if !strings.HasSuffix(strings.TrimSpace(extracted.Markdown), "Итак по плодам их узна́ете их_».") {
+		t.Fatalf("Markdown does not end with the final article quote: %q", extracted.Markdown[max(0, len(extracted.Markdown)-200):])
 	}
 }
 

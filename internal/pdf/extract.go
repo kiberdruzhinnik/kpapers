@@ -8,7 +8,7 @@ import (
 	"unicode"
 )
 
-const extractionPipelineRevision = 62
+const extractionPipelineRevision = 63
 
 type PDFOutput uint8
 
@@ -155,6 +155,7 @@ func finalizePagesWithImages(pages [][]StyledLine, pageImages [][]PositionedImag
 	}
 	stripPageLabelsByContentPosition(pages)
 	if len(pages) > 0 {
+		stripLeadingSkladchikPurchasePreamble(&pages[0])
 		stripSponsrPreamble(&pages[0])
 		stripCrimsonAnalyticsPreamble(&pages[0])
 	}

@@ -8,9 +8,9 @@ Two punctuation-adjacent spaces in the CrimsonAnalytics Rust baseline are absent
 
 Image processing uses Go's standard `image/jpeg` encoder at quality 80 and `golang.org/x/image/draw` Catmull-Rom resizing to at most 1200 pixels wide without enlargement. Output is baseline JPEG; its bytes and sizes can differ from the former progressive mozjpeg output. RSS and Markdown exports use inline `data:image/jpeg` URIs, with no separate image files. Russian hyphen reconstruction uses the embedded `go-hunspell` dictionary. Scanned-only PDFs without extractable text fail rather than publishing empty or partial content.
 
-The publication pipeline removes recognized boundary advertisements, printed page labels, and Sponsr publication chrome; applies filename-based title recovery and promotional classification; and emits escaped HTML with the application's fixed tag policy. The classifier recognizes the existing named promotion signals and a leading `Реклама`, `Реклама:`, or `Реклама.` label; an ordinary later mention of the bare word `реклама` does not by itself classify an article as promotional. Raw HTML and unsafe links from extracted content are not published.
+The publication pipeline removes recognized boundary advertisements, leading inline Skladchik course-purchase blocks with their standalone timestamp, printed page labels, and Sponsr publication chrome; applies filename-based title recovery and promotional classification; and emits escaped HTML with the application's fixed tag policy. The classifier recognizes the existing named promotion signals and a leading `Реклама`, `Реклама:`, or `Реклама.` label; an ordinary later mention of the bare word `реклама` does not by itself classify an article as promotional. Raw HTML and unsafe links from extracted content are not published.
 
-Cache identity includes the `pdf_oxide` engine identity and processing revision 62 (`pdf-text-v62`). A change to either causes the next refresh to process the source PDF again. If conversion fails, the last successful cached content remains available.
+Cache identity includes the `pdf_oxide` engine identity and processing revision 63 (`pdf-text-v63`). A change to either causes the next refresh to process the source PDF again. If conversion fails, the last successful cached content remains available.
 
 ## Limits and failures
 

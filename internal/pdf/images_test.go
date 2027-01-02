@@ -338,6 +338,62 @@ func TestStandalonePageImageFallbackDetection(t *testing.T) {
 	}
 }
 
+func TestPageArtworkIgnoresOuterMarginHairlines(t *testing.T) {
+	whitePage := func() *image.NRGBA {
+		img := image.NewNRGBA(image.Rect(0, 0, 100, 200))
+		for y := 0; y < 200; y++ {
+			for x := 0; x < 100; x++ {
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+		return img
+	}
+	media := NewRect(0, 0, 100, 200)
+	dark := color.NRGBA{R: 217, G: 217, B: 217, A: 255}
+
+	bottomHairline := whitePage()
+	for x := 10; x < 60; x++ {
+		bottomHairline.SetNRGBA(x, 199, dark)
+	}
+	if renderedPageHasContentOutsidePrintedPageLabel(bottomHairline, media, nil, 9) {
+		t.Fatal("bottom-row hairline on textless page counted as artwork")
+	}
+	label := []StyledLine{{Runs: []StyledRun{{Text: "10"}}, Size: 10, Left: 45, Right: 55, Y: 5}}
+	if renderedPageHasContentOutsidePrintedPageLabel(bottomHairline, media, label, 9) {
+		t.Fatal("bottom-row hairline with label text counted as artwork")
+	}
+
+	for _, edge := range []image.Point{{X: 50, Y: 0}, {X: 0, Y: 100}, {X: 99, Y: 100}, {X: 1, Y: 100}, {X: 50, Y: 198}} {
+		img := whitePage()
+		img.SetNRGBA(edge.X, edge.Y, dark)
+		if renderedPageHasContentOutsidePrintedPageLabel(img, media, nil, 0) {
+			t.Fatalf("outer-margin pixel %v counted as artwork", edge)
+		}
+	}
+	for _, interior := range []image.Point{{X: 20, Y: 50}, {X: 2, Y: 100}, {X: 50, Y: 197}} {
+		img := whitePage()
+		img.SetNRGBA(interior.X, interior.Y, dark)
+		if !renderedPageHasContentOutsidePrintedPageLabel(img, media, nil, 0) {
+			t.Fatalf("interior artwork pixel %v was not preserved", interior)
+		}
+	}
+
+	for _, badMedia := range []Rect{
+		NewRect(0, 0, 0, 200),
+		NewRect(0, 0, -100, 200),
+		NewRect(0, 0, 100, 0),
+		NewRect(0, 0, 100, -50),
+		NewRect(0, 0, float32(math.NaN()), 200),
+		NewRect(0, 0, float32(math.Inf(1)), 200),
+	} {
+		img := whitePage()
+		img.SetNRGBA(50, 100, dark)
+		if !renderedPageHasContentOutsidePrintedPageLabel(img, badMedia, nil, 0) {
+			t.Fatalf("fallback margin rejected interior pixel for media %#v", badMedia)
+		}
+	}
+}
+
 func TestOrangeQuoteRuleUsesNarrowVerticalCandidatesAndThreeRenderedSamples(t *testing.T) {
 	candidate := RenderedPathRecord{BBox: NewRect(10, 20, 4, 60)}
 	if got := orangeQuoteRuleCandidates([]RenderedPathRecord{candidate}); len(got) != 1 || got[0] != candidate.BBox {
