@@ -10,7 +10,9 @@ Image processing uses Go's standard `image/jpeg` encoder at quality 80 and `gola
 
 The publication pipeline removes recognized boundary advertisements, printed page labels, and Sponsr publication chrome; applies filename-based title recovery and promotional classification; and emits escaped HTML with the application's fixed tag policy. The classifier recognizes the existing named promotion signals and a leading `Реклама`, `Реклама:`, or `Реклама.` label; an ordinary later mention of the bare word `реклама` does not by itself classify an article as promotional. Raw HTML and unsafe links from extracted content are not published.
 
-Cache identity includes the `pdf_oxide` engine identity and processing revision 62 (`pdf-text-v62`). A change to either causes the next refresh to process the source PDF again. If conversion fails, the last successful cached content remains available.
+Sponsr publication dates, timestamps, and reading durations are removed when they match standalone metadata around an identified article title. A date or time mentioned within body prose does not make that paragraph publication metadata; body text remains in extracted text and published HTML.
+
+Cache identity includes the `pdf_oxide` engine identity and processing revision 63 (`pdf-text-v63`). A change to either causes the next refresh to process the source PDF again. Revision 63 removes extraction-inserted spaces within single-letter uppercase ampersand initialisms. If conversion fails, the last successful cached content remains available.
 
 ## Limits and failures
 

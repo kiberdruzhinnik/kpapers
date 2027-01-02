@@ -127,6 +127,32 @@ func TestSponsrTitleRepairDropsLeadingPublicationMetadataOnly(t *testing.T) {
 	}
 }
 
+func TestSponsrMetadataDetectionKeepsLongBodyWithDateAndTime(t *testing.T) {
+	metadata := "17 янв 2024 12:45"
+	if !isSponsrPublicationMetadata(metadata) {
+		t.Fatalf("short publication timestamp was not recognized: %q", metadata)
+	}
+	body := strings.Repeat("Обычный текст статьи продолжается дальше. ", 12) + "В январе 2024 года встреча закончилась в 12:45."
+	if got := removeLeadingSponsrMetadataFromText(body); got != body {
+		t.Fatalf("long article paragraph was removed as publication metadata: got %q", got)
+	}
+
+	body = "Встреча 17 янв 2024 в 12:45 началась."
+	if isSponsrPublicationMetadata(body) {
+		t.Fatalf("short body paragraph was classified as publication metadata: %q", body)
+	}
+	title := "[Publication] A long title"
+	extracted := ExtractedText{
+		FullText:  title + "\n\n" + body,
+		FirstPage: title + "\n" + body,
+		HTML:      "<h2><strong>" + title + "</strong></h2>\n<p>" + body + "</p>",
+	}
+	repairSponsrTitleFromFilename(title+" [sklad.pdf", &extracted)
+	if !strings.Contains(extracted.FullText, body) || !strings.Contains(extracted.FirstPage, body) || !strings.Contains(extracted.HTML, "<p>"+body+"</p>") {
+		t.Fatalf("date/time body paragraph was removed from Sponsr output: %#v", extracted)
+	}
+}
+
 func TestSNMITimestampRemovalOnlyTouchesLeadingPublicationMetadata(t *testing.T) {
 	extracted := ExtractedText{
 		FullText:  "04.12.2026 12:12\n\nArticle title\n\nBody dated 03.12.2026 09:15",

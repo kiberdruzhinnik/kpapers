@@ -10,7 +10,7 @@ import (
 )
 
 func TestPDFPipelineRevisionAndNativeFixtureProcessing(t *testing.T) {
-	if got := CacheFingerprint("source-md5"); got != "pdf-text-v62:pdf_oxide:source-md5" {
+	if got := CacheFingerprint("source-md5"); got != "pdf-text-v63:pdf_oxide:source-md5" {
 		t.Fatalf("cache fingerprint = %q", got)
 	}
 	content, err := os.ReadFile("../../tests/fixtures/snmi-publication-metadata/2026-12-04-skladchik.pdf")
