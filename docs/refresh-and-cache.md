@@ -15,7 +15,7 @@ Cached extracted text is keyed by the source fingerprint, the `pdf_oxide` engine
 - unchanged PDFs with an unchanged processing revision reuse their cache;
 - content extracted with an older engine or pipeline revision is reprocessed on refresh;
 - deployment of revision 63 invalidates the previous revision 62 cache so content is reprocessed on its next refresh;
-- revision 63 removes false spaces within single-letter uppercase ampersand initialisms such as `S&P`, `E&Y`, and `M&A`; it retains the revision 62 standalone vector-only page images and earlier line-hyphen/dash joining and fill-and-stroke bold styling refinements; changes to PDF recovery or output behavior must advance the processing revision;
+- revision 63 removes leading inline Skladchik purchase blocks and their standalone timestamps, ignores page-edge hairlines in standalone artwork fallback, handles space-less `[skladchik.org]` filename suffixes, and removes extraction-inserted spaces within single-letter uppercase ampersand initialisms such as `S&P`, `E&Y`, and `M&A`; it builds on revision 62's standalone vector-page image preservation and earlier line-hyphen/dash joining and fill-and-stroke bold styling refinements; changes to PDF recovery or output behavior must advance the processing revision;
 - **Force refetch** bypasses the unchanged-source check;
 - a failed extraction leaves the last successful cached text and HTML in place.
 

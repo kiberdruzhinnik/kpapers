@@ -159,6 +159,7 @@ func finalizePagesWithImages(pages [][]StyledLine, pageImages [][]PositionedImag
 	}
 	stripPageLabelsByContentPosition(pages)
 	if len(pages) > 0 {
+		stripLeadingSkladchikPurchasePreamble(&pages[0])
 		stripSponsrPreamble(&pages[0])
 		stripCrimsonAnalyticsPreamble(&pages[0])
 	}

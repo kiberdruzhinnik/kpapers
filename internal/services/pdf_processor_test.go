@@ -2,7 +2,7 @@ package services
 
 import "testing"
 
-func TestNativePDFProcessorUsesCurrentFingerprintAndRejectsBadPDF(t *testing.T) {
+func TestNativePDFProcessorUsesCurrentRevisionFingerprintAndRejectsBadPDF(t *testing.T) {
 	processor := NativePDFProcessor{}
 	if got := processor.CacheFingerprint("source-md5"); got != "pdf-text-v63:pdf_oxide:source-md5" {
 		t.Fatalf("processor fingerprint = %q", got)

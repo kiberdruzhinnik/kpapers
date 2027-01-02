@@ -437,11 +437,20 @@ func pageHasOnlyPrintedPageLabel(lines []StyledLine, pageIndex int) bool {
 	return true
 }
 
+func standaloneArtworkMarginPixels(pageExtent, mediaExtent float32) int {
+	if !finiteFloat32(mediaExtent) || mediaExtent <= 0 || !finiteFloat32(pageExtent) || pageExtent <= 0 {
+		return 1
+	}
+	return max(int(math.Ceil(2*float64(pageExtent)/float64(mediaExtent))), 1)
+}
+
 func renderedPageHasContentOutsidePrintedPageLabel(rendered image.Image, media Rect, lines []StyledLine, pageIndex int) bool {
 	if rendered == nil || rendered.Bounds().Empty() {
 		return false
 	}
 	bounds := rendered.Bounds()
+	marginX := standaloneArtworkMarginPixels(float32(bounds.Dx()), media.Width)
+	marginY := standaloneArtworkMarginPixels(float32(bounds.Dy()), media.Height)
 	label := stringInt(pageIndex + 1)
 	labelMasks := make([]image.Rectangle, 0, len(lines))
 	for _, line := range lines {
@@ -474,6 +483,9 @@ func renderedPageHasContentOutsidePrintedPageLabel(rendered image.Image, media R
 				}
 			}
 			if insideLabel {
+				continue
+			}
+			if x-bounds.Min.X < marginX || bounds.Max.X-1-x < marginX || y-bounds.Min.Y < marginY || bounds.Max.Y-1-y < marginY {
 				continue
 			}
 			pixel := color.NRGBAModel.Convert(rendered.At(x, y)).(color.NRGBA)

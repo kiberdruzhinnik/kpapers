@@ -18,7 +18,15 @@ func filenameDisplayTitle(filename string) string {
 		basename = basename[index+1:]
 	}
 	stem := strings.TrimSuffix(strings.TrimSuffix(basename, ".pdf"), ".PDF")
-	return strings.TrimSuffix(stem, " [skladchik.org]")
+	return trimSkladchikProviderSuffix(stem)
+}
+
+func trimSkladchikProviderSuffix(stem string) string {
+	const suffix = "[skladchik.org]"
+	if len(stem) >= len(suffix) && strings.EqualFold(stem[len(stem)-len(suffix):], suffix) {
+		return strings.TrimRight(stem[:len(stem)-len(suffix)], " \t")
+	}
+	return stem
 }
 
 // FilenameDisplayTitle returns the publication title derived from a source
@@ -199,6 +207,66 @@ func isSkladchikPromotion(text string) bool {
 func isSkladchikPurchasePromotion(text string) bool {
 	normalized := normalizedPromotionText(text)
 	return strings.HasPrefix(normalized, "куплено на") && strings.Contains(normalized, "skladchik org")
+}
+
+const maxSkladchikInlineAdLines = 6
+
+func stripLeadingSkladchikPurchasePreamble(page *[]StyledLine) {
+	if page == nil || len(*page) == 0 {
+		return
+	}
+	lines := *page
+	parts := make([]string, 0, maxSkladchikInlineAdLines)
+	lastLineIndex := -1
+	matched := false
+	for index, line := range lines {
+		text := strings.TrimSpace(line.Text())
+		if text == "" {
+			continue
+		}
+		normalized := normalizedPromotionText(text)
+		if len(parts) == 0 && !strings.HasPrefix(normalized, "этот курс приобретен") {
+			return
+		}
+		parts = append(parts, normalized)
+		lastLineIndex = index
+		joined := strings.Join(parts, " ")
+		if strings.Contains(joined, "раньше всех") {
+			matched = strings.Contains(joined, "честной совместной покупкой") &&
+				(strings.Contains(joined, "skladchik org") || strings.Contains(joined, "складчик org")) &&
+				strings.Contains(joined, "sklad ch")
+			break
+		}
+		if len(parts) == maxSkladchikInlineAdLines {
+			break
+		}
+	}
+	if !matched {
+		return
+	}
+	removeThrough := lastLineIndex
+	for index := lastLineIndex + 1; index < len(lines); index++ {
+		text := strings.TrimSpace(lines[index].Text())
+		if text == "" {
+			continue
+		}
+		if hasLeadingSkladchikInlineTimestamp(text) {
+			removeThrough = index
+		}
+		break
+	}
+	kept := lines[removeThrough+1:]
+	for _, line := range kept {
+		if strings.TrimSpace(line.Text()) != "" {
+			*page = kept
+			return
+		}
+	}
+}
+
+func hasLeadingSkladchikInlineTimestamp(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return len(strings.Fields(trimmed)) == 3 && runeCount(trimmed) <= 20 && hasPublicationTimestamp(trimmed)
 }
 
 func isSkladchikBoundaryAd(lines []StyledLine) bool {
@@ -427,11 +495,14 @@ func sponsrTitleFromFilename(filename string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	stem = strings.TrimSuffix(strings.TrimSuffix(stem, " [skladchik.org]"), " [sklad")
+	stem = strings.TrimSuffix(trimSkladchikProviderSuffix(stem), " [sklad")
 	if index := strings.IndexByte(stem, '['); index >= 0 {
 		stem = stem[index:]
 	}
 	title := normalizeTitleForComparison(strings.ReplaceAll(stem, "FAQ_", "FAQ:"))
+	if strings.EqualFold(strings.TrimSpace(title), "[skladchik.org]") {
+		return "", false
+	}
 	return title, strings.HasPrefix(title, "[")
 }
 
