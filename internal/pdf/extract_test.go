@@ -62,6 +62,33 @@ func TestFinalizedExtractionPreservesSourceSpellingAcrossOutputs(t *testing.T) {
 	}
 }
 
+func TestNormalizeAmpersandInitialisms(t *testing.T) {
+	content := "S& P, E& Y, M& A; A & B; S& p; two  spaces."
+	expected := "S&P, E&Y, M&A; A & B; S& p; two  spaces."
+	extracted := ExtractedText{
+		FullText:  content,
+		FirstPage: content,
+		HTML:      "<p>" + content + "</p>",
+		Markdown:  content,
+	}
+	normalizeAmpersandInitialisms(&extracted)
+
+	for name, got := range map[string]string{
+		"full text":  extracted.FullText,
+		"first page": extracted.FirstPage,
+		"HTML":       extracted.HTML,
+		"Markdown":   extracted.Markdown,
+	} {
+		want := expected
+		if name == "HTML" {
+			want = "<p>" + expected + "</p>"
+		}
+		if got != want {
+			t.Errorf("normalized %s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestCacheFingerprintContainsNativeEngineAndCurrentPipelineRevision(t *testing.T) {
 	const source = "source-md5"
 	if got, want := CacheFingerprint(source), "pdf-text-v63:pdf_oxide:"+source; got != want {

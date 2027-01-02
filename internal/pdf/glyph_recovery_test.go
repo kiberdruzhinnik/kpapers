@@ -3,6 +3,7 @@
 package pdf
 
 import (
+	"strings"
 	"testing"
 
 	sourcepdf "github.com/giraffesyo/pdf"
@@ -94,6 +95,50 @@ func TestCompatibleRecoveredWordKeepsNativeMappedCharacters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRecoveryKeepsNumericValuesAndURLsContiguous(t *testing.T) {
+	for _, test := range []struct {
+		name, original, recovered string
+	}{
+		{name: "percentage", original: "38,\uFFFD%", recovered: "38,8%"},
+		{name: "signed percentage", original: "+6,\uFFFD%", recovered: "+6,8%"},
+		{name: "URL numeric identifier", original: "https://example.com/news/0055-1\uFFFD750.html", recovered: "https://example.com/news/0055-161418750.html"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sourceGlyphs := []sourcepdf.Glyph{{Text: test.recovered}}
+			if !compatibleRecoveredWord(test.original, test.recovered, true) {
+				t.Fatalf("source recovery rejected %q -> %q", test.original, test.recovered)
+			}
+			if !sourcePageContainsWord("", sourceGlyphs, test.recovered) {
+				t.Fatalf("source glyph evidence did not contain %q", test.recovered)
+			}
+			line := TextLineFromWords([]Word{{Text: test.original}})
+			replaceWords(&line, wordRange{start: 0, end: 1}, test.recovered)
+			if line.Text != test.recovered || strings.ContainsAny(line.Text, " \t\r\n") {
+				t.Fatalf("recovered token = %q, want contiguous %q", line.Text, test.recovered)
+			}
+		})
+	}
+
+	t.Run("candidate without matching source evidence remains unchanged", func(t *testing.T) {
+		original := "38,\uFFFD%"
+		candidate := "38,9%"
+		line := TextLineFromWords([]Word{{Text: original}})
+		sourceGlyphs := []sourcepdf.Glyph{{Text: "38,8%"}}
+		if !compatibleRecoveredWord(original, candidate, true) {
+			t.Fatalf("candidate must pass shape validation to exercise source-evidence rejection")
+		}
+		if sourcePageContainsWord("", sourceGlyphs, candidate) {
+			t.Fatalf("source glyph evidence unexpectedly matched ambiguous candidate %q", candidate)
+		}
+		if compatibleRecoveredWord(original, candidate, true) && sourcePageContainsWord("", sourceGlyphs, candidate) {
+			replaceWords(&line, wordRange{start: 0, end: 1}, candidate)
+		}
+		if line.Text != original {
+			t.Fatalf("ambiguous candidate changed token to %q", line.Text)
+		}
+	})
 }
 
 func TestSourcePageContainsWordUsesPositionedGlyphEvidence(t *testing.T) {

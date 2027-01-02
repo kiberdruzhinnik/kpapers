@@ -3,12 +3,15 @@ package pdf
 import (
 	"bytes"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 )
 
 const extractionPipelineRevision = 63
+
+var spacedAmpersandInitialism = regexp.MustCompile(`\b([A-Z])&\s+([A-Z])\b`)
 
 type PDFOutput uint8
 
@@ -135,6 +138,7 @@ func ProcessPDF(filename string, content []byte, maximumBytes uint64, output PDF
 		extracted.HTML = NormalizeArticleHeadingHTML(extracted.HTML, filename)
 		extracted.Markdown = HTMLToMarkdown(extracted.HTML)
 	}
+	normalizeAmpersandInitialisms(&extracted)
 	return extracted, classifyPromotion(filename, extracted.FirstPage), nil
 }
 
@@ -176,7 +180,18 @@ func finalizePagesWithImages(pages [][]StyledLine, pageImages [][]PositionedImag
 	}
 	html := LinesAndImagesToHTML(pages, pageImages)
 	markdown := HTMLToMarkdown(html)
-	return ExtractedText{FullText: pageText, HTML: html, Markdown: markdown, FirstPage: firstPage, PageCount: pageCount}, nil
+	extracted := ExtractedText{FullText: pageText, HTML: html, Markdown: markdown, FirstPage: firstPage, PageCount: pageCount}
+	normalizeAmpersandInitialisms(&extracted)
+	return extracted, nil
+}
+
+func normalizeAmpersandInitialisms(extracted *ExtractedText) {
+	if extracted == nil {
+		return
+	}
+	for _, value := range []*string{&extracted.FullText, &extracted.HTML, &extracted.Markdown, &extracted.FirstPage} {
+		*value = spacedAmpersandInitialism.ReplaceAllString(*value, "$1&$2")
+	}
 }
 
 func containsAlphanumeric(text string) bool {

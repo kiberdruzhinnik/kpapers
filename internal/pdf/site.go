@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -36,19 +37,21 @@ func FilenameDisplayTitle(filename string) string {
 
 func hasPublicationDate(text string) bool {
 	parts := strings.Fields(text)
-	if len(parts) != 3 {
+	if len(parts) != 3 || !hasPublicationDayAndMonth(parts[:2]) {
+		return false
+	}
+	year := parts[2]
+	return len(year) == 4 && asciiDigits(year)
+}
+
+func hasPublicationDayAndMonth(parts []string) bool {
+	if len(parts) != 2 {
 		return false
 	}
 	dayText := strings.TrimFunc(parts[0], func(character rune) bool { return !unicode.IsDigit(character) })
-	day := 0
-	for _, character := range dayText {
-		if character < '0' || character > '9' {
-			return false
-		}
-		day = day*10 + int(character-'0')
-	}
-	year := parts[2]
-	return day >= 1 && day <= 31 && isRussianMonth(strings.TrimFunc(parts[1], func(character rune) bool { return !unicode.IsLetter(character) })) && len(year) == 4 && asciiDigits(year)
+	day, err := strconv.Atoi(dayText)
+	month := strings.TrimFunc(parts[1], func(character rune) bool { return !unicode.IsLetter(character) })
+	return err == nil && day >= 1 && day <= 31 && isRussianMonth(month)
 }
 
 func isRussianMonth(month string) bool {
@@ -98,25 +101,68 @@ func hasPublicationTimestamp(text string) bool {
 	return false
 }
 
+func sponsrTimestampPrefixLength(parts []string) int {
+	if len(parts) >= 3 && hasPublicationDayAndMonth(parts[:2]) && isPublicationClock(parts[2]) {
+		return 3
+	}
+	if len(parts) >= 4 && hasPublicationDate(strings.Join(parts[:3], " ")) && isPublicationClock(parts[3]) {
+		return 4
+	}
+	return 0
+}
+
+func isPublicationClock(text string) bool {
+	parts := strings.Split(text, ":")
+	return len(parts) == 2 && len(parts[0]) >= 1 && len(parts[0]) <= 2 && len(parts[1]) == 2 && asciiDigits(parts[0]) && asciiDigits(parts[1])
+}
+
+func isSponsrPublicationTimestampMetadata(text string) bool {
+	parts := strings.Fields(text)
+	timestampLength := sponsrTimestampPrefixLength(parts)
+	if timestampLength == 0 {
+		return false
+	}
+	if len(parts) == timestampLength {
+		return true
+	}
+	return len(parts) == timestampLength+2 && isReadingDuration(strings.Join(parts[timestampLength:], " "))
+}
+
 func removePublicationTimestamp(text string) string {
 	lineEnd := strings.IndexByte(text, '\n')
 	if lineEnd < 0 {
-		end := -1
-		for _, unit := range []string{"минута", "минут", "час", "часа", "часов"} {
-			if index := strings.Index(text, unit); index >= 0 && index+len(unit) > end {
-				end = index + len(unit)
-			}
+		parts := strings.Fields(text)
+		timestampLength := sponsrTimestampPrefixLength(parts)
+		if timestampLength > 0 && len(parts) >= timestampLength+2 && isReadingDuration(strings.Join(parts[timestampLength:timestampLength+2], " ")) {
+			end := endOfFields(text, timestampLength+2)
+			return strings.TrimLeftFunc(text[end:], func(character rune) bool { return unicode.IsSpace(character) || character == '\uFFFD' })
 		}
-		if end < 0 {
-			return text
+		if isSponsrPublicationTimestampMetadata(strings.TrimSpace(text)) {
+			return ""
 		}
-		return strings.TrimLeftFunc(text[end:], func(character rune) bool { return unicode.IsSpace(character) || character == '\uFFFD' })
+		return text
 	}
 	firstLine, rest := text[:lineEnd], text[lineEnd+1:]
-	if hasPublicationTimestamp(firstLine) {
-		return strings.TrimLeft(rest, " \t\r\n")
+	if isSponsrPublicationTimestampMetadata(strings.TrimSpace(firstLine)) {
+		return strings.TrimLeftFunc(rest, unicode.IsSpace)
 	}
 	return text
+}
+
+func endOfFields(text string, fieldCount int) int {
+	end := 0
+	for index := 0; index < fieldCount; index++ {
+		remaining := text[end:]
+		trimmed := strings.TrimLeftFunc(remaining, unicode.IsSpace)
+		end += len(remaining) - len(trimmed)
+		if nextSpace := strings.IndexFunc(trimmed, unicode.IsSpace); nextSpace >= 0 {
+			end += nextSpace
+		} else {
+			end += len(trimmed)
+			break
+		}
+	}
+	return end
 }
 
 func classifyPromotion(filename, firstPage string) string {
@@ -514,7 +560,13 @@ func sponsrHeadingAsParagraph(block string) string {
 
 func isSponsrPublicationMetadata(block string) bool {
 	text := strings.ReplaceAll(strings.ToLower(stripHTMLTags(block)), "ё", "е")
-	return text == "sponsr" || strings.Contains(text, "crimsonalter") || hasPublicationTimestamp(text) || hasPublicationDate(text) || isReadingDuration(text) || hasPublicationDateAndDuration(text)
+	// Article prose can mention a month and a time. Treat only short lines as
+	// publication metadata so a normalized paragraph cannot be discarded just
+	// because it contains an ordinary date or time later in the text.
+	if len(strings.Fields(text)) > 8 {
+		return false
+	}
+	return text == "sponsr" || strings.Contains(text, "crimsonalter") || isSponsrPublicationTimestampMetadata(text) || hasPublicationDate(text) || isReadingDuration(text) || hasPublicationDateAndDuration(text)
 }
 
 func isExpandedArticleTitle(preview, candidate string) bool {
