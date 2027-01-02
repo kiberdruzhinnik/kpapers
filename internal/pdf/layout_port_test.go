@@ -170,8 +170,10 @@ func TestLayoutQuoteRenderingAcrossPageBreaksAndNoticeBlocks(t *testing.T) {
 		bodyBefore.Y = 400
 		quoteBefore := testStyledLine("Quoted passage begins,", 12, 60, 300, false, false)
 		quoteBefore.Y = 300
+		quoteBefore.QuoteMember = true
 		quoteAfter := testStyledLine("continues on the next page.", 12, 54, 300, false, false)
 		quoteAfter.Y = 400
+		quoteAfter.QuoteMember = true
 		bodyAfter := testStyledLine("Ordinary text after the quote.", 12, 50, 300, false, false)
 		bodyAfter.Y = 300
 		got := LinesToHTML([][]StyledLine{{bodyBefore, quoteBefore}, {quoteAfter, bodyAfter}})
@@ -183,11 +185,30 @@ func TestLayoutQuoteRenderingAcrossPageBreaksAndNoticeBlocks(t *testing.T) {
 		}
 	})
 
-	t.Run("backfill quote to unindented opening line", func(t *testing.T) {
+	t.Run("page quote continuation survives a missing rule marker", func(t *testing.T) {
+		quoteBefore := testStyledLine("Quoted passage begins,", 12, 60, 300, false, false)
+		quoteBefore.Y = 300
+		quoteBefore.QuoteMember = true
+		quoteAfter := testStyledLine("continues on the next page.", 12, 60, 300, false, false)
+		quoteAfter.Y = 400
+		bodyAfter := testStyledLine("Ordinary text after the quote.", 12, 50, 300, false, false)
+		bodyAfter.Y = 300
+		got := LinesToHTML([][]StyledLine{{quoteBefore}, {quoteAfter, bodyAfter}})
+		if !strings.Contains(got, "<blockquote><p>Quoted passage begins, continues on the next page.</p></blockquote>") {
+			t.Fatalf("page quote continuation lost quote styling: %s", got)
+		}
+		if !strings.Contains(got, "</blockquote>\n<p>Ordinary text after the quote.</p>") {
+			t.Fatalf("page quote continuation swallowed following prose: %s", got)
+		}
+	})
+
+	t.Run("source-marked quote continues with a shifted indent", func(t *testing.T) {
 		start := testStyledLine("Поддержав рост", 12, 50, 250, false, false)
 		start.Y = 100
+		start.QuoteMember = true
 		continued := testStyledLine("до 5600 долларов за унцию к концу 2028 года (рис. 1).", 12, 70, 350, false, false)
 		continued.Y = 400
+		continued.QuoteMember = true
 		bodyAfter := testStyledLine("Выводы — самостоятельно.", 12, 50, 250, false, false)
 		bodyAfter.Y = 300
 		got := LinesToHTML([][]StyledLine{{start}, {continued, bodyAfter}})
@@ -196,6 +217,17 @@ func TestLayoutQuoteRenderingAcrossPageBreaksAndNoticeBlocks(t *testing.T) {
 		}
 		if !strings.Contains(got, "</blockquote>\n<p>Выводы — самостоятельно.</p>") {
 			t.Fatalf("quote did not close at body text: %s", got)
+		}
+	})
+
+	t.Run("ordinary indented lines stay in the paragraph", func(t *testing.T) {
+		start := testStyledLine("В современном виде", 12, 50, 180, false, false)
+		indented := testStyledLine("компания на бирже с 2008 года", 12, 70, 300, false, false)
+		continued := testStyledLine("берём цену примерно $4,00.", 12, 50, 250, false, false)
+		got := LinesToHTML([][]StyledLine{{start, indented, continued}})
+		want := "<p>В современном виде компания на бирже с 2008 года берём цену примерно $4,00.</p>"
+		if got != want {
+			t.Fatalf("ordinary indented paragraph = %q, want %q", got, want)
 		}
 	})
 

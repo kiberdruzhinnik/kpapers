@@ -94,8 +94,10 @@ func TestLinesAndImagesToHTMLKeepsArticleOrderAndQuoteImagesTogether(t *testing.
 	body := renderTestLine("Ordinary text before the quote.", 12, 10, 400)
 	quoteStart := renderTestLine("Quoted text before the figure,", 12, 60, 300)
 	quoteEnd := renderTestLine("and quoted text after it.", 12, 60, 100)
+	quoteStart.QuoteMember = true
+	quoteEnd.QuoteMember = true
 	imageY := float32(200)
-	html = LinesAndImagesToHTML([][]StyledLine{{body, quoteStart, quoteEnd}}, [][]PositionedImage{{{Y: &imageY, HTML: imageHTML}}})
+	html = LinesAndImagesToHTML([][]StyledLine{{body, quoteStart, quoteEnd}}, [][]PositionedImage{{{Y: &imageY, HTML: imageHTML, QuoteMember: true}}})
 	want := "<blockquote><p>Quoted text before the figure,</p>\n" + imageHTML + "\n<p>and quoted text after it.</p></blockquote>"
 	if !strings.Contains(html, want) || strings.Index(html, "Ordinary text before") > strings.Index(html, "<blockquote>") {
 		t.Fatalf("quote image grouping = %s", html)
