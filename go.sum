@@ -85,8 +85,8 @@ github.com/twitchyliquid64/golang-asm v0.15.1 h1:SU5vSMR7hnwNxj24w34ZyCi/FmDZTkS
 github.com/twitchyliquid64/golang-asm v0.15.1/go.mod h1:a1lVb/DtPvCB8fslRZhAngC2+aY1QWCk3Cedj/Gdt08=
 github.com/ugorji/go/codec v1.3.2 h1:zkEASHHyEClGeURfgNT9PJZVfAbs9oEX9QXggwWNJbc=
 github.com/ugorji/go/codec v1.3.2/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
-github.com/yfedoseev/pdf_oxide/go v0.3.82 h1:6U97ZIyvP6gkGuGM66K0rzojneY1DJvOFcCteAvjhis=
-github.com/yfedoseev/pdf_oxide/go v0.3.82/go.mod h1:FLZUjHGCYOR7Jzzn73vHUqlUX7xe0/wtx8CeMIbs0eo=
+github.com/yfedoseev/pdf_oxide/go v0.3.83 h1:/qqGglOARmEeqpRQix9frs6KWk05RgMGP9Oci1FNhVc=
+github.com/yfedoseev/pdf_oxide/go v0.3.83/go.mod h1:FLZUjHGCYOR7Jzzn73vHUqlUX7xe0/wtx8CeMIbs0eo=
 go.mongodb.org/mongo-driver/v2 v2.11.0 h1:phnmiCQ98UlYgwhH+xKdK6db6LOnYo4zFDJ0hrfRtiw=
 go.mongodb.org/mongo-driver/v2 v2.11.0/go.mod h1:EfSUvHutRLXJCQhZWwMUvYmzyMcrD3ml1onMeskjhpA=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=

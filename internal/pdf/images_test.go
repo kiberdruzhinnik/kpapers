@@ -309,6 +309,35 @@ func TestRenderBudgetRejectsHugeAndNonFinitePages(t *testing.T) {
 	}
 }
 
+func TestStandalonePageImageFallbackDetection(t *testing.T) {
+	if !pageHasOnlyPrintedPageLabel(nil, 0) {
+		t.Fatal("empty page was not accepted as a standalone figure candidate")
+	}
+	if !pageHasOnlyPrintedPageLabel([]StyledLine{{Runs: []StyledRun{{Text: "12"}}}}, 11) {
+		t.Fatal("printed page label was not accepted as a standalone figure candidate")
+	}
+	if pageHasOnlyPrintedPageLabel([]StyledLine{{Runs: []StyledRun{{Text: "Article text"}}}}, 0) {
+		t.Fatal("article text was mistaken for a page label")
+	}
+
+	blank := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 100; x++ {
+			blank.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	media := NewRect(0, 0, 100, 100)
+	pageLabel := []StyledLine{{Runs: []StyledRun{{Text: "1"}}, Size: 10, Left: 45, Right: 55, Y: 5}}
+	blank.SetNRGBA(50, 85, color.NRGBA{A: 255})
+	if renderedPageHasContentOutsidePrintedPageLabel(blank, media, pageLabel, 0) {
+		t.Fatal("printed page label passed standalone figure content detection")
+	}
+	blank.SetNRGBA(20, 50, color.NRGBA{A: 255})
+	if !renderedPageHasContentOutsidePrintedPageLabel(blank, media, pageLabel, 0) {
+		t.Fatal("small standalone vector content did not pass detection")
+	}
+}
+
 func TestOrangeQuoteRuleUsesNarrowVerticalCandidatesAndThreeRenderedSamples(t *testing.T) {
 	candidate := RenderedPathRecord{BBox: NewRect(10, 20, 4, 60)}
 	if got := orangeQuoteRuleCandidates([]RenderedPathRecord{candidate}); len(got) != 1 || got[0] != candidate.BBox {

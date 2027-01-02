@@ -22,7 +22,7 @@ Before compiling the Go backend, committed `go.mod` and `go.sum` SHALL resolve G
 - **THEN** the build runs with the Go baseline version declared for the project rather than an unpinned or older Go toolchain
 
 ### Requirement: Pin the prebuilt native PDF engine
-The cgo PDF binding and native `pdf_oxide` engine SHALL use matching 0.3.82 releases. Native static libraries SHALL be downloaded from upstream's versioned GitHub Release FFI archives and verified against committed per-platform SHA-256 hashes before use.
+The cgo PDF binding and native `pdf_oxide` engine SHALL use matching 0.3.83 releases. Native static libraries SHALL be downloaded from upstream's versioned GitHub Release FFI archives and verified against committed per-platform SHA-256 hashes before use.
 
 #### Scenario: Download and verify the prebuilt native PDF engine
 - **WHEN** CI, a Docker builder, or a maintainer prepares the native library for a target platform

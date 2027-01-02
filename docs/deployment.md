@@ -1,6 +1,6 @@
 # Deployment with Docker Compose
 
-The deployment runs one Go API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. Gin serves the API from a statically linked Go binary. The API and extractor use `scratch` runtime images; TLS roots are embedded in the binary. PDF text extraction and vector-region rendering run in-process through the `pdfoxide` Go cgo bindings for upstream's prebuilt `pdf_oxide` 0.3.82 static library.
+The deployment runs one Go API and scheduler, plus an Nginx web container. Only the web container publishes a host port. The API is available to Nginx on a private Compose network and stores SQLite and extracted content in the named `kpapers_data` volume. Gin serves the API from a statically linked Go binary. The API and extractor use `scratch` runtime images; TLS roots are embedded in the binary. PDF text extraction and vector-region rendering run in-process through the `pdfoxide` Go cgo bindings for upstream's prebuilt `pdf_oxide` 0.3.83 static library.
 
 ## Configure and start
 
@@ -68,7 +68,7 @@ Per-feed custom proxy settings take precedence, followed by the global GUI setti
 
 ## PDF text extraction
 
-The API extracts each PDF page with `pdfoxide` bindings backed by `pdf_oxide` 0.3.82. Vector regions are rendered in-process by the bundled engine, with Go cropping and image post-processing; no `poppler` or `pdftoppm` runtime is used. Extraction runs without OCR or an auxiliary worker. Scanned-only PDFs without an extractable text layer are reported as failures; the last successful cached content remains available. See [PDF extraction behavior](pdf-behavior.md) for image and cache details.
+The API extracts each PDF page with `pdfoxide` bindings backed by `pdf_oxide` 0.3.83. Vector regions are rendered in-process by the bundled engine, with Go cropping and image post-processing; no `poppler` or `pdftoppm` runtime is used. Extraction runs without OCR or an auxiliary worker. Scanned-only PDFs without an extractable text layer are reported as failures; the last successful cached content remains available. See [PDF extraction behavior](pdf-behavior.md) for image and cache details.
 
 ## Backup
 

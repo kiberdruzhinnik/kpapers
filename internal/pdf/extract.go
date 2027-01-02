@@ -8,7 +8,7 @@ import (
 	"unicode"
 )
 
-const extractionPipelineRevision = 61
+const extractionPipelineRevision = 62
 
 type PDFOutput uint8
 
@@ -18,7 +18,7 @@ const (
 )
 
 func CacheFingerprint(sourceFingerprint string) string {
-	return "pdf-text-v61:pdf_oxide:" + sourceFingerprint
+	return "pdf-text-v" + strconv.Itoa(extractionPipelineRevision) + ":pdf_oxide:" + sourceFingerprint
 }
 
 // ExtractPDF produces the common page, text, HTML, and Markdown result.

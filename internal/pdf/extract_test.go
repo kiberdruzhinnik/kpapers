@@ -64,7 +64,7 @@ func TestFinalizedExtractionPreservesSourceSpellingAcrossOutputs(t *testing.T) {
 
 func TestCacheFingerprintContainsNativeEngineAndCurrentPipelineRevision(t *testing.T) {
 	const source = "source-md5"
-	if got, want := CacheFingerprint(source), "pdf-text-v61:pdf_oxide:"+source; got != want {
+	if got, want := CacheFingerprint(source), "pdf-text-v62:pdf_oxide:"+source; got != want {
 		t.Fatalf("CacheFingerprint() = %q, want %q", got, want)
 	}
 }

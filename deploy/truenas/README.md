@@ -35,7 +35,7 @@ This stack pulls the API and web images from GitHub Container Registry. Keep `co
 
 ## PDF text extraction
 
-The API extracts each PDF page through the Go `pdfoxide` bindings backed by upstream's prebuilt `pdf_oxide` 0.3.82 static release archive. The engine is linked into the API binary, so extraction runs in the API container without a separate worker or runtime PDF package. OCR is disabled; scanned-only PDFs without a text layer are reported as extraction failures, and the last successful cached content remains available.
+The API extracts each PDF page through the Go `pdfoxide` bindings backed by upstream's prebuilt `pdf_oxide` 0.3.83 static release archive. The engine is linked into the API binary, so extraction runs in the API container without a separate worker or runtime PDF package. OCR is disabled; scanned-only PDFs without a text layer are reported as extraction failures, and the last successful cached content remains available.
 
 ## Start and update
 

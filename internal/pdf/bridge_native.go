@@ -223,10 +223,16 @@ func (document nativeDocument) ExtractPageImages(index int, lines []StyledLine, 
 	}
 
 	if pageErr != nil || pathsErr != nil {
+		if pageHasOnlyPrintedPageLabel(lines, index) {
+			return document.renderStandalonePageImage(index, media, lines, budget), nil
+		}
 		return nil, nil
 	}
 	figures := extractVectorFigures(renderedPaths, media, lines)
 	if len(figures) == 0 || !RenderBudgetAllowsPage(media) {
+		if pageHasOnlyPrintedPageLabel(lines, index) {
+			return document.renderStandalonePageImage(index, media, lines, budget), nil
+		}
 		return nil, nil
 	}
 	pageImage, err := document.renderPagePNG(index, 150)
@@ -254,7 +260,32 @@ func (document nativeDocument) ExtractPageImages(index int, lines []StyledLine, 
 		center := figure.BBox.Y + figure.BBox.Height/2
 		positioned = append(positioned, PositionedImage{Y: &center, HTML: markup})
 	}
+	if len(positioned) == 0 && pageHasOnlyPrintedPageLabel(lines, index) {
+		return document.renderStandalonePageImage(index, media, lines, budget), nil
+	}
 	return positioned, nil
+}
+
+func (document nativeDocument) renderStandalonePageImage(index int, media Rect, lines []StyledLine, budget *ImageBudget) []PositionedImage {
+	if !RenderBudgetAllowsPage(media) {
+		return nil
+	}
+	rendered, err := document.renderPagePNG(index, 150)
+	if err != nil || !renderedPageHasContentOutsidePrintedPageLabel(rendered, media, lines, index) {
+		return nil
+	}
+	if !ReserveImageSlot(budget) || !ImageWithinBudget(rendered.Bounds().Dx(), rendered.Bounds().Dy(), budget) {
+		return nil
+	}
+	uri, width, height, err := OptimizeDecodedImage(rendered)
+	if err != nil {
+		return nil
+	}
+	markup, safe := inlineJPEGImageHTML(uri, width, height)
+	if !safe || !InlineImageWithinBudget(markup, budget) {
+		return nil
+	}
+	return []PositionedImage{{HTML: markup}}
 }
 
 func (document nativeDocument) renderPagePNG(index int, dpi int) (image.Image, error) {

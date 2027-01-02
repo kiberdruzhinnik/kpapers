@@ -160,7 +160,7 @@ func TestNativePageContinuationJoinsAcrossBoundary(t *testing.T) {
 	}
 }
 
-func TestNativeCrimsonPreservesPdfOxideV0382Spacing(t *testing.T) {
+func TestNativeCrimsonPreservesPdfOxideV0383Spacing(t *testing.T) {
 	extracted, _, err := ProcessPDF("crimsonanalytics.pdf", readMigrationFixture(t, "sponsr-trailing-promotion/crimsonanalytics.pdf"), migrationFixtureMaximumBytes, OutputPublication)
 	if err != nil {
 		t.Fatalf("process CrimsonAnalytics fixture: %v", err)
