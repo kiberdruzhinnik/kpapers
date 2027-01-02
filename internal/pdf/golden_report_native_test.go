@@ -81,7 +81,7 @@ func TestNativePDFGoldenDiffReport(t *testing.T) {
 		}
 		for name, contents := range goGoldenOutputs(extracted, classification) {
 			goldenName := filepath.Join("extraction", strings.TrimSuffix(fixture.Path, ".pdf"), name)
-			if err := goldensupport.CheckGolden(goldensupport.GoldenPath(goldenName), []byte(contents)); err != nil {
+			if err := goldensupport.AssertGolden(goldenName, []byte(contents)); err != nil {
 				t.Errorf("fixture %s: %v", fixture.Path, err)
 			}
 		}

@@ -506,8 +506,14 @@ func (builder *pageBlockBuilder) processPage(page []StyledLine, pageImages []Pos
 		baseLeft = min(baseLeft, line.Left)
 	}
 	first := lines[0]
-	quoteContinues := first.Left >= baseLeft+5 && builder.previousPageLast != nil && pageBoundaryQuoteContinues(*builder.previousPageLast, first, bodySize, bodyRight)
+	quoteContinues := first.Left >= baseLeft+5 && builder.previousPageLast != nil &&
+		(builder.previousPageLast.QuoteMember || builder.quoteLeft != nil) &&
+		pageBoundaryQuoteContinues(*builder.previousPageLast, first, bodySize, bodyRight)
 	continues := quoteContinues || (builder.previousPageLast != nil && pageBoundaryContinues(*builder.previousPageLast, first, bodySize, bodyRight))
+	if quoteContinues && builder.quoteLeft == nil {
+		quoteLeft := first.Left
+		builder.quoteLeft = &quoteLeft
+	}
 	if quoteContinues && len(builder.paragraph) > 0 {
 		builder.paragraphQuote = true
 	}
@@ -540,11 +546,14 @@ func (builder *pageBlockBuilder) processPageLines(lines []StyledLine, images []P
 }
 
 func (builder *pageBlockBuilder) processLine(line StyledLine, continuesQuote bool, baseLeft float32, headings headingInfo, previous *StyledLine) {
-	if line.Left >= baseLeft+5 {
+	if !continuesQuote && builder.quoteLeft != nil && line.Left < *builder.quoteLeft-2 {
+		builder.quoteLeft = nil
+	}
+	// Body paragraphs can be indented too; the notice heading is the only
+	// implicit quote start when no extracted rule marker identifies the block.
+	if builder.quoteLeft == nil && line.Left >= baseLeft+5 && isTechnicalNoticeHeading(line.Text()) {
 		left := line.Left
 		builder.quoteLeft = &left
-	} else if !continuesQuote && builder.quoteLeft != nil && line.Left < *builder.quoteLeft-2 {
-		builder.quoteLeft = nil
 	}
 	inQuote := line.QuoteMember || builder.quoteLeft != nil
 	index := builder.globalIndex
@@ -573,6 +582,11 @@ func (builder *pageBlockBuilder) processLine(line StyledLine, continuesQuote boo
 	}
 	pushLineSeparator(&builder.paragraph, line.Runs)
 	appendRuns(&builder.paragraph, line.Runs)
+}
+
+func isTechnicalNoticeHeading(text string) bool {
+	normalized := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	return strings.HasPrefix(normalized, "традиционные технические предуведомления:")
 }
 
 func compareImageY(left, right *float32) int {
