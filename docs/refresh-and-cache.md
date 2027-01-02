@@ -10,7 +10,7 @@ Provider discovery and article PDF downloads use the proxy selected for the feed
 
 ## PDF extraction cache identity
 
-Cached extracted text is keyed by the source fingerprint, the `pdf_oxide` engine identity, and the processing revision. Go uses `pdfoxide` v0.3.82 over the matching `pdf_oxide` 0.3.82 engine and processing revision 62 (`pdf-text-v62`). Consequently:
+Cached extracted text is keyed by the source fingerprint, the `pdf_oxide` engine identity, and the processing revision. Go uses `pdfoxide` v0.3.83 over the matching `pdf_oxide` 0.3.83 engine and processing revision 62 (`pdf-text-v62`). Consequently:
 
 - unchanged PDFs with an unchanged processing revision reuse their cache;
 - content extracted with an older engine or pipeline revision is reprocessed on refresh;

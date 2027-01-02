@@ -50,7 +50,7 @@ Use Go 1.27.5. The ordinary package build is:
 go build -o kpapers-extract ./cmd/kpapers-extract
 ```
 
-PDF extraction uses the native `pdf_oxide` bridge. On a glibc Linux host with Go 1.27.5, fetch the upstream 0.3.82 static archive; the script checks its committed SHA-256 pin before it is used:
+PDF extraction uses the native `pdf_oxide` bridge. On a glibc Linux host with Go 1.27.5, fetch the upstream 0.3.83 static archive; the script checks its committed SHA-256 pin before it is used:
 
 ```sh
 PDF_OXIDE_PLATFORM=linux-amd64 \

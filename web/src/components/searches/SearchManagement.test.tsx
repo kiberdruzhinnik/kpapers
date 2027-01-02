@@ -305,6 +305,10 @@ describe("search management", () => {
     render(<SearchManagement feeds={feeds} />)
     await screen.findByRole("heading", { name: "Searches" })
 
+    const year = screen.getByLabelText(/^Year/)
+    await user.clear(year)
+    await user.type(year, "2026")
+
     await user.click(screen.getByRole("button", { name: /Check now/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/management/searches/search-1/discover",

@@ -381,7 +381,7 @@ func countSkladchikAdMarkers(text string) int {
 func renderGoldenDiffReport(entries []goldenReportEntry) string {
 	var report strings.Builder
 	report.WriteString("# Go PDF golden comparison\n\n")
-	report.WriteString("Baseline: Rust `pdf-text-v59`. Go pipeline: `pdf-text-v62` with `pdfoxide`/`pdf_oxide` 0.3.82. Image payloads are normalized only for HTML structure comparison.\n\n")
+	report.WriteString("Baseline: Rust `pdf-text-v59`. Go pipeline: `pdf-text-v62` with `pdfoxide`/`pdf_oxide` 0.3.83. Image payloads are normalized only for HTML structure comparison.\n\n")
 	report.WriteString("| Fixture | Pages old → Go | Text changed lines | First page lines | Markdown lines | HTML changed | Images old → Go | Inline payload bytes old → Go | Encrypted | Ad markers old → Go | Categories |\n")
 	report.WriteString("| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- | ---: | --- |\n")
 	for _, entry := range entries {

@@ -5,7 +5,7 @@ import (
 	"runtime"
 )
 
-const expectedNativeVersion = "0.3.82"
+const expectedNativeVersion = "0.3.83"
 
 var ErrNativeUnavailable = errors.New("pdf_oxide cgo bridge is unavailable in this build")
 
