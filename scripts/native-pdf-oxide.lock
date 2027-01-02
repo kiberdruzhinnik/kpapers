@@ -1,12 +1,12 @@
 # Upstream GitHub Release static FFI archives. Digests verified against each
 # release's .sha256 sidecar and the downloaded archive.
-version=0.3.82
-tag=v0.3.82
+version=0.3.83
+tag=v0.3.83
 linux-amd64_asset=pdf_oxide-go-ffi-linux-amd64.tar.gz
-linux-amd64_sha256=26aed47bf2538dd15e6139a12c57c1f7add078a98fc947fade8dabaa9d24257e
+linux-amd64_sha256=5eb9e23a04996a4f01610694a806d12070cff05c99227a3e47bfd35d79f631ad
 windows-amd64_asset=pdf_oxide-go-ffi-windows-amd64.tar.gz
-windows-amd64_sha256=24c501f88c7b2972ba032cf01369cd5bcc044bffd168c376cb6c9973ceedd098
+windows-amd64_sha256=c70dac49f9d0a54c1cacbd93d4fd64cd0c43ccc1ca214dcecc304c313dabc679
 darwin-arm64_asset=pdf_oxide-go-ffi-darwin-arm64.tar.gz
-darwin-arm64_sha256=2b0f6936918c09ea1c94564702a2723fcdb25d327198ca65dfec26769a203684
+darwin-arm64_sha256=68777d0ba9852f2894e4b7f0e380dd7b0f3866f69167d911619788fcb2b1548f
 darwin-amd64_asset=pdf_oxide-go-ffi-darwin-amd64.tar.gz
-darwin-amd64_sha256=5a373e9185ec84e689b11d0abd12f2582b01aca3b8b5816c5916d866cc1b8e94
+darwin-amd64_sha256=9ea9ae24c7e735e8aa898257ad77e33dbceb03851541bceaa24c2a2a276028f4
